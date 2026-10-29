@@ -62,6 +62,7 @@ Date         Developer
 
 
 #include "AtlantisPanel.h"
+#include "../RCSValves.h"
 
 
 namespace vc
@@ -82,6 +83,7 @@ namespace vc
 			DimmerKnob* pRSeatConsoleDim;
 			DimmerKnob* pPanelRightCenter;
 			DimmerKnob* pPanelRightOverhead;
+			StdSwitch3* pRCSSwitch[rcsvalves::SW_COUNT];// the switches of the forward RCS and of the OMS (valves), indexed like the model
 
 		public:
 			explicit PanelO8( Atlantis* psts );

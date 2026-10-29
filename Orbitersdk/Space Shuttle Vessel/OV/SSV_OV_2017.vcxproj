@@ -333,6 +333,7 @@
     <ClCompile Include="vc\AftMDU.cpp" />
     <ClCompile Include="AirDataProbes.cpp" />
     <ClCompile Include="APU.cpp" />
+    <ClCompile Include="RCSFeed.cpp" />
     <ClCompile Include="Atlantis.cpp" />
     <ClCompile Include="HandControllers.cpp" />
     <ClCompile Include="AtlantisSubsystem.cpp" />
@@ -676,6 +677,8 @@
     <ClInclude Include="vc\7SegDisp_RMS.h" />
     <ClInclude Include="vc\AftMDU.h" />
     <ClInclude Include="APU.h" />
+    <ClInclude Include="RCSFeed.h" />
+    <ClInclude Include="RCSValves.h" />
     <ClInclude Include="Atlantis.h" />
     <ClInclude Include="HandControllers.h" />
     <ClInclude Include="Atlantis_vc_defs.h" />

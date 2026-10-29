@@ -23,6 +23,7 @@ static char g_debugstring[1024];
 #include "../OV/Dispersion.h"
 #include "../OV/HydActuator.h"
 #include "../OV/RCSJets.h"
+#include "../OV/RCSValves.h"
 #include "../OV/ParameterValues.h"
 #include "../OV/SettingsModel.h"
 #include "../OV/FreeMoveMath.h"
@@ -2379,6 +2380,149 @@ static void test_rcs_reduction( void )
 	}
 }
 
+static void test_rcs_valves( void )
+{
+	using namespace rcsvalves;
+	CHECK( SW_COUNT == 50 );
+	CHECK( !HasValve( SW_MASTER_XFEED ) );
+	CHECK( HasValve( SW_AFT_HEPRESS_A ) && HasValve( SW_COUNT - 1 ) );
+
+	// the lines of the switches in the bundles are all different
+	for (int a = 0; a < SW_COUNT; a++)
+	{
+		CHECK( BundleOf( a ) < BUNDLE_COUNT );
+		CHECK( LineOpen( a ) < BUNDLE_LINES );
+		for (int b = a + 1; b < SW_COUNT; b++)
+		{
+			const bool same = (BundleOf( a ) == BundleOf( b )) && ((LineClose( a ) == LineClose( b )) || (LineOpen( a ) == LineOpen( b )));
+			CHECK( !same );
+		}
+	}
+
+	// the valve goes to the position of the switch, in 1.5 s; the GPC position keeps it where it is
+	CHECK_NEAR( ValveTarget( POS_OPEN, -1.0, 0.0 ), 1.0, 1e-12 );
+	CHECK_NEAR( ValveTarget( POS_CLOSE, -1.0, 1.0 ), 0.0, 1e-12 );
+	CHECK_NEAR( ValveTarget( POS_GPC, -1.0, 0.3 ), 0.3, 1e-12 );
+	CHECK_NEAR( ValveTarget( POS_GPC, 1.0, 0.3 ), 1.0, 1e-12 );
+	CHECK_NEAR( StepValve( 0.0, 1.0, 0.75 ), 0.5, 1e-12 );
+	CHECK_NEAR( StepValve( 0.0, 1.0, 5.0 ), 1.0, 1e-12 );
+	CHECK_NEAR( StepValve( 1.0, 0.0, 0.75 ), 0.5, 1e-12 );
+	CHECK( Talkback( 1.0 ) == 1 );
+	CHECK( Talkback( 0.0 ) == 0 );
+	CHECK( Talkback( 0.5 ) == -1 );
+
+	double valve[SW_COUNT];
+	auto nominal = [&valve]() { for (int i = 0; i < SW_COUNT; i++) valve[i] = NominalValve( i ); };
+
+	// nominal: every aft manifold is fed by the tank of its pod, the forward ones by the forward tank, nothing is tied
+	nominal();
+	Paths p = ResolvePaths( valve );
+	for (int m = 1; m <= 5; m++)
+	{
+		CHECK( ManifoldSource( valve, p, 0, m ) == SRC_RCS_LEFT );
+		CHECK( ManifoldSource( valve, p, 1, m ) == SRC_RCS_RIGHT );
+		CHECK( ManifoldSource( valve, p, 2, m ) == SRC_FWD_TANK );
+	}
+	CHECK( !OmsTiedToRcs( p ) && !RcsTiedToRcs( p ) );
+
+	// OMS to RCS interconnect from the left pod (JSC 10588 3.1): the six aft tank isolation valves closed, the four RCS crossfeed valves open, the left OMS crossfeed open,
+	// the right OMS crossfeed closed: both aft modules draw from the left OMS pod, the forward RCS is not touched
+	nominal();
+	for (int side = 0; side < 2; side++)
+	{
+		valve[AftSwitch( side, SW_AFT_TI_12 )] = 0.0;
+		valve[AftSwitch( side, SW_AFT_TI_345A )] = 0.0;
+		valve[AftSwitch( side, SW_AFT_TI_345B )] = 0.0;
+		valve[AftSwitch( side, SW_AFT_XF_12 )] = 1.0;
+		valve[AftSwitch( side, SW_AFT_XF_345 )] = 1.0;
+	}
+	valve[OmsCrossfeed( POD_LEFT, 0 )] = 1.0;
+	valve[OmsCrossfeed( POD_LEFT, 1 )] = 1.0;
+	p = ResolvePaths( valve );
+	for (int m = 1; m <= 5; m++)
+	{
+		CHECK( ManifoldSource( valve, p, 0, m ) == SRC_OMS_LEFT );
+		CHECK( ManifoldSource( valve, p, 1, m ) == SRC_OMS_LEFT );
+		CHECK( ManifoldSource( valve, p, 2, m ) == SRC_FWD_TANK );
+	}
+	CHECK( !OmsTiedToRcs( p ) && !RcsTiedToRcs( p ) );
+	// ... and from the right pod
+	valve[OmsCrossfeed( POD_LEFT, 0 )] = 0.0;
+	valve[OmsCrossfeed( POD_LEFT, 1 )] = 0.0;
+	valve[OmsCrossfeed( POD_RIGHT, 0 )] = 1.0;
+	p = ResolvePaths( valve );
+	CHECK( ManifoldSource( valve, p, 0, 1 ) == SRC_OMS_RIGHT );
+	CHECK( ManifoldSource( valve, p, 1, 5 ) == SRC_OMS_RIGHT );
+	// both pods open: still fed (by the left one first), and the two OMS tanks are connected, not the RCS ones
+	valve[OmsCrossfeed( POD_LEFT, 0 )] = 1.0;
+	p = ResolvePaths( valve );
+	CHECK( ManifoldSource( valve, p, 0, 3 ) == SRC_OMS_LEFT );
+	CHECK( !OmsTiedToRcs( p ) );
+
+	// the tank isolation valves closed with no crossfeed: the jets have no propellant
+	nominal();
+	for (int item = SW_AFT_TI_12; item <= SW_AFT_TI_345B; item++) valve[AftSwitch( 0, item )] = 0.0;
+	p = ResolvePaths( valve );
+	for (int m = 1; m <= 5; m++) CHECK( ManifoldSource( valve, p, 0, m ) == SRC_NONE );
+	CHECK( ManifoldSource( valve, p, 1, 1 ) == SRC_RCS_RIGHT );
+
+	// only the leg 1/2 closed: the manifolds 3, 4 and 5 are still fed, 1 and 2 are not
+	nominal();
+	valve[AftSwitch( 1, SW_AFT_TI_12 )] = 0.0;
+	p = ResolvePaths( valve );
+	CHECK( ManifoldSource( valve, p, 1, 1 ) == SRC_NONE );
+	CHECK( ManifoldSource( valve, p, 1, 2 ) == SRC_NONE );
+	CHECK( ManifoldSource( valve, p, 1, 3 ) == SRC_RCS_RIGHT );
+	// the two valves of the leg 3/4/5 are in parallel: one closed is nothing
+	nominal();
+	valve[AftSwitch( 0, SW_AFT_TI_345A )] = 0.0;
+	p = ResolvePaths( valve );
+	CHECK( ManifoldSource( valve, p, 0, 4 ) == SRC_RCS_LEFT );
+
+	// RCS to RCS crossfeed from the right (the left tank isolation valves closed, the crossfeed valves open): the left jets draw from the right tank
+	nominal();
+	for (int item = SW_AFT_TI_12; item <= SW_AFT_TI_345B; item++) valve[AftSwitch( 0, item )] = 0.0;
+	valve[AftSwitch( 0, SW_AFT_XF_12 )] = 1.0;
+	valve[AftSwitch( 0, SW_AFT_XF_345 )] = 1.0;
+	valve[AftSwitch( 1, SW_AFT_XF_12 )] = 1.0;
+	valve[AftSwitch( 1, SW_AFT_XF_345 )] = 1.0;
+	p = ResolvePaths( valve );
+	CHECK( ManifoldSource( valve, p, 0, 2 ) == SRC_RCS_RIGHT );
+	CHECK( ManifoldSource( valve, p, 1, 2 ) == SRC_RCS_RIGHT );
+	CHECK( !RcsTiedToRcs( p ) );// the left tank is isolated
+
+	// a manifold isolation valve closed: that manifold has no propellant (and the forward one too)
+	nominal();
+	valve[AftSwitch( 0, SW_AFT_MI_2 )] = 0.0;
+	valve[SW_FWD_MI_3] = 0.0;
+	p = ResolvePaths( valve );
+	CHECK( ManifoldSource( valve, p, 0, 2 ) == SRC_NONE );
+	CHECK( ManifoldSource( valve, p, 0, 1 ) == SRC_RCS_LEFT );
+	CHECK( ManifoldSource( valve, p, 2, 3 ) == SRC_NONE );
+	CHECK( ManifoldSource( valve, p, 2, 4 ) == SRC_FWD_TANK );
+	// the forward tank isolation valve of the leg 1/2
+	nominal();
+	valve[SW_FWD_TI_12] = 0.0;
+	p = ResolvePaths( valve );
+	CHECK( ManifoldSource( valve, p, 2, 1 ) == SRC_NONE );
+	CHECK( ManifoldSource( valve, p, 2, 5 ) == SRC_FWD_TANK );
+
+	// tied tanks: the OMS tank isolation valves and the RCS ones open with the crossfeed valves open (a wrong configuration)
+	nominal();
+	valve[AftSwitch( 0, SW_AFT_XF_12 )] = 1.0;
+	valve[OmsCrossfeed( POD_LEFT, 0 )] = 1.0;
+	p = ResolvePaths( valve );
+	CHECK( OmsTiedToRcs( p ) );
+	nominal();
+	valve[AftSwitch( 0, SW_AFT_XF_12 )] = 1.0;
+	valve[AftSwitch( 1, SW_AFT_XF_12 )] = 1.0;
+	p = ResolvePaths( valve );
+	CHECK( RcsTiedToRcs( p ) );
+	CHECK( !OmsTiedToRcs( p ) );
+
+	CHECK( rcsjets::OMSRCS_ALARM_LB == 1000.0 );
+}
+
 static void test_hyd_quantity( void )
 {
 	using namespace hydmodel;
@@ -3258,6 +3402,7 @@ int main( int argc, char** argv )
 	test_arm_links();
 	test_emergency_lighting();
 	test_hyd_quantity();
+	test_rcs_valves();
 	test_rcs_reduction();
 	test_flight_log();
 	test_adi();

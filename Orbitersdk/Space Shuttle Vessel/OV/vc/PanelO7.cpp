@@ -15,13 +15,72 @@ Date         Developer
 #include "../ParameterValues.h"
 #include "vc_defs.h"
 #include "../meshres_vc_o7.h"
+#include "StandardSwitch.h"
 
 
 namespace vc
 {
+	using namespace rcsvalves;
+
+	namespace
+	{
+		// switches of the panel: the switch of the model, the name, the group of the mesh and its place (center of the group)
+		struct SwitchDef {int sw; const char* name; unsigned int group; double x, y, z;};
+		const SwitchDef SWITCHES[] = {
+		{AftSwitch( 0, SW_AFT_HEPRESS_A ), "AFT L RCS He PRESS A", GRP_S10_O7_VC, -0.1484, 3.1093, 13.8694},
+		{AftSwitch( 0, SW_AFT_HEPRESS_B ), "AFT L RCS He PRESS B", GRP_S11_O7_VC, -0.0837, 3.1093, 13.8698},
+		{AftSwitch( 0, SW_AFT_TI_12 ), "AFT L RCS TANK ISOLATION 1/2", GRP_S16_O7_VC, -0.1498, 3.0821, 13.9815},
+		{AftSwitch( 0, SW_AFT_TI_345A ), "AFT L RCS TANK ISOLATION 3/4/5 A", GRP_S17_O7_VC, -0.0866, 3.0821, 13.9815},
+		{AftSwitch( 0, SW_AFT_TI_345B ), "AFT L RCS TANK ISOLATION 3/4/5 B", GRP_S18_O7_VC, -0.0536, 3.0821, 13.9815},
+		{AftSwitch( 0, SW_AFT_MI_1 ), "AFT L RCS MANIFOLD ISOLATION 1", GRP_S22_O7_VC, -0.1642, 3.0612, 14.0673},
+		{AftSwitch( 0, SW_AFT_MI_2 ), "AFT L RCS MANIFOLD ISOLATION 2", GRP_S23_O7_VC, -0.1303, 3.0612, 14.0673},
+		{AftSwitch( 0, SW_AFT_MI_3 ), "AFT L RCS MANIFOLD ISOLATION 3", GRP_S24_O7_VC, -0.1010, 3.0612, 14.0673},
+		{AftSwitch( 0, SW_AFT_MI_4 ), "AFT L RCS MANIFOLD ISOLATION 4", GRP_S25_O7_VC, -0.0680, 3.0612, 14.0673},
+		{AftSwitch( 0, SW_AFT_MI_5 ), "AFT L RCS MANIFOLD ISOLATION 5", GRP_S26_O7_VC, -0.0387, 3.0612, 14.0673},
+		{AftSwitch( 0, SW_AFT_XF_12 ), "LEFT RCS CROSSFEED 1/2", GRP_S32_O7_VC, -0.1336, 3.0394, 14.1559},
+		{AftSwitch( 0, SW_AFT_XF_345 ), "LEFT RCS CROSSFEED 3/4/5", GRP_S33_O7_VC, -0.0703, 3.0394, 14.1559},
+		{AftSwitch( 1, SW_AFT_HEPRESS_A ), "AFT R RCS He PRESS A", GRP_S13_O7_VC, 0.0398, 3.1093, 13.8698},
+		{AftSwitch( 1, SW_AFT_HEPRESS_B ), "AFT R RCS He PRESS B", GRP_S14_O7_VC, 0.1023, 3.1093, 13.8698},
+		{AftSwitch( 1, SW_AFT_TI_12 ), "AFT R RCS TANK ISOLATION 1/2", GRP_S19_O7_VC, 0.0387, 3.0818, 13.9820},
+		{AftSwitch( 1, SW_AFT_TI_345A ), "AFT R RCS TANK ISOLATION 3/4/5 A", GRP_S20_O7_VC, 0.1005, 3.0818, 13.9825},
+		{AftSwitch( 1, SW_AFT_TI_345B ), "AFT R RCS TANK ISOLATION 3/4/5 B", GRP_S21_O7_VC, 0.1349, 3.0818, 13.9820},
+		{AftSwitch( 1, SW_AFT_MI_1 ), "AFT R RCS MANIFOLD ISOLATION 1", GRP_S27_O7_VC, 0.0229, 3.0612, 14.0679},
+		{AftSwitch( 1, SW_AFT_MI_2 ), "AFT R RCS MANIFOLD ISOLATION 2", GRP_S28_O7_VC, 0.0568, 3.0612, 14.0679},
+		{AftSwitch( 1, SW_AFT_MI_3 ), "AFT R RCS MANIFOLD ISOLATION 3", GRP_S29_O7_VC, 0.0860, 3.0612, 14.0679},
+		{AftSwitch( 1, SW_AFT_MI_4 ), "AFT R RCS MANIFOLD ISOLATION 4", GRP_S30_O7_VC, 0.1196, 3.0612, 14.0679},
+		{AftSwitch( 1, SW_AFT_MI_5 ), "AFT R RCS MANIFOLD ISOLATION 5", GRP_S31_O7_VC, 0.1491, 3.0612, 14.0673},
+		{AftSwitch( 1, SW_AFT_XF_12 ), "RIGHT RCS CROSSFEED 1/2", GRP_S34_O7_VC, 0.0552, 3.0394, 14.1559},
+		{AftSwitch( 1, SW_AFT_XF_345 ), "RIGHT RCS CROSSFEED 3/4/5", GRP_S35_O7_VC, 0.1172, 3.0394, 14.1561},
+		{SW_MASTER_XFEED, "MASTER RCS CROSSFEED", GRP_S36_O7_VC, -0.0064, 3.0347, 14.1553},
+		};
+		constexpr int SWITCH_COUNT = sizeof( SWITCHES ) / sizeof( SWITCHES[0] );
+		// the area of the panel on the click quadrilateral (the same as in RegisterVC)
+		constexpr double Q_X0 = -0.217782, Q_X1 = 0.202397, Q_Z0 = 13.6081, Q_Z1 = 14.3132;
+	}
+
 	PanelO7::PanelO7( Atlantis* _sts ):AtlantisPanel( _sts, "O7" )
 	{
 		DefineMesh( MESHNAME_PANELO7 );
+
+		for (int i = 0; i < SW_COUNT; i++) pRCSSwitch[i] = NULL;
+		for (int i = 0; i < SWITCH_COUNT; i++)
+		{
+			StdSwitch3* p = new StdSwitch3( _sts, SWITCHES[i].name );
+			Add( p );
+			pRCSSwitch[SWITCHES[i].sw] = p;
+			if (SWITCHES[i].sw == SW_MASTER_XFEED)
+			{
+				p->SetLabel( 0, "FEED FROM LEFT" );
+				p->SetLabel( 1, "OFF" );
+				p->SetLabel( 2, "FEED FROM RIGHT" );
+			}
+			else
+			{
+				p->SetLabel( 0, "CLOSE" );
+				p->SetLabel( 1, "GPC" );
+				p->SetLabel( 2, "OPEN" );
+			}
+		}
 	}
 
 	PanelO7::~PanelO7()
@@ -31,6 +90,22 @@ namespace vc
 	void PanelO7::DefineVC()
 	{
 		AddAIDToMouseEventList( AID_O7 );
+
+		const VECTOR3 switch_rot = _V( 1, 0, 0 );
+		const VECTOR3 master_rot = _V( 0.0, 0.9718, 0.2357 );// the master crossfeed switches to the sides
+		for (int i = 0; i < SWITCH_COUNT; i++)
+		{
+			const SwitchDef& d = SWITCHES[i];
+			StdSwitch3* p = pRCSSwitch[d.sw];
+			p->SetInitialAnimState( 0.5f );
+			p->DefineGroup( d.group );
+			p->SetReference( _V( d.x, d.y + 0.0128, d.z + 0.0031 ), (d.sw == SW_MASTER_XFEED) ? master_rot : switch_rot );
+			const double u = (d.x - Q_X0) / (Q_X1 - Q_X0);
+			const double v = ((d.z - Q_Z0) / (Q_Z1 - Q_Z0)) + 0.003;
+			const double du = 0.0125 / (Q_X1 - Q_X0);
+			const double dv = 0.0141 / (Q_Z1 - Q_Z0);
+			p->SetMouseRegion( AID_O7, static_cast<float>(u - du), static_cast<float>(v - dv), static_cast<float>(u + du), static_cast<float>(v + dv) );
+		}
 		return;
 	}
 
@@ -49,6 +124,21 @@ namespace vc
 
 	void PanelO7::Realize()
 	{
+		// the lines of the switches, read by the model of the valves (RCSFeed)
+		discsignals::DiscreteBundle* bundle[BUNDLE_COUNT];
+		for (int b = 0; b < BUNDLE_COUNT; b++)
+		{
+			char name[32];
+			sprintf_s( name, sizeof( name ), "RCSFEED_SW_%d", b );
+			bundle[b] = STS()->BundleManager()->CreateBundle( name, BUNDLE_LINES );
+		}
+		for (int i = 0; i < SWITCH_COUNT; i++)
+		{
+			const int sw = SWITCHES[i].sw;
+			pRCSSwitch[sw]->ConnectPort( 0, bundle[BundleOf( sw )], LineClose( sw ) );
+			pRCSSwitch[sw]->ConnectPort( 2, bundle[BundleOf( sw )], LineOpen( sw ) );
+		}
+
 		AtlantisPanel::Realize();
 		return;
 	}

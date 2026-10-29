@@ -25,6 +25,44 @@ Date         Developer
 
 namespace vc
 {
+	using namespace rcsvalves;
+
+	namespace
+	{
+		// switches of the panel: the switch of the model, the name, the group of the mesh and its place (center of the group)
+		struct SwitchDef {int sw; const char* name; unsigned int group; double x, y, z;};
+		const SwitchDef SWITCHES[] = {
+		{OmsSwitch( POD_KIT, SW_OMS_HEVAP_A ), "OMS KIT He PRESS/VAPOR ISOL A", GRP_S1_O8_VC, 0.2560, 3.0860, 13.9654},
+		{OmsSwitch( POD_KIT, SW_OMS_HEVAP_B ), "OMS KIT He PRESS/VAPOR ISOL B", GRP_S2_O8_VC, 0.2906, 3.0860, 13.9654},
+		{OmsSwitch( POD_LEFT, SW_OMS_HEVAP_A ), "LEFT OMS He PRESS/VAPOR ISOL A", GRP_S12_O8_VC, 0.3309, 3.0860, 13.9653},
+		{OmsSwitch( POD_LEFT, SW_OMS_HEVAP_B ), "LEFT OMS He PRESS/VAPOR ISOL B", GRP_S13_O8_VC, 0.3657, 3.0860, 13.9654},
+		{OmsSwitch( POD_RIGHT, SW_OMS_HEVAP_A ), "RIGHT OMS He PRESS/VAPOR ISOL A", GRP_S14_O8_VC, 0.4069, 3.0860, 13.9654},
+		{OmsSwitch( POD_RIGHT, SW_OMS_HEVAP_B ), "RIGHT OMS He PRESS/VAPOR ISOL B", GRP_S15_O8_VC, 0.4414, 3.0860, 13.9654},
+		{OmsSwitch( POD_KIT, SW_OMS_TI_A ), "OMS KIT TANK ISOLATION A", GRP_S6_O8_VC, 0.2567, 3.0467, 14.1242},
+		{OmsSwitch( POD_KIT, SW_OMS_TI_B ), "OMS KIT TANK ISOLATION B", GRP_S7_O8_VC, 0.2908, 3.0467, 14.1242},
+		{OmsSwitch( POD_LEFT, SW_OMS_TI_A ), "LEFT OMS TANK ISOLATION A", GRP_S19_O8_VC, 0.3312, 3.0467, 14.1253},
+		{OmsSwitch( POD_LEFT, SW_OMS_TI_B ), "LEFT OMS TANK ISOLATION B", GRP_S20_O8_VC, 0.3653, 3.0467, 14.1246},
+		{OmsSwitch( POD_RIGHT, SW_OMS_TI_A ), "RIGHT OMS TANK ISOLATION A", GRP_S21_O8_VC, 0.4057, 3.0467, 14.1253},
+		{OmsSwitch( POD_RIGHT, SW_OMS_TI_B ), "RIGHT OMS TANK ISOLATION B", GRP_S22_O8_VC, 0.4378, 3.0467, 14.1247},
+		{OmsCrossfeed( POD_LEFT, 0 ), "LEFT OMS CROSSFEED A", GRP_S26_O8_VC, 0.3309, 3.0229, 14.2247},
+		{OmsCrossfeed( POD_LEFT, 1 ), "LEFT OMS CROSSFEED B", GRP_S27_O8_VC, 0.3658, 3.0229, 14.2252},
+		{OmsCrossfeed( POD_RIGHT, 0 ), "RIGHT OMS CROSSFEED A", GRP_S28_O8_VC, 0.4053, 3.0229, 14.2245},
+		{OmsCrossfeed( POD_RIGHT, 1 ), "RIGHT OMS CROSSFEED B", GRP_S29_O8_VC, 0.4407, 3.0229, 14.2259},
+		{SW_FWD_HEPRESS_A, "FWD RCS He PRESS A", GRP_S16_O8_VC, 0.4913, 3.0737, 14.0136},
+		{SW_FWD_HEPRESS_B, "FWD RCS He PRESS B", GRP_S17_O8_VC, 0.5586, 3.0737, 14.0136},
+		{SW_FWD_TI_12, "FWD RCS TANK ISOLATION 1/2", GRP_S23_O8_VC, 0.4909, 3.0467, 14.1266},
+		{SW_FWD_TI_345, "FWD RCS TANK ISOLATION 3/4/5", GRP_S24_O8_VC, 0.5577, 3.0467, 14.1266},
+		{SW_FWD_MI_1, "FWD RCS MANIFOLD ISOLATION 1", GRP_S30_O8_VC, 0.4901, 3.0223, 14.2268},
+		{SW_FWD_MI_2, "FWD RCS MANIFOLD ISOLATION 2", GRP_S31_O8_VC, 0.5260, 3.0223, 14.2268},
+		{SW_FWD_MI_3, "FWD RCS MANIFOLD ISOLATION 3", GRP_S32_O8_VC, 0.5577, 3.0223, 14.2272},
+		{SW_FWD_MI_4, "FWD RCS MANIFOLD ISOLATION 4", GRP_S33_O8_VC, 0.5930, 3.0223, 14.2268},
+		{SW_FWD_MI_5, "FWD RCS MANIFOLD ISOLATION 5", GRP_S34_O8_VC, 0.6262, 3.0223, 14.2272},
+		};
+		constexpr int SWITCH_COUNT = sizeof( SWITCHES ) / sizeof( SWITCHES[0] );
+		// the area of the panel on the click quadrilateral (the same as in RegisterVC)
+		constexpr double Q_X0 = 0.202423, Q_X1 = 0.710853, Q_Z0 = 13.6083, Q_Z1 = 14.3133;
+	}
+
 	PanelO8::PanelO8( Atlantis* psts ):AtlantisPanel( psts, "O8" )
 	{
 		DefineMesh( MESHNAME_PANELO8 );
@@ -54,6 +92,17 @@ namespace vc
 		Add( pRSeatConsoleDim = new DimmerKnob( psts, "RIGHT SEAT-CTR CNSL FLOOD DIM-BRT", 0.5 ) );
 		Add( pPanelRightCenter = new DimmerKnob( psts, "PANEL RIGHT-CENTER OFF-BRT", 1.0 ) );
 		Add( pPanelRightOverhead = new DimmerKnob( psts, "PANEL RIGHT OVERHEAD OFF-BRT", 1.0 ) );
+
+		for (int i = 0; i < SW_COUNT; i++) pRCSSwitch[i] = NULL;
+		for (int i = 0; i < SWITCH_COUNT; i++)
+		{
+			StdSwitch3* p = new StdSwitch3( psts, SWITCHES[i].name );
+			Add( p );
+			pRCSSwitch[SWITCHES[i].sw] = p;
+			p->SetLabel( 0, "CLOSE" );
+			p->SetLabel( 1, "GPC" );
+			p->SetLabel( 2, "OPEN" );
+		}
 	}
 
 	PanelO8::~PanelO8()
@@ -121,6 +170,20 @@ namespace vc
 		pAnnunciatorLampTest->SetMouseRegion( AID_O8, 0.775565f, 0.498687f, 0.814904f, 0.530986f );
 		pAnnunciatorLampTest->SetSpringLoaded( true, 0 );
 		pAnnunciatorLampTest->SetSpringLoaded( true, 2 );
+
+		for (int i = 0; i < SWITCH_COUNT; i++)
+		{
+			const SwitchDef& d = SWITCHES[i];
+			StdSwitch3* p = pRCSSwitch[d.sw];
+			p->SetInitialAnimState( 0.5f );
+			p->DefineGroup( d.group );
+			p->SetReference( _V( d.x, d.y + 0.0128, d.z + 0.0031 ), switch_rot );
+			const double u = (d.x - Q_X0) / (Q_X1 - Q_X0);
+			const double v = ((d.z - Q_Z0) / (Q_Z1 - Q_Z0)) + 0.003;
+			const double du = 0.0125 / (Q_X1 - Q_X0);
+			const double dv = 0.0141 / (Q_Z1 - Q_Z0);
+			p->SetMouseRegion( AID_O8, static_cast<float>(u - du), static_cast<float>(v - dv), static_cast<float>(u + du), static_cast<float>(v + dv) );
+		}
 	}
 
 	void PanelO8::Realize()
@@ -144,6 +207,21 @@ namespace vc
 		pBundle = STS()->BundleManager()->CreateBundle( "ACA", 16 );
 		pAnnunciatorLampTest->ConnectPort( 2, pBundle, 8 );
 		pAnnunciatorLampTest->ConnectPort( 0, pBundle, 9 );
+
+		// the lines of the switches of the valves, read by the model (RCSFeed)
+		discsignals::DiscreteBundle* rcsBundle[BUNDLE_COUNT];
+		for (int b = 0; b < BUNDLE_COUNT; b++)
+		{
+			char name[32];
+			sprintf_s( name, sizeof( name ), "RCSFEED_SW_%d", b );
+			rcsBundle[b] = STS()->BundleManager()->CreateBundle( name, BUNDLE_LINES );
+		}
+		for (int i = 0; i < SWITCH_COUNT; i++)
+		{
+			const int sw = SWITCHES[i].sw;
+			pRCSSwitch[sw]->ConnectPort( 0, rcsBundle[BundleOf( sw )], LineClose( sw ) );
+			pRCSSwitch[sw]->ConnectPort( 2, rcsBundle[BundleOf( sw )], LineOpen( sw ) );
+		}
 
 		AtlantisPanel::Realize();
 	}

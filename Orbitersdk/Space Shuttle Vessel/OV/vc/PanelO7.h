@@ -61,12 +61,18 @@ Date         Developer
 
 
 #include "AtlantisPanel.h"
+#include "../RCSValves.h"
 
 
 namespace vc
 {
+	class StdSwitch3;
+
 	class PanelO7:public AtlantisPanel
 	{
+		private:
+			StdSwitch3* pRCSSwitch[rcsvalves::SW_COUNT];// the switches of the aft RCS (valves, crossfeed), indexed like the model
+
 		public:
 			explicit PanelO7( Atlantis* _sts );
 			virtual ~PanelO7();

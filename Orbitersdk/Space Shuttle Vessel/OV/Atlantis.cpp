@@ -347,6 +347,7 @@ Date         Developer
 #include "DDU.h"
 #include "HUD.h"
 #include "APU.h"
+#include "RCSFeed.h"
 #include "CabinLighting.h"
 #include "SettingsMFD.h"
 #include "FreeMoveMath.h"
@@ -721,6 +722,7 @@ pActiveLatches( 5, NULL ), pXRSound(NULL)
 		rcsFireThrust[j] = rcsFireIsp[j] = rcsFireDelay[j] = 1.0;
 	}
 	rcsFailed = 0;
+	for (int j = 0; j < rcsjets::COUNT; j++) rcsFeed[j] = -2;// not known yet: the valves tell
 	for (int ax = 0; ax < 3; ax++) rcsNoseOn[ax] = rcsAftOn[ax] = true;
 	rcsTolApplied = false;
 	rcsTolOn = false;
@@ -1040,6 +1042,12 @@ void Atlantis::clbkSaveState( FILEHANDLE scn )
 			}
 			oapiWriteScenario_string( scn, "RCS_FAILED", const_cast<char*>(names.c_str()) );
 		}
+		if ((omsRcsUsed[0] > 0.0) || (omsRcsUsed[1] > 0.0))
+		{
+			char omsrcs[96];
+			sprintf_s( omsrcs, sizeof( omsrcs ), "0 %.3f %.3f", omsRcsUsed[0], omsRcsUsed[1] );
+			oapiWriteScenario_string( scn, "OMS_RCS_INTERCONNECT", omsrcs );
+		}
 		oapiWriteScenario_int( scn, "VC_POS", VCMode );
 
 		sprintf( cbuf, "%0.2f %0.2f", LeftSBTC, RightSBTC );
@@ -1088,6 +1096,17 @@ void Atlantis::clbkLoadStateEx( FILEHANDLE scn, void* status )
 			if (!_strnicmp(line, "CONFIGURATION", 13))
 			{
 				sscanf(line + 13, "%d", &this->status);
+			}
+			else if (!_strnicmp(line, "OMS_RCS_INTERCONNECT", 20))
+			{
+				int m = 0;
+				double ul = 0.0, ur = 0.0;
+				sscanf_s( line + 20, "%d %lf %lf", &m, &ul, &ur );
+				(void)m;// the mode of the first version: the valves tell now
+				omsRcsUsed[0] = (ul > 0.0) ? ul : 0.0;
+				omsRcsUsed[1] = (ur > 0.0) ? ur : 0.0;
+				omsRcsAlarm[0] = ((omsRcsUsed[0] * KG2LBM) >= rcsjets::OMSRCS_ALARM_LB);
+				omsRcsAlarm[1] = ((omsRcsUsed[1] * KG2LBM) >= rcsjets::OMSRCS_ALARM_LB);
 			}
 			else if (!_strnicmp(line, "RCS_FAILED", 10))
 			{
@@ -2991,6 +3010,7 @@ void Atlantis::CreateAttControls_RCS(VECTOR3 center)
 		else AddRCSExhaust( th_rcs[j], pos, -dir );
 	}
 	bRCSDefined = true;
+	for (int j = 0; j < rcsjets::COUNT; j++) ApplyRCSFeed( j );
 	rcsTolApplied = false;
 	ApplyRCSTolerances();
 }
@@ -3084,12 +3104,103 @@ flightlog::Writer* Atlantis::RotLog( void )
 	return &rotLogFile;
 }
 
+PROPELLANT_HANDLE Atlantis::GetPropellantTank( int tank ) const
+{
+	switch (tank)
+	{
+		case 0: return ph_loms;
+		case 1: return ph_roms;
+		case 2: return ph_frcs;
+		case 3: return ph_lrcs;
+		default: return ph_rrcs;
+	}
+}
+
+void Atlantis::SetRCSJetFeed( int jet, int source )
+{
+	if ((jet < 0) || (jet >= rcsjets::COUNT)) return;
+	if (rcsFeed[jet] == source) return;
+	rcsFeed[jet] = source;
+	ApplyRCSFeed( jet );
+}
+
+void Atlantis::ApplyRCSFeed( int jet )
+{
+	if (!bRCSDefined) return;
+	const int source = rcsFeed[jet];
+	PROPELLANT_HANDLE ph = NULL;
+	switch (source)
+	{
+		case rcsvalves::SRC_FWD_TANK: ph = ph_frcs; break;
+		case rcsvalves::SRC_RCS_LEFT: ph = ph_lrcs; break;
+		case rcsvalves::SRC_RCS_RIGHT: ph = ph_rrcs; break;
+		case rcsvalves::SRC_OMS_LEFT: ph = ph_loms; break;
+		case rcsvalves::SRC_OMS_RIGHT: ph = ph_roms; break;
+		default: break;
+	}
+	if (ph != NULL)
+	{
+		SetThrusterResource( th_rcs[jet], ph );
+		rcsUnfed &= ~rcsjets::Bit( jet );
+	}
+	else if (source == rcsvalves::SRC_NONE)
+	{
+		// closed valves: no propellant reaches the jet (the thruster keeps its resource, the jet is not commanded)
+		rcsUnfed |= rcsjets::Bit( jet );
+	}
+}
+
 bool Atlantis::RCSRailsConsume( double dt, double kgPerHour )
 {
+	const double use = kgPerHour * dt / 3600.0;
+	// three sinks (forward, aft left, aft right) with the shares of the capacities; each one draws from the tank that its valves connect to it
+	PROPELLANT_HANDLE sinkTank[3] = {ph_frcs, ph_lrcs, ph_rrcs};
+	double sinkWeight[3] = {GetPropellantMaxMass( ph_frcs ), GetPropellantMaxMass( ph_lrcs ), GetPropellantMaxMass( ph_rrcs )};
+	// the first jet of the manifold 1 of each module tells the source (F1F, L1A, R1A)
+	const char* probe[3] = {"F1F", "L1A", "R1A"};
+	bool viaValves = false;
+	for (int i = 0; i < 3; i++)
+	{
+		const int jet = rcsjets::Find( probe[i] );
+		if ((jet < 0) || (rcsFeed[jet] == -2)) continue;
+		viaValves = true;
+		switch (rcsFeed[jet])
+		{
+			case rcsvalves::SRC_FWD_TANK: sinkTank[i] = ph_frcs; break;
+			case rcsvalves::SRC_RCS_LEFT: sinkTank[i] = ph_lrcs; break;
+			case rcsvalves::SRC_RCS_RIGHT: sinkTank[i] = ph_rrcs; break;
+			case rcsvalves::SRC_OMS_LEFT: sinkTank[i] = ph_loms; break;
+			case rcsvalves::SRC_OMS_RIGHT: sinkTank[i] = ph_roms; break;
+			default: sinkTank[i] = NULL; break;// closed valves: nothing is used there
+		}
+	}
+	if (viaValves)
+	{
+		double totalWeight = 0.0;
+		for (int i = 0; i < 3; i++) totalWeight += sinkWeight[i];
+		if (totalWeight <= 0.0) return false;
+		double demand[3];
+		for (int i = 0; i < 3; i++) demand[i] = use * sinkWeight[i] / totalWeight;
+		// every tank must have what its sinks draw
+		for (int i = 0; i < 3; i++)
+		{
+			if (sinkTank[i] == NULL) continue;
+			double need = 0.0;
+			for (int k = 0; k < 3; k++) if (sinkTank[k] == sinkTank[i]) need += demand[k];
+			if (GetPropellantMass( sinkTank[i] ) < need) return false;
+		}
+		for (int i = 0; i < 3; i++)
+		{
+			if (sinkTank[i] == NULL) continue;
+			SetPropellantMass( sinkTank[i], GetPropellantMass( sinkTank[i] ) - demand[i] );
+			if (sinkTank[i] == ph_loms) omsRcsUsed[0] += demand[i];
+			else if (sinkTank[i] == ph_roms) omsRcsUsed[1] += demand[i];
+		}
+		return true;
+	}
 	PROPELLANT_HANDLE tanks[3] = {ph_frcs, ph_lrcs, ph_rrcs};
 	double total = 0.0;
 	for (int i = 0; i < 3; i++) total += GetPropellantMass( tanks[i] );
-	const double use = kgPerHour * dt / 3600.0;
 	if (total <= use) return false;// the propellant is gone: the attitude is not held for nothing
 	for (int i = 0; i < 3; i++)
 	{
@@ -3893,7 +4004,7 @@ void Atlantis::ApplyRCSTolerances( void )
 
 uint64_t Atlantis::RCSRotationSet( int axis, int sign, int k, bool vernier )
 {
-	uint64_t excluded = rcsFailed;
+	uint64_t excluded = rcsFailed | rcsUnfed;
 	if (!rcsNoseOn[axis]) excluded |= rcsjets::RegionMask( true );
 	if (!rcsAftOn[axis]) excluded |= rcsjets::RegionMask( false );
 	const std::tuple<int, int, int, int, uint64_t> key( axis, sign, k, vernier ? 1 : 0, excluded );
@@ -3906,10 +4017,10 @@ uint64_t Atlantis::RCSRotationSet( int axis, int sign, int k, bool vernier )
 
 uint64_t Atlantis::RCSTranslationSet( int axis, int sign )
 {
-	const std::tuple<int, int, int, int, uint64_t> key( axis + 10, sign, 0, 0, rcsFailed );
+	const std::tuple<int, int, int, int, uint64_t> key( axis + 10, sign, 0, 0, rcsFailed | rcsUnfed );
 	const auto it = rcsSelections.find( key );
 	if (it != rcsSelections.end()) return it->second;
-	const uint64_t set = rcsjets::SelectTranslation( axis, sign, rcsFailed, _V( 0.0, 0.0, 0.0 ) );
+	const uint64_t set = rcsjets::SelectTranslation( axis, sign, rcsFailed | rcsUnfed, _V( 0.0, 0.0, 0.0 ) );
 	rcsSelections[key] = set;
 	return set;
 }
@@ -3996,7 +4107,7 @@ void Atlantis::UpdateRCSJets( double simt, double simdt )
 	const disp::Mode dm = GetRCSDispersion();
 	for (int j = 0; j < COUNT; j++)
 	{
-		const bool command = ((on & Bit( j )) != 0) && ((rcsFailed & Bit( j )) == 0);
+		const bool command = ((on & Bit( j )) != 0) && (((rcsFailed | rcsUnfed) & Bit( j )) == 0);
 		if (command && !rcsValve[j].requested)
 		{
 			// a new firing: the noise of this firing
@@ -4016,6 +4127,25 @@ void Atlantis::UpdateRCSJets( double simt, double simdt )
 		else rcsUse.onTimePrimary += share * simdt;
 		const double level = share * rcsTolThrust[j] * rcsFireThrust[j] / (RCS_THRUST_ROOM * red);
 		SetThrusterLevel( th_rcs[j], (level > 1.0) ? 1.0 : level );
+	}
+
+	// what the jets take from an OMS pod (interconnect): the software gauges it, with a class 3 alarm above 1000 lb of a pod
+	for (int pod = 0; pod < 2; pod++)
+	{
+		double flow = 0.0;
+		const int src = (pod == 0) ? rcsvalves::SRC_OMS_LEFT : rcsvalves::SRC_OMS_RIGHT;
+		for (int j = 0; j < COUNT; j++)
+		{
+			// propellant flow of the jet [kg/s]: thrust over the exhaust velocity
+			if (rcsFeed[j] == src) flow += (GetThrusterLevel( th_rcs[j] ) * GetThrusterMax( th_rcs[j] )) / GetThrusterIsp( th_rcs[j] );
+		}
+		if (flow <= 0.0) continue;
+		omsRcsUsed[pod] += flow * simdt;
+		if (!omsRcsAlarm[pod] && ((omsRcsUsed[pod] * KG2LBM) >= OMSRCS_ALARM_LB))
+		{
+			omsRcsAlarm[pod] = true;
+			oapiWriteLogV( "(SSV_OV) [WARNING] Class 3 alarm: more than %.0f lb used from the %s OMS pod through the interconnect", OMSRCS_ALARM_LB, pod ? "right" : "left" );
+		}
 	}
 }
 
@@ -6289,6 +6419,7 @@ void Atlantis::CreateSubsystems( void )
 	psubsystems->AddSubsystem(pAPU[1] = new APU(psubsystems, "APU2", 2));
 	psubsystems->AddSubsystem(pAPU[2] = new APU(psubsystems, "APU3", 3));
 
+	psubsystems->AddSubsystem(pRCSFeed = new RCSFeed( psubsystems ));
 	psubsystems->AddSubsystem(new WSB(psubsystems, "WSB1", 1));
 	psubsystems->AddSubsystem(new WSB(psubsystems, "WSB2", 2));
 	psubsystems->AddSubsystem(new WSB(psubsystems, "WSB3", 3));

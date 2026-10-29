@@ -973,7 +973,21 @@ class Atlantis: public VESSEL4
 		flightlog::Writer rotLogFile;
 		double rotLogTime = -1.0e9;// [s] simulated time of the last ROT line
 		VECTOR3 rotLogRates = {0.0, 0.0, 0.0};// [rad/s] angular rate of the last ROT line
+		int rcsFeed[rcsjets::COUNT];// source of the propellant of every jet (rcsvalves::Source), set by the valves of the panels O7 and O8
+		uint64_t rcsUnfed = 0;// jets without propellant (their valves are closed): they do not work
+		double omsRcsUsed[2] = {0.0, 0.0};// [kg] taken from the left and right OMS pods by the jets
+		bool omsRcsAlarm[2] = {false, false};
+		void ApplyRCSFeed( int jet );// the thruster draws from its source
+		class RCSFeed* pRCSFeed = NULL;
 	public:
+		/** The valves say where the propellant of a jet comes from (rcsvalves::Source). No source: the jet does not work. */
+		void SetRCSJetFeed( int jet, int source );
+		int GetRCSJetFeed( int jet ) const {return ((jet >= 0) && (jet < rcsjets::COUNT)) ? rcsFeed[jet] : -1;}
+		class RCSFeed* GetRCSFeed( void ) const {return pRCSFeed;}
+		/** @return propellant that the aft RCS took from an OMS pod (0 = left, 1 = right) through the interconnect [kg] */
+		double GetOMSRCSUsed( int pod ) const {return ((pod >= 0) && (pod < 2)) ? omsRcsUsed[pod] : 0.0;}
+		/** @return propellant resource: 0 = left OMS, 1 = right OMS, 2 = forward RCS, 3 = aft left RCS, 4 = aft right RCS (for the displays) */
+		PROPELLANT_HANDLE GetPropellantTank( int tank ) const;
 		bool RCSRailsConsume( double dt, double kgPerHour );// the DAP on rails subtracts the mean propellant use of the hold from the RCS tanks; false if there is not enough
 		/** Jet that does not work (it is not selected) or that works again. */
 		void SetJetFailed( int jet, bool failed );

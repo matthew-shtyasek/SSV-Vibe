@@ -3,6 +3,7 @@
 #include "SSVOptions.h"
 #include "WSB.h"
 #include "APU.h"
+#include "RCSFeed.h"
 #include "HandControllers.h"
 
 
@@ -91,6 +92,7 @@ bool SettingsMFD::Update( oapi::Sketchpad* skp )
 		if (page == settings::PAGE_FAILURES) DrawFailures( skp );
 		else if (page == settings::PAGE_STATUS) DrawStatus( skp );
 		else if (page == settings::PAGE_CONTROLLERS) DrawControllers( skp );
+		else if (page == settings::PAGE_PROPELLANT) DrawPropellant( skp );
 		else DrawSettings( skp );
 		return true;
 	}
@@ -459,6 +461,91 @@ void SettingsMFD::DrawControllers( oapi::Sketchpad* skp )
 	}
 }
 
+void SettingsMFD::DrawPropellant( oapi::Sketchpad* skp )
+{
+	Title( skp, "SSV PROPELLANT" );
+	const int line = static_cast<int>(ch);
+	int y = 3 * line;
+	char buf[96];
+	struct Row {const char* name; PROPELLANT_HANDLE ph;};
+	const Row rows[5] = {{"OMS LEFT ", sts->GetPropellantTank( 0 )}, {"OMS RIGHT", sts->GetPropellantTank( 1 )}, {"RCS FWD  ", sts->GetPropellantTank( 2 )}, {"RCS AFT L", sts->GetPropellantTank( 3 )}, {"RCS AFT R", sts->GetPropellantTank( 4 )}};
+	for (int i = 0; i < 5; i++)
+	{
+		const double kg = sts->GetPropellantMass( rows[i].ph );
+		const double pct = 100.0 * kg / sts->GetPropellantMaxMass( rows[i].ph );
+		skp->SetTextColor( COLOR_TEXT );
+		skp->Text( static_cast<int>(cw), y, rows[i].name, static_cast<int>(strlen( rows[i].name )) );
+		skp->SetTextColor( (pct < 10.0) ? COLOR_WARNING : COLOR_VALUE );
+		sprintf_s( buf, sizeof( buf ), "%7.0f LB  %5.1f %%", kg * KG2LBM, pct );
+		skp->Text( static_cast<int>(12 * cw), y, buf, static_cast<int>(strlen( buf )) );
+		y += line;
+	}
+	y += line;
+
+	// the tank that feeds each manifold, by the valves of the panels O7 and O8 (the jets of a manifold with no propellant do not work)
+	skp->SetTextColor( COLOR_TEXT );
+	skp->Text( static_cast<int>(cw), y, "FEED OF THE MANIFOLDS (VALVES O7, O8)", 37 );
+	y += line;
+	RCSFeed* feed = sts->GetRCSFeed();
+	const char* code[5] = {"FWD", "RL ", "RR ", "OL ", "OR "};// forward tank, RCS left, RCS right, OMS left, OMS right
+	const char* modules[3] = {"AFT L", "AFT R", "FWD  "};
+	const char sideChar[3] = {'L', 'R', 'F'};
+	for (int side = 0; side < 3; side++)
+	{
+		std::string text = std::string( "  " ) + modules[side];
+		for (int m = 1; m <= 5; m++)
+		{
+			int src = -1;
+			for (int j = 0; j < rcsjets::COUNT; j++)
+			{
+				const char* name = rcsjets::Jets()[j].name;
+				if ((name[0] == sideChar[side]) && ((name[1] - '0') == m))
+				{
+					src = (feed != NULL) ? feed->GetJetSource( j ) : -1;
+					break;
+				}
+			}
+			text += "  ";
+			text += static_cast<char>('0' + m);
+			text += ":";
+			text += (src >= 0) ? code[src] : "-- ";
+		}
+		skp->SetTextColor( COLOR_VALUE );
+		skp->Text( static_cast<int>(cw), y, text.c_str(), static_cast<int>(text.size()) );
+		y += line;
+	}
+	skp->SetTextColor( COLOR_NOTE );
+	skp->Text( static_cast<int>(cw), y, "  RL/RR RCS tank, OL/OR OMS tank, -- no propellant", 51 );
+	y += 2 * line;
+	if ((feed != NULL) && feed->OmsTiedToRcs())
+	{
+		skp->SetTextColor( COLOR_WARNING );
+		skp->Text( static_cast<int>(cw), y, "OMS TANK TIED TO AN RCS TANK: pressure difference", 49 );
+		y += line;
+	}
+	else if ((feed != NULL) && feed->RcsTiedToRcs())
+	{
+		skp->SetTextColor( COLOR_CHANGED );
+		skp->Text( static_cast<int>(cw), y, "LEFT AND RIGHT RCS TANKS TIED", 29 );
+		y += line;
+	}
+	y += line;
+	for (int pod = 0; pod < 2; pod++)
+	{
+		const double lb = sts->GetOMSRCSUsed( pod ) * KG2LBM;
+		skp->SetTextColor( (lb >= rcsjets::OMSRCS_ALARM_LB) ? COLOR_WARNING : COLOR_TEXT );
+		sprintf_s( buf, sizeof( buf ), "USED FROM %s OMS %6.0f LB%s", pod ? "R" : "L", lb, (lb >= rcsjets::OMSRCS_ALARM_LB) ? "  CLASS 3 ALARM" : "" );
+		skp->Text( static_cast<int>(cw), y, buf, static_cast<int>(strlen( buf )) );
+		y += line;
+	}
+}
+
+bool SettingsMFD::KeyPropellant( DWORD key )
+{
+	(void)key;// the valves are moved with the switches of the panels O7 and O8
+	return false;
+}
+
 bool SettingsMFD::KeyControllers( DWORD key )
 {
 	HandControllers* hc = sts->GetHandControllers();
@@ -521,6 +608,15 @@ bool SettingsMFD::ConsumeKeyBuffered( DWORD key )
 		return true;
 	}
 	if (page == settings::PAGE_STATUS) return false;
+	if (page == settings::PAGE_PROPELLANT)
+	{
+		if (KeyPropellant( key ))
+		{
+			InvalidateDisplay();
+			return true;
+		}
+		return false;
+	}
 	if (page == settings::PAGE_CONTROLLERS)
 	{
 		if (KeyControllers( key ))

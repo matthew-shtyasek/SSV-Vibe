@@ -57,6 +57,8 @@ private:
 	bool KeyFailures( DWORD key );
 	void DrawControllers( oapi::Sketchpad* skp );
 	bool KeyControllers( DWORD key );
+	void DrawPropellant( oapi::Sketchpad* skp );
+	bool KeyPropellant( DWORD key );
 	void SetPage( int newPage );// the controllers are read while their page is shown
 
 	Atlantis* sts;

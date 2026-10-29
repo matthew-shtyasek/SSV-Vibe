@@ -242,7 +242,7 @@ namespace settings
 	inline int FailKind( int row ) { return row % FAIL_KINDS; }
 
 	/** Pages of the MFD */
-	enum Page {PAGE_SETTINGS = 0, PAGE_REALISM, PAGE_FAILURES, PAGE_STATUS, PAGE_CONTROLLERS, PAGE_COUNT};
+	enum Page {PAGE_SETTINGS = 0, PAGE_REALISM, PAGE_FAILURES, PAGE_STATUS, PAGE_CONTROLLERS, PAGE_PROPELLANT, PAGE_COUNT};
 	inline int NextPage( int page, int dir ) { return (page + ((dir >= 0) ? 1 : (PAGE_COUNT - 1))) % PAGE_COUNT; }
 
 	/** Position of the option in the list of its group (the MFD shows the groups one after the other). */

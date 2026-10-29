@@ -55,6 +55,10 @@ namespace rcsjets
 	inline constexpr double VERNIER_DELAY_ON = 0.015, VERNIER_DELAY_OFF = 0.010;// [s]
 	inline constexpr double PRIMARY_ISP = 289.0, VERNIER_ISP = 265.0;// [s] (see the notes)
 
+	// OMS to aft RCS interconnect: the valves of the panels O7 and O8 decide (RCSValves.h); the software gauges the use of an OMS pod and rings a class 3 alarm above 1000 lb
+	// of a pod (JSC 10588 3.1: more could dry the communication screens of the OMS tanks, the RCS Workbook says 8.37 percent)
+	inline constexpr double OMSRCS_ALARM_LB = 1000.0;// [lb] used from a pod
+
 	struct Def
 	{
 		const char* name;
