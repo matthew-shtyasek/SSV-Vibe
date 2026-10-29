@@ -14,6 +14,7 @@ Date         Developer
 2024/12/30   GLS
 ********************************************/
 #include "PanelO8.h"
+#include "Talkback.h"
 #include "StandardSwitch.h"
 #include "DimmerKnob.h"
 #include "../CabinLighting.h"
@@ -59,6 +60,30 @@ namespace vc
 		{SW_FWD_MI_5, "FWD RCS MANIFOLD ISOLATION 5", GRP_S34_O8_VC, 0.6262, 3.0223, 14.2272},
 		};
 		constexpr int SWITCH_COUNT = sizeof( SWITCHES ) / sizeof( SWITCHES[0] );
+		// talkbacks of the valves: the switch of the model and the group of the mesh (found on the texture of the panel, over the windows OP)
+		struct TalkbackDef {int sw; unsigned int group;};
+		const TalkbackDef TALKBACKS[] = {
+		{SW_FWD_HEPRESS_A, GRP_TB_FWD_RCS_HE_PRESS_A_O8_VC},
+		{SW_FWD_HEPRESS_B, GRP_TB_FWD_RCS_HE_PRESS_B_O8_VC},
+		{OmsSwitch( POD_KIT, SW_OMS_TI_A ), GRP_TB_OMS_KIT_TANK_ISOLATION_A_O8_VC},
+		{OmsSwitch( POD_KIT, SW_OMS_TI_B ), GRP_TB_OMS_KIT_TANK_ISOLATION_B_O8_VC},
+		{OmsSwitch( POD_LEFT, SW_OMS_TI_A ), GRP_TB_LEFT_OMS_TANK_ISOLATION_A_O8_VC},
+		{OmsSwitch( POD_LEFT, SW_OMS_TI_B ), GRP_TB_LEFT_OMS_TANK_ISOLATION_B_O8_VC},
+		{OmsSwitch( POD_RIGHT, SW_OMS_TI_A ), GRP_TB_RIGHT_OMS_TANK_ISOLATION_A_O8_VC},
+		{OmsSwitch( POD_RIGHT, SW_OMS_TI_B ), GRP_TB_RIGHT_OMS_TANK_ISOLATION_B_O8_VC},
+		{SW_FWD_TI_12, GRP_TB_FWD_RCS_TANK_ISOLATION_1_2_O8_VC},
+		{SW_FWD_TI_345, GRP_TB_FWD_RCS_TANK_ISOLATION_3_4_5_O8_VC},
+		{OmsCrossfeed( POD_LEFT, 0 ), GRP_TB_LEFT_OMS_CROSSFEED_A_O8_VC},
+		{OmsCrossfeed( POD_LEFT, 1 ), GRP_TB_LEFT_OMS_CROSSFEED_B_O8_VC},
+		{OmsCrossfeed( POD_RIGHT, 0 ), GRP_TB_RIGHT_OMS_CROSSFEED_A_O8_VC},
+		{OmsCrossfeed( POD_RIGHT, 1 ), GRP_TB_RIGHT_OMS_CROSSFEED_B_O8_VC},
+		{SW_FWD_MI_1, GRP_TB_FWD_RCS_MANIFOLD_ISOLATION_1_O8_VC},
+		{SW_FWD_MI_2, GRP_TB_FWD_RCS_MANIFOLD_ISOLATION_2_O8_VC},
+		{SW_FWD_MI_3, GRP_TB_FWD_RCS_MANIFOLD_ISOLATION_3_O8_VC},
+		{SW_FWD_MI_4, GRP_TB_FWD_RCS_MANIFOLD_ISOLATION_4_O8_VC},
+		{SW_FWD_MI_5, GRP_TB_FWD_RCS_MANIFOLD_ISOLATION_5_O8_VC},
+		};
+		constexpr int TALKBACK_COUNT = sizeof( TALKBACKS ) / sizeof( TALKBACKS[0] );
 		// the area of the panel on the click quadrilateral (the same as in RegisterVC)
 		constexpr double Q_X0 = 0.202423, Q_X1 = 0.710853, Q_Z0 = 13.6083, Q_Z1 = 14.3133;
 	}
@@ -102,6 +127,13 @@ namespace vc
 			p->SetLabel( 0, "CLOSE" );
 			p->SetLabel( 1, "GPC" );
 			p->SetLabel( 2, "OPEN" );
+		}
+		for (int i = 0; i < SW_COUNT; i++) pRCSTalkback[i] = NULL;
+		for (int i = 0; i < TALKBACK_COUNT; i++)
+		{
+			StandardTalkback3* t = new StandardTalkback3( psts, std::string( "RCS VALVE TB " ) + std::to_string( TALKBACKS[i].sw ) );
+			Add( t );
+			pRCSTalkback[TALKBACKS[i].sw] = t;
 		}
 	}
 
@@ -184,6 +216,7 @@ namespace vc
 			const double dv = 0.0141 / (Q_Z1 - Q_Z0);
 			p->SetMouseRegion( AID_O8, static_cast<float>(u - du), static_cast<float>(v - dv), static_cast<float>(u + du), static_cast<float>(v + dv) );
 		}
+		for (int i = 0; i < TALKBACK_COUNT; i++) pRCSTalkback[TALKBACKS[i].sw]->DefineMeshGroup( GetVCMeshIndex(), TALKBACKS[i].group );
 	}
 
 	void PanelO8::Realize()
@@ -221,6 +254,18 @@ namespace vc
 			const int sw = SWITCHES[i].sw;
 			pRCSSwitch[sw]->ConnectPort( 0, rcsBundle[BundleOf( sw )], LineClose( sw ) );
 			pRCSSwitch[sw]->ConnectPort( 2, rcsBundle[BundleOf( sw )], LineOpen( sw ) );
+		}
+		for (int b = 0; b < BUNDLE_COUNT; b++)
+		{
+			char name[32];
+			sprintf_s( name, sizeof( name ), "RCSFEED_TB_%d", b );
+			rcsBundle[b] = STS()->BundleManager()->CreateBundle( name, BUNDLE_LINES );
+		}
+		for (int i = 0; i < TALKBACK_COUNT; i++)
+		{
+			const int sw = TALKBACKS[i].sw;
+			pRCSTalkback[sw]->SetInput( 0, rcsBundle[BundleOf( sw )], LineOpen( sw ), TB_OP );
+			pRCSTalkback[sw]->SetInput( 1, rcsBundle[BundleOf( sw )], LineClose( sw ), TB_CL );
 		}
 
 		AtlantisPanel::Realize();

@@ -69,6 +69,7 @@ namespace vc
 {
 	class StdSwitch2;
 	class StdSwitch3;
+	class StandardTalkback3;
 	class DimmerKnob;
 
 
@@ -83,6 +84,7 @@ namespace vc
 			DimmerKnob* pRSeatConsoleDim;
 			DimmerKnob* pPanelRightCenter;
 			DimmerKnob* pPanelRightOverhead;
+			StandardTalkback3* pRCSTalkback[rcsvalves::SW_COUNT];// OP/CL of the valves (NULL where the panel has none)
 			StdSwitch3* pRCSSwitch[rcsvalves::SW_COUNT];// the switches of the forward RCS and of the OMS (valves), indexed like the model
 
 		public:

@@ -67,10 +67,12 @@ Date         Developer
 namespace vc
 {
 	class StdSwitch3;
+	class StandardTalkback3;
 
 	class PanelO7:public AtlantisPanel
 	{
 		private:
+			StandardTalkback3* pRCSTalkback[rcsvalves::SW_COUNT];// OP/CL of the valves (NULL where the panel has none)
 			StdSwitch3* pRCSSwitch[rcsvalves::SW_COUNT];// the switches of the aft RCS (valves, crossfeed), indexed like the model
 
 		public:

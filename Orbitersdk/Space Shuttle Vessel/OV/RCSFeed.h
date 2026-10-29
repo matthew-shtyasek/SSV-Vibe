@@ -30,6 +30,7 @@
 #include "RCSValves.h"
 #include "RCSJets.h"
 #include <DiscInPort.h>
+#include <DiscOutPort.h>
 
 
 class RCSFeed: public AtlantisSubsystem
@@ -59,6 +60,7 @@ private:
 	double valve[rcsvalves::SW_COUNT];
 	double gpcCommand[rcsvalves::SW_COUNT];// negative: no command of the software
 	discsignals::DiscInPort swClose[rcsvalves::SW_COUNT], swOpen[rcsvalves::SW_COUNT];
+	discsignals::DiscOutPort tbClose[rcsvalves::SW_COUNT], tbOpen[rcsvalves::SW_COUNT];// talkbacks: CL, OP (both off: in transit)
 	int source[rcsjets::COUNT];
 	int jetSide[rcsjets::COUNT], jetManifold[rcsjets::COUNT];
 	bool tiedOms, tiedRcs;

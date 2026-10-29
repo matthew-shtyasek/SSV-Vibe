@@ -16,6 +16,7 @@ Date         Developer
 #include "vc_defs.h"
 #include "../meshres_vc_o7.h"
 #include "StandardSwitch.h"
+#include "Talkback.h"
 
 
 namespace vc
@@ -54,6 +55,35 @@ namespace vc
 		{SW_MASTER_XFEED, "MASTER RCS CROSSFEED", GRP_S36_O7_VC, -0.0064, 3.0347, 14.1553},
 		};
 		constexpr int SWITCH_COUNT = sizeof( SWITCHES ) / sizeof( SWITCHES[0] );
+		// talkbacks of the valves: the switch of the model and the group of the mesh (found on the texture of the panel, over the windows OP)
+		struct TalkbackDef {int sw; unsigned int group;};
+		const TalkbackDef TALKBACKS[] = {
+		{AftSwitch( 0, SW_AFT_HEPRESS_A ), GRP_TB_AFT_L_RCS_HE_PRESS_A_O7_VC},
+		{AftSwitch( 0, SW_AFT_HEPRESS_B ), GRP_TB_AFT_L_RCS_HE_PRESS_B_O7_VC},
+		{AftSwitch( 1, SW_AFT_HEPRESS_A ), GRP_TB_AFT_R_RCS_HE_PRESS_A_O7_VC},
+		{AftSwitch( 1, SW_AFT_HEPRESS_B ), GRP_TB_AFT_R_RCS_HE_PRESS_B_O7_VC},
+		{AftSwitch( 0, SW_AFT_TI_12 ), GRP_TB_AFT_L_RCS_TANK_ISOLATION_1_2_O7_VC},
+		{AftSwitch( 0, SW_AFT_TI_345A ), GRP_TB_AFT_L_RCS_TANK_ISOLATION_3_4_5_A_O7_VC},
+		{AftSwitch( 0, SW_AFT_TI_345B ), GRP_TB_AFT_L_RCS_TANK_ISOLATION_3_4_5_B_O7_VC},
+		{AftSwitch( 1, SW_AFT_TI_12 ), GRP_TB_AFT_R_RCS_TANK_ISOLATION_1_2_O7_VC},
+		{AftSwitch( 1, SW_AFT_TI_345A ), GRP_TB_AFT_R_RCS_TANK_ISOLATION_3_4_5_A_O7_VC},
+		{AftSwitch( 1, SW_AFT_TI_345B ), GRP_TB_AFT_R_RCS_TANK_ISOLATION_3_4_5_B_O7_VC},
+		{AftSwitch( 0, SW_AFT_MI_1 ), GRP_TB_AFT_L_RCS_MANIFOLD_ISOLATION_1_O7_VC},
+		{AftSwitch( 0, SW_AFT_MI_2 ), GRP_TB_AFT_L_RCS_MANIFOLD_ISOLATION_2_O7_VC},
+		{AftSwitch( 0, SW_AFT_MI_3 ), GRP_TB_AFT_L_RCS_MANIFOLD_ISOLATION_3_O7_VC},
+		{AftSwitch( 0, SW_AFT_MI_4 ), GRP_TB_AFT_L_RCS_MANIFOLD_ISOLATION_4_O7_VC},
+		{AftSwitch( 0, SW_AFT_MI_5 ), GRP_TB_AFT_L_RCS_MANIFOLD_ISOLATION_5_O7_VC},
+		{AftSwitch( 1, SW_AFT_MI_1 ), GRP_TB_AFT_R_RCS_MANIFOLD_ISOLATION_1_O7_VC},
+		{AftSwitch( 1, SW_AFT_MI_2 ), GRP_TB_AFT_R_RCS_MANIFOLD_ISOLATION_2_O7_VC},
+		{AftSwitch( 1, SW_AFT_MI_3 ), GRP_TB_AFT_R_RCS_MANIFOLD_ISOLATION_3_O7_VC},
+		{AftSwitch( 1, SW_AFT_MI_4 ), GRP_TB_AFT_R_RCS_MANIFOLD_ISOLATION_4_O7_VC},
+		{AftSwitch( 1, SW_AFT_MI_5 ), GRP_TB_AFT_R_RCS_MANIFOLD_ISOLATION_5_O7_VC},
+		{AftSwitch( 0, SW_AFT_XF_12 ), GRP_TB_LEFT_RCS_CROSSFEED_1_2_O7_VC},
+		{AftSwitch( 0, SW_AFT_XF_345 ), GRP_TB_LEFT_RCS_CROSSFEED_3_4_5_O7_VC},
+		{AftSwitch( 1, SW_AFT_XF_12 ), GRP_TB_RIGHT_RCS_CROSSFEED_1_2_O7_VC},
+		{AftSwitch( 1, SW_AFT_XF_345 ), GRP_TB_RIGHT_RCS_CROSSFEED_3_4_5_O7_VC},
+		};
+		constexpr int TALKBACK_COUNT = sizeof( TALKBACKS ) / sizeof( TALKBACKS[0] );
 		// the area of the panel on the click quadrilateral (the same as in RegisterVC)
 		constexpr double Q_X0 = -0.217782, Q_X1 = 0.202397, Q_Z0 = 13.6081, Q_Z1 = 14.3132;
 	}
@@ -81,6 +111,13 @@ namespace vc
 				p->SetLabel( 2, "OPEN" );
 			}
 		}
+		for (int i = 0; i < SW_COUNT; i++) pRCSTalkback[i] = NULL;
+		for (int i = 0; i < TALKBACK_COUNT; i++)
+		{
+			StandardTalkback3* t = new StandardTalkback3( _sts, std::string( "RCS VALVE TB " ) + std::to_string( TALKBACKS[i].sw ) );
+			Add( t );
+			pRCSTalkback[TALKBACKS[i].sw] = t;
+		}
 	}
 
 	PanelO7::~PanelO7()
@@ -106,6 +143,7 @@ namespace vc
 			const double dv = 0.0141 / (Q_Z1 - Q_Z0);
 			p->SetMouseRegion( AID_O7, static_cast<float>(u - du), static_cast<float>(v - dv), static_cast<float>(u + du), static_cast<float>(v + dv) );
 		}
+		for (int i = 0; i < TALKBACK_COUNT; i++) pRCSTalkback[TALKBACKS[i].sw]->DefineMeshGroup( GetVCMeshIndex(), TALKBACKS[i].group );
 		return;
 	}
 
@@ -137,6 +175,18 @@ namespace vc
 			const int sw = SWITCHES[i].sw;
 			pRCSSwitch[sw]->ConnectPort( 0, bundle[BundleOf( sw )], LineClose( sw ) );
 			pRCSSwitch[sw]->ConnectPort( 2, bundle[BundleOf( sw )], LineOpen( sw ) );
+		}
+		for (int b = 0; b < BUNDLE_COUNT; b++)
+		{
+			char name[32];
+			sprintf_s( name, sizeof( name ), "RCSFEED_TB_%d", b );
+			bundle[b] = STS()->BundleManager()->CreateBundle( name, BUNDLE_LINES );
+		}
+		for (int i = 0; i < TALKBACK_COUNT; i++)
+		{
+			const int sw = TALKBACKS[i].sw;
+			pRCSTalkback[sw]->SetInput( 0, bundle[BundleOf( sw )], LineOpen( sw ), TB_OP );
+			pRCSTalkback[sw]->SetInput( 1, bundle[BundleOf( sw )], LineClose( sw ), TB_CL );
 		}
 
 		AtlantisPanel::Realize();

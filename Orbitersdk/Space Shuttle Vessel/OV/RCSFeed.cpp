@@ -31,10 +31,14 @@ void RCSFeed::Realize()
 		char name[32];
 		sprintf_s( name, sizeof( name ), "RCSFEED_SW_%d", b );
 		discsignals::DiscreteBundle* pBundle = BundleManager()->CreateBundle( name, BUNDLE_LINES );
+		sprintf_s( name, sizeof( name ), "RCSFEED_TB_%d", b );
+		discsignals::DiscreteBundle* pTbBundle = BundleManager()->CreateBundle( name, BUNDLE_LINES );
 		for (int sw = b * SWITCHES_PER_BUNDLE; (sw < ((b + 1) * SWITCHES_PER_BUNDLE)) && (sw < SW_COUNT); sw++)
 		{
 			swClose[sw].Connect( pBundle, LineClose( sw ) );
 			swOpen[sw].Connect( pBundle, LineOpen( sw ) );
+			tbClose[sw].Connect( pTbBundle, LineClose( sw ) );
+			tbOpen[sw].Connect( pTbBundle, LineOpen( sw ) );
 		}
 	}
 }
@@ -55,6 +59,11 @@ void RCSFeed::OnPreStep( double simt, double simdt, double mjd )
 		if (!HasValve( sw )) continue;
 		const double target = ValveTarget( GetSwitchPosition( sw ), gpcCommand[sw], valve[sw] );
 		valve[sw] = StepValve( valve[sw], target, simdt );
+
+		// the talkback of the valve: OP, CL, or both off in transit (the barber pole)
+		const int tb = Talkback( valve[sw] );
+		if (tb == 1) tbOpen[sw].SetLine(); else tbOpen[sw].ResetLine();
+		if (tb == 0) tbClose[sw].SetLine(); else tbClose[sw].ResetLine();
 	}
 
 	// the path of the propellant of every jet: the valve positions decide the tank that feeds it, or that it has none (the jet does not work)
