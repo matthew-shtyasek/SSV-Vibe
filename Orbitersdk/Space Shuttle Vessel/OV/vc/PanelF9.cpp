@@ -60,11 +60,11 @@ namespace vc
 		pACSelect->DefineGroup( GRP_S1_F9_VC );
 		pACSelect->SetReference( _V( 1.0282, 2.0923, 14.7111 ), normal );
 		pACSelect->SetAngles( 270.0, 240.0, 30.0 );
-		pACSelect->SetMouseRegion( AID_F9, 0.1700f, 0.0500f, 0.5500f, 0.3700f );// around the knob (its center is at 0.36, 0.21), larger than the knob: the click on the left half turns it down, on the right half up
+		pACSelect->SetMouseRegion( AID_F9, 0.1760f, 0.0500f, 0.5560f, 0.3700f );// around the knob (its center is at 0.36, 0.21), larger than the knob: the click on the left half turns it down, on the right half up
 		pDCSelect->DefineGroup( GRP_S2_F9_VC );
 		pDCSelect->SetReference( _V( 1.0379, 1.9188, 14.6656 ), normal );
 		pDCSelect->SetAngles( 270.0, 210.0, 30.0 );
-		pDCSelect->SetMouseRegion( AID_F9, 0.2500f, 0.6000f, 0.7000f, 0.9900f );// around the knob (its center is at 0.47, 0.81)
+		pDCSelect->SetMouseRegion( AID_F9, 0.2300f, 0.6000f, 0.6700f, 0.9900f );// around the knob (its center is at 0.47, 0.81)
 		return;
 	}
 

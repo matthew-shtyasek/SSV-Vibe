@@ -244,6 +244,7 @@ namespace eps
 		for (int l = 0; l < 3; l++) meterOut[l].Connect( pCw, l );
 		pCw = BundleManager()->CreateBundle( "EPS_CW2", 16 );
 		for (int l = 0; l < 3; l++) cwPump[l].Connect( pCw, l );
+		for (int l = 0; l < 3; l++) cwStack[l].Connect( pCw, 3 + l );
 		discsignals::DiscreteBundle* pFlood = BundleManager()->CreateBundle( "PLB_LIGHTS", 16 );
 		for (int l = 0; l < 10; l++) floodLine[l].Connect( pFlood, l );
 		discsignals::DiscreteBundle* pPrsd = BundleManager()->CreateBundle( "PRSD_ValvePositions", 16 );
@@ -392,8 +393,7 @@ namespace eps
 				startHold[k] += rdt;
 				if (startHold[k] >= loads::START_HOLD)
 				{
-					f.on = true;
-					f.runTime = 0.0;
+					FcStart( f );
 					startHold[k] = 0.0;
 					Event( simt, "FC%d START", k + 1 );
 				}
@@ -408,8 +408,7 @@ namespace eps
 			{
 				if (f.on)
 				{
-					f.on = false;
-					f.runTime = 0.0;
+					FcStop( f );
 					Event( simt, "FC%d STOP", k + 1 );
 				}
 				else Event( simt, "FC%d STOP: the cell is not running", k + 1 );
@@ -429,7 +428,7 @@ namespace eps
 			reacClosedTime[k] = reac ? 0.0 : (reacClosedTime[k] + simdt);
 			if (reacClosedTime[k] >= loads::STARVE_TIME)
 			{
-				f.on = false;
+				FcStop( f );
 				Event( simt, "FC%d LOST: %s", k + 1, tanks ? "a reactant valve is closed" : "the tanks of the PRSD are empty" );
 				continue;
 			}
@@ -437,13 +436,13 @@ namespace eps
 			pumpLostTime[k] = PumpsWork( k ) ? 0.0 : (pumpLostTime[k] + simdt);
 			if (pumpLostTime[k] >= loads::PUMP_LOST_TIME)
 			{
-				f.on = false;
+				FcStop( f );
 				Event( simt, "FC%d LOST: no coolant flow for %.0f s (overheated)", k + 1, loads::PUMP_LOST_TIME );
 			}
 			// flooded (the H2 pump failed): it gives nothing at the end of its time
 			if ((f.fault == FC_FAULT_H2PUMP) && (f.faultTime >= FC_H2PUMP_DEAD_TIME))
 			{
-				f.on = false;
+				FcStop( f );
 				Event( simt, "FC%d LOST: flooded (the H2 pump/water separator failed %.0f s ago)", k + 1, f.faultTime );
 			}
 		}
@@ -657,6 +656,11 @@ namespace eps
 			cwOut[9 + k].SetLine( reacO2[k].IsSet() ? 5.0f : 0.0f );
 			cwOut[12 + k].SetLine( reacH2[k].IsSet() ? 5.0f : 0.0f );
 			cwPump[k].SetLine( (f.on && PumpsWork( k )) ? 5.0f : 0.0f );
+			// the stack temperature of the C/W: the scale is -75 F at 0 V and 75 F per volt (the limits of the C/W, 3.3 V and 4.25 V, are the 172.5 F and 243.7 F of the COM 4.1)
+			{
+				const double sv = (epsmodel::FcStackTemp( f ) + 75.0) / 75.0;
+				cwStack[k].SetLine( static_cast<float>((sv < 0.0) ? 0.0 : ((sv > 5.0) ? 5.0 : sv)) );
+			}
 		}
 	}
 
@@ -791,8 +795,8 @@ namespace eps
 			for (int k = 0; k < 3; k++)
 			{
 				const FuelCell& f = model.fc[k];
-				w->Line( "FC t=%.1f cell=%d on=%d run=%.0f V=%.2f I=%.1f P=%.3f Ah=%.1f wear=%.3f O2=%.3f H2=%.4f fault=%d/%.0f", simt, k + 1, f.on ? 1 : 0, f.runTime, f.voltage, f.current, f.voltage * f.current * 1.0e-3,
-					f.ampHours, Degradation( f ), f.o2Used, f.h2Used, f.fault, f.faultTime );
+				w->Line( "FC t=%.1f cell=%d on=%d run=%.0f V=%.2f I=%.1f P=%.3f Ah=%.1f wear=%.3f O2=%.3f H2=%.4f fault=%d/%.0f T=%.0f", simt, k + 1, f.on ? 1 : 0, f.runTime, f.voltage, f.current, f.voltage * f.current * 1.0e-3,
+					f.ampHours, Degradation( f ), f.o2Used, f.h2Used, f.fault, f.faultTime, epsmodel::FcStackTemp( f ) );
 				const Inverter* iv = &model.inv[3 * k];
 				w->Line( "AC t=%.1f bus=%d V=%.1f/%.1f/%.1f I=%.2f/%.2f/%.2f cw_v=%d cw_o=%d mode=%d", simt, k + 1, iv[0].vOut, iv[1].vOut, iv[2].vOut, iv[0].iOut, iv[1].iOut, iv[2].iOut,
 					model.ac[k].voltageAlarm ? 1 : 0, model.ac[k].overloadAlarm ? 1 : 0, model.ac[k].mode );
@@ -817,7 +821,7 @@ namespace eps
 		for (int k = 0; k < 3; k++)
 		{
 			const FuelCell& f = model.fc[k];
-			sprintf_s( buf, sizeof( buf ), "%d %d %.1f %.4f %.5f %.5f %.5f %d %.1f", k, f.on ? 1 : 0, f.runTime, f.ampHours, f.o2Used, f.h2Used, f.waterMade, f.fault, f.faultTime );
+			sprintf_s( buf, sizeof( buf ), "%d %d %.1f %.4f %.5f %.5f %.5f %d %.1f %.2f %.2f %.1f", k, f.on ? 1 : 0, f.runTime, f.ampHours, f.o2Used, f.h2Used, f.waterMade, f.fault, f.faultTime, f.startT, f.offT, f.offTime );
 			oapiWriteScenario_string( scn, "FC", buf );
 		}
 		char br[BRANCH_COUNT + 1];
@@ -843,7 +847,8 @@ namespace eps
 		{
 			int k = 0, on = 0, fault = 0;
 			double run = 0.0, ah = 0.0, o2 = 0.0, h2 = 0.0, wa = 0.0, ft = 0.0;
-			const int n = sscanf_s( line + 3, "%d %d %lf %lf %lf %lf %lf %d %lf", &k, &on, &run, &ah, &o2, &h2, &wa, &fault, &ft );
+			double st = FC_AMBIENT_F, ot = FC_AMBIENT_F, otime = 0.0;
+			const int n = sscanf_s( line + 3, "%d %d %lf %lf %lf %lf %lf %d %lf %lf %lf %lf", &k, &on, &run, &ah, &o2, &h2, &wa, &fault, &ft, &st, &ot, &otime );
 			if ((n >= 7) && (k >= 0) && (k < 3))
 			{
 				FuelCell& f = model.fc[k];
@@ -855,6 +860,9 @@ namespace eps
 				f.waterMade = wa;
 				f.fault = (n >= 9) ? fault : FC_FAULT_NONE;
 				f.faultTime = (n >= 9) ? ft : 0.0;
+				f.startT = (n >= 12) ? st : FC_AMBIENT_F;
+				f.offT = (n >= 12) ? ot : FC_AMBIENT_F;
+				f.offTime = (n >= 12) ? otime : 0.0;
 				prevFcOn[k] = f.on;
 			}
 			return true;

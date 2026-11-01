@@ -4525,6 +4525,30 @@ static void test_eps_stack( void )
 	CHECK( FcReady( f ) );
 	f.fault = FC_FAULT_COOLANT; f.faultTime = FC_COOLANT_DEAD_TIME;
 	CHECK( FcStackTemp( f ) > FC_STACK_F + 40.0 );
+
+	{
+		// a cell that is stopped cools slowly, and one that is started again soon is ready as soon as the timer of 30 s ends
+		FuelCell g;
+		g.on = true; g.runTime = 3000.0; g.startT = FC_AMBIENT_F; g.fault = FC_FAULT_NONE; g.faultTime = 0.0;
+		const double hot = FcStackTemp( g );
+		CHECK( hot > 200.0 );
+		FcStop( g );
+		CHECK( !g.on );
+		CHECK_NEAR( FcStackTemp( g ), hot, 1e-6 );
+		g.offTime = 300.0;// 5 minutes
+		CHECK( (FcStackTemp( g ) < hot) && (FcStackTemp( g ) > FC_READY_STACK_F) );
+		FcStart( g );
+		CHECK( g.on );
+		CHECK( !FcReady( g ) );// the timer
+		g.runTime = FC_READY_TIMER + 1.0;
+		CHECK( FcReady( g ) );// warm: no 20 minutes of warm-up
+		FcStop( g );
+		g.offTime = 3.0 * FC_COOL_TAU;
+		CHECK( FcStackTemp( g ) < FC_AMBIENT_F + 10.0 );
+		FcStart( g );
+		g.runTime = FC_READY_TIMER + 1.0;
+		CHECK( !FcReady( g ) );// cold: the warm-up
+	}
 }
 
 static void test_eps_reactants( void )

@@ -2,6 +2,7 @@
 #include "../SSVSound.h"
 #include "Atlantis.h"
 #include "SSVOptions.h"
+#include "eps/PowerSystem.h"
 
 
 constexpr double TD_TIME = 0.1;// [s]
@@ -411,7 +412,7 @@ void PrimaryCautionWarning::Realize( void )
 	}
 
 	// electrical power (the three fuel cells, main buses and AC buses in order, EPS_CW of the power system): MAIN BUS UNDERVOLT 3, 13, 23 (the voltage / 8),
-	// AC VOLTAGE 33, 43, 53 and AC OVERLOAD 63, 73, 83 (discretes of the sensors), FUEL CELL REAC 2, 12, 22 and 32, 42, 52 (the O2 and H2 valves open),
+	// AC VOLTAGE 33, 43, 53 and AC OVERLOAD 63, 73, 83 (discretes of the sensors), FUEL CELL REAC: O2 valves 2, 22, 42 and H2 valves 12, 32, 52 (table of the COM; open = 5 V),
 	// FUEL CELL PUMP 92, 102, 112 (the coolant pump works)
 	pBundle = BundleManager()->CreateBundle( "EPS_CW", 16 );
 	for (int i = 0; i < 3; i++)
@@ -419,11 +420,13 @@ void PrimaryCautionWarning::Realize( void )
 		ParameterData[3 + (10 * i)].Connect( pBundle, i );
 		ParameterData[33 + (10 * i)].Connect( pBundle, 3 + i );
 		ParameterData[63 + (10 * i)].Connect( pBundle, 6 + i );
-		ParameterData[2 + (10 * i)].Connect( pBundle, 9 + i );
-		ParameterData[32 + (10 * i)].Connect( pBundle, 12 + i );
+		ParameterData[2 + (20 * i)].Connect( pBundle, 9 + i );
+		ParameterData[12 + (20 * i)].Connect( pBundle, 12 + i );
 	}
 	pBundle = BundleManager()->CreateBundle( "EPS_CW2", 16 );
 	for (int i = 0; i < 3; i++) ParameterData[92 + (10 * i)].Connect( pBundle, i );
+	// STACK T of the cells: FC1 62, FC2 72, FC3 82 (analog: -75 F at 0 V, 75 F per volt; the limits of the C/W are 172.5 F and 243.7 F)
+	for (int i = 0; i < 3; i++) ParameterData[62 + (10 * i)].Connect( pBundle, 3 + i );
 
 	// self-test data
 	pBundle = BundleManager()->CreateBundle( "CW_SELF_TEST", 16 );
@@ -716,6 +719,13 @@ void PrimaryCautionWarning::MasterAlarmToneLogic( unsigned int side, bool Power_
 	return;
 }
 
+/** True if the main bus (0 = A, 1 = B, 2 = C) of the electrical power system has power; true if the system does not exist. */
+static bool BusLive( Atlantis* sts, int bus )
+{
+	const eps::PowerSystem* ps = sts->GetPowerSystem();
+	return (ps == NULL) || ps->BusPowered( epsmodel::N_MNA + bus );
+}
+
 void PrimaryCautionWarning::OnPreStep( double simt, double simdt, double mjd )
 {
 	bool InvalidParam = false;
@@ -723,8 +733,9 @@ void PrimaryCautionWarning::OnPreStep( double simt, double simdt, double mjd )
 
 	//// power
 	// (simplified) PS outputs
-	bool PS_A = CW_POWER_A;
-	bool PS_B = CW_POWER_B;
+	// the supplies need their main bus (A: MNA, B: MNB [E]); with no power on the bus the system is dead: no lamps, no tones (the electrical power system of the vessel decides)
+	bool PS_A = CW_POWER_A && BusLive( STS(), 0 );
+	bool PS_B = CW_POWER_B && BusLive( STS(), 1 );
 
 
 	// save OLIs for usage in data output
@@ -867,7 +878,7 @@ void PrimaryCautionWarning::OnPreStep( double simt, double simdt, double mjd )
 				//case 59:
 				case 60:
 				case 61:
-				case 62:
+				//case 62:
 				//case 63:
 				case 64:
 				case 65:
@@ -877,7 +888,7 @@ void PrimaryCautionWarning::OnPreStep( double simt, double simdt, double mjd )
 				//case 69:
 				case 70:
 				case 71:
-				case 72:
+				//case 72:
 				//case 73:
 				case 74:
 				case 75:
@@ -887,7 +898,7 @@ void PrimaryCautionWarning::OnPreStep( double simt, double simdt, double mjd )
 				//case 79:
 				case 80:
 				case 81:
-				case 82:
+				//case 82:
 				//case 83:
 				case 84:
 				case 85:
@@ -1043,7 +1054,7 @@ void PrimaryCautionWarning::OnPreStep( double simt, double simdt, double mjd )
 	}
 
 	// master alarm relays
-	if (MasterAlarmRelaySignal_A && CW_POWER_A)
+	if (MasterAlarmRelaySignal_A && PS_A)
 	{
 		if (CAUTIONWARNINGMODE_NORM.IsSet() || CAUTIONWARNINGMODE_ACK.IsSet()) MasterAlarm_F2_A.SetLine();
 		else MasterAlarm_F2_A.ResetLine();
@@ -1058,7 +1069,7 @@ void PrimaryCautionWarning::OnPreStep( double simt, double simdt, double mjd )
 		MasterAlarm_A7U_A.ResetLine();
 		MasterAlarm_MO52J_A.ResetLine();
 	}
-	if (MasterAlarmRelaySignal_B && CW_POWER_B)
+	if (MasterAlarmRelaySignal_B && PS_B)
 	{
 		if (CAUTIONWARNINGMODE_NORM.IsSet() || CAUTIONWARNINGMODE_ACK.IsSet()) MasterAlarm_F2_B.SetLine();
 		else MasterAlarm_F2_B.ResetLine();
@@ -1113,7 +1124,7 @@ void PrimaryCautionWarning::OnPreStep( double simt, double simdt, double mjd )
 	for (unsigned int i = 0; i < 40; i++)
 	{
 		bool pwr = (i == 7) ? PS_B : PS_A;
-		if (cwlight[i] || !pwr)
+		if (cwlight[i] || (!pwr && (PS_A || PS_B)))// the loss of a supply lights the lamps; with both lost nothing has power to light
 			AnnunciatorLightSignals[i].SetLine();
 		else
 			AnnunciatorLightSignals[i].ResetLine();

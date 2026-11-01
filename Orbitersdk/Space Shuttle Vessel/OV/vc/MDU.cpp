@@ -25,6 +25,7 @@ Date         Developer
 ********************************************/
 #include "MDU.h"
 #include "../Atlantis.h"
+#include "../eps/PowerSystem.h"
 #include "../dps/IDP.h"
 #include <MathSSV.h>
 #include "vc_defs.h"
@@ -383,6 +384,32 @@ namespace vc
 
 	void MDU::PaintDisplay( oapi::Sketchpad* skp )
 	{
+		// a stub of the power of the display: without power on its main bus (MNA, MNB, MNC in turn: the buses of the displays are not known [E]) it is dark, whatever it was showing
+		const eps::PowerSystem* ps = STS()->GetPowerSystem();
+		if ((ps != NULL) && !ps->BusPowered( epsmodel::N_MNA + (usMDUID % 3) ))
+		{
+			if (STS()->D3D9())
+			{
+				skp->SetBrush( skpBlackBrush );
+				skp->SetPen( skpBlackPen );
+				skp->Rectangle( 0, 0, 512, 512 );
+				skp->SetBrush( NULL );
+			}
+			else
+			{
+				HDC hDC = skp->GetDC();
+				if (hDC)
+				{
+					int save = SaveDC( hDC );
+					SelectObject( hDC, gdiBlackBrush );
+					SelectObject( hDC, gdiBlackPen );
+					Rectangle( hDC, 0, 0, 512, 512 );
+					RestoreDC( hDC, save );
+				}
+			}
+			return;
+		}
+
 		switch (display)
 		{
 			case 0:// "DPS display"

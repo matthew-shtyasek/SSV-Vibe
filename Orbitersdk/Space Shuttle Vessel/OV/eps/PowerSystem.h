@@ -87,6 +87,7 @@ namespace eps
 		discsignals::DiscInPort stackSel[2];// panel O2: FUEL CELL STACK TEMP selector (pin 0: FC 3, pin 1: FC 1, none: FC 2)
 		discsignals::DiscOutPort stackMeter;// panel O2: the stack out temperature (0 to 5 V of the dial)
 		discsignals::DiscOutPort meterOut[3];// panel F9: AC volts, DC volts, DC amps (0 to 5 V of the dial)
+		discsignals::DiscOutPort cwStack[3];// C/W parameters: stack out temperature of each fuel cell (bundle EPS_CW2, lines 3-5)
 		discsignals::DiscOutPort cwPump[3];// C/W parameters: coolant pump of each fuel cell works (bundle EPS_CW2)
 		double acItemW[3];// [W] the AC equipment of the items that is on, by AC bus
 		discsignals::DiscInPort gpcPower[5];// GPC POWER 1-5 of the panel O6 (ON)

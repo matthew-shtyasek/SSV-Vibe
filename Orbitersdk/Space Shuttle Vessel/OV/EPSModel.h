@@ -68,6 +68,7 @@ namespace epsmodel
 	inline constexpr double FC_COOLANT_DEAD_TIME = 360.0;// [s]
 	inline constexpr double FC_AMBIENT_F = 70.0;// [F] [E] a cell that is not running reads this
 	inline constexpr double FC_STACK_F = 204.0;// [F] stack out temperature of a running cell (the displays of JSC: +202 to +206)
+	inline constexpr double FC_COOL_TAU = 3600.0;// [s] [E] a stopped cell cools to the ambient temperature slowly (it is a mass of 255 lb with its coolant)
 	inline constexpr double FC_STACK_TAU = 580.0;// [s] [E] warm-up, so that 187 F comes after about 20 minutes (JSC: not longer than 25 minutes)
 	inline constexpr double FC_READY_STACK_F = 187.0;// [F] READY FOR LOAD: stack out above this and the 30 s timer done (JSC 2.4.8)
 	inline constexpr double FC_READY_TIMER = 30.0;// [s]
@@ -181,6 +182,9 @@ namespace epsmodel
 		double o2Used, h2Used, waterMade;// [lb]
 		int fault;// FC_FAULT_*
 		double faultTime;// [s] since the failure (the cell was running)
+		double startT = FC_AMBIENT_F;// [F] stack out temperature at the start of the cell (a cell that was stopped a little ago is still warm)
+		double offT = FC_AMBIENT_F;// [F] stack out temperature at the stop
+		double offTime = 0.0;// [s] since the stop
 	};
 
 	inline double Degradation( const FuelCell& fc )
@@ -192,10 +196,27 @@ namespace epsmodel
 	/** Stack out temperature [F]: first order warm-up of a running cell; a lost coolant pump heats it linearly in the dead time. */
 	inline double FcStackTemp( const FuelCell& fc )
 	{
-		if (!fc.on) return FC_AMBIENT_F;
-		double t = FC_STACK_F - ((FC_STACK_F - FC_AMBIENT_F) * exp( -fc.runTime / FC_STACK_TAU ));
+		if (!fc.on) return FC_AMBIENT_F + ((fc.offT - FC_AMBIENT_F) * exp( -fc.offTime / FC_COOL_TAU ));
+		double t = FC_STACK_F - ((FC_STACK_F - fc.startT) * exp( -fc.runTime / FC_STACK_TAU ));
 		if (fc.fault == FC_FAULT_COOLANT) t += FC_COOLANT_HEAT_F * (fc.faultTime / FC_COOLANT_DEAD_TIME);
 		return t;
+	}
+
+	/** Starts a cell: the warm-up begins from the temperature that the stack has now. */
+	inline void FcStart( FuelCell& fc )
+	{
+		fc.startT = FcStackTemp( fc );
+		fc.on = true;
+		fc.runTime = 0.0;
+	}
+
+	/** Stops a cell: it cools down from the temperature that the stack has now. */
+	inline void FcStop( FuelCell& fc )
+	{
+		fc.offT = FcStackTemp( fc );
+		fc.offTime = 0.0;
+		fc.on = false;
+		fc.runTime = 0.0;
 	}
 
 	/** The READY FOR LOAD talkback: the timer of 30 s done and the stack out temperature above 187 F. */
@@ -336,6 +357,8 @@ namespace epsmodel
 				FuelCell& f = fc[k];
 				f.on = false;
 				f.runTime = 0.0;
+				f.startT = f.offT = FC_AMBIENT_F;
+				f.offTime = 0.0;
 				f.offset = 0.0;
 				f.degRate = FC_DEG_PER_AH;
 				f.ampHours = 0.0;
@@ -427,6 +450,7 @@ namespace epsmodel
 			{
 				fc[k].on = true;
 				fc[k].runTime = FC_START_TIME;
+				fc[k].startT = FC_AMBIENT_F;
 				br[BR_FC_MAIN + k].closed = true;
 				br[BR_ESS_FC + k].closed = true;
 			}
@@ -927,6 +951,7 @@ namespace epsmodel
 				f.voltage = volt[N_FC1 + k];
 				f.current = FcCurrent( f, f.voltage );
 				if (f.on) f.runTime += dt;
+				else f.offTime += dt;
 				if (f.on && (f.fault != FC_FAULT_NONE)) f.faultTime += dt;
 				f.ampHours += f.current * dt / 3600.0;
 				f.o2Used += f.current * FC_O2_PER_AMP * dt / 3600.0;
