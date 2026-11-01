@@ -42,12 +42,12 @@ namespace vc
 	void StandardCurvedMechMeter::OnPostStep( double simt, double simdt, double mjd )
 	{
 		// the needle of an analog meter has inertia and a little elasticity: it accelerates, slows down, passes the value a little and settles; at the ends of
-		// the scale it hits the stop and bounces. A spring and a damper (0.5 Hz, damping 0.55: an overshoot of about 12%, 2 s to settle), in the real time
+		// the scale it hits the stop and bounces. A spring and a damper (1 Hz, damping 0.7: an overshoot of about 5%, about 1 s to settle), in the real time
 		// (the sim time can be accelerated), in small steps so that it does not depend on the frame rate. [E] the values of the meters of the orbiter are not published
 		if (simdt <= 0.0) return;
-		constexpr double W = 2.0 * 3.14159265358979 * 0.5;// [rad/s]
-		constexpr double Z = 0.55;
-		constexpr double REST = 0.35;// share of the speed that stays after the hit of the stop
+		constexpr double W = 2.0 * 3.14159265358979 * 1.0;// [rad/s]
+		constexpr double Z = 0.7;
+		constexpr double REST = 0.25;// share of the speed that stays after the hit of the stop
 		const double tgt = range( 0.0, input.GetVoltage() / 5.0, 1.0 );
 		double x = STS()->GetAnimation( anim );
 		double dt = oapiGetSysStep();
