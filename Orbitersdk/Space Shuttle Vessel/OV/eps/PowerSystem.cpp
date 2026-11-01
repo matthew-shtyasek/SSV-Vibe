@@ -323,17 +323,15 @@ namespace eps
 				const int i = (3 * k) + p;
 				const bool cb = Level( CB_AC_CONTR + i );
 				Inverter& iv = model.inv[i];
-				if (!cb && (iv.acOn || iv.pwrOn))
+				// the switches INV PWR and INV/AC BUS need the control power of the breaker AC CONTR (COM 2.8): once the AC power is established the breakers are opened,
+				// so that no switch (or its failure) can disconnect the bus by mistake; an open breaker does not stop the inverter, it makes the switches useless
+				if (cb)
 				{
-					// without the control power the contactors of the phase open: the inverter drops (the switches must be set again once the breaker is closed) [E]
-					iv.acOn = false;
-					iv.pwrOn = false;
-					Event( simt, "AC CONTR AC%d phase %c breaker open: the inverter is disconnected", k + 1, 'A' + p );
+					if (Edge( SW_INVPWR_ON + k )) iv.pwrOn = true;
+					if (Edge( SW_INVPWR_OFF + k )) iv.pwrOn = false;
+					if (Edge( SW_INVAC_ON + k ) && !iv.latched) iv.acOn = true;
+					if (Edge( SW_INVAC_OFF + k )) iv.acOn = false;
 				}
-				if (Edge( SW_INVPWR_ON + k ) && cb) iv.pwrOn = true;
-				if (Edge( SW_INVPWR_OFF + k )) iv.pwrOn = false;
-				if (Edge( SW_INVAC_ON + k ) && cb && !iv.latched) iv.acOn = true;
-				if (Edge( SW_INVAC_OFF + k )) iv.acOn = false;
 			}
 			if (Edge( SW_INVPWR_ON + k )) Event( simt, "SWITCH INV PWR %d ON", k + 1 );
 			if (Edge( SW_INVPWR_OFF + k )) Event( simt, "SWITCH INV PWR %d OFF", k + 1 );
