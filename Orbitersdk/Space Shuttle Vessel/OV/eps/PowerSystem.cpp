@@ -66,6 +66,7 @@ namespace eps
 		inline constexpr double AC_PHASE_WEIGHT[3][3] = {{4.3 / 4.2556, 5.5 / 4.2556, 3.1 / 4.2556}, {6.3 / 4.2556, 6.6 / 4.2556, 5.0 / 4.2556}, {2.1 / 4.2556, 2.2 / 4.2556, 3.2 / 4.2556}};
 		inline constexpr double PF_PUMP = 0.8;
 		inline constexpr double CIRC_MIN_V = 20.0;// [V] [E] the motor of the circulation pump does not turn below this voltage; its speed follows the voltage over 28 V
+		inline constexpr double START_HOLD = 3.5;// [s] the START switch is held until the pump of the coolant shows its pressure: "approximately 3 to 4 seconds" (COM 2.8)
 		inline constexpr double STARVE_TIME = 5.0;// [s] [E] a running cell with a reactant valve closed
 		inline constexpr double PUMP_LOST_TIME = FC_COOLANT_DEAD_TIME;// [s] "if the coolant pump fails the fuel cell exceeds its limits in 6 minutes" (JSC 2.4.10)
 		inline constexpr double LB2KG = 0.45359237;
@@ -87,6 +88,8 @@ namespace eps
 			prevO2[k] = prevH2[k] = 0.0;
 			prevFcOn[k] = true;
 			prevReac[k] = true;
+			startHold[k] = 0.0;
+			prevStartHeld[k] = false;
 			prevAcVoltage[k] = prevAcOverload[k] = false;
 		}
 		for (int k = 0; k < MAX_LOADS; k++) prevTripped[k] = prevDropped[k] = false;
@@ -350,7 +353,6 @@ namespace eps
 			model.br[BR_ESS_MN + (2 * k)].closed = mn;
 			model.br[BR_ESS_MN + (2 * k) + 1].closed = mn;
 		}
-		for (int l = 0; l < SW_LINES; l++) swPrev[l] = sw[l].IsSet();
 	}
 
 	void PowerSystem::UpdateFaults( double simt, double simdt )
@@ -374,17 +376,34 @@ namespace eps
 		{
 			FuelCell& f = model.fc[k];
 			const bool reac = reacO2[k].IsSet() && reacH2[k].IsSet() && tanks;
-			if (Edge( SW_FC_START + k ))
+			// START is a momentary switch that has to be held until the COOLANT PUMP dP talkback shows gray (3 to 4 s, in real time): the pump and the hydrogen pump get their
+			// AC power from the controller of the cell while it is held
+			const bool startHeld = sw[SW_FC_START + k].IsSet();
+			double rdt = oapiGetSysStep();
+			if (rdt > 0.1) rdt = 0.1;
+			if (startHeld && !prevStartHeld[k])
 			{
-				if (!f.on && reac)
+				if (f.on) Event( simt, "FC%d START: the cell already runs", k + 1 );
+				else if (!reac) Event( simt, "FC%d START refused: %s", k + 1, tanks ? "a reactant valve is closed" : "the tanks of the PRSD are empty" );
+				else Event( simt, "FC%d START held: the lever has to stay %.1f s", k + 1, loads::START_HOLD );
+			}
+			if (!f.on && startHeld && reac)
+			{
+				startHold[k] += rdt;
+				if (startHold[k] >= loads::START_HOLD)
 				{
 					f.on = true;
 					f.runTime = 0.0;
+					startHold[k] = 0.0;
 					Event( simt, "FC%d START", k + 1 );
 				}
-				else if (!f.on) Event( simt, "FC%d START refused: %s", k + 1, tanks ? "a reactant valve is closed" : "the tanks of the PRSD are empty" );
-				else Event( simt, "FC%d START: the cell already runs", k + 1 );
 			}
+			else
+			{
+				if ((startHold[k] > 0.0) && !startHeld) Event( simt, "FC%d START released after %.1f s: the pump has no pressure yet, the start is cancelled", k + 1, startHold[k] );
+				startHold[k] = 0.0;
+			}
+			prevStartHeld[k] = startHeld;
 			if (Edge( SW_FC_STOP + k ))
 			{
 				if (f.on)
@@ -655,6 +674,7 @@ namespace eps
 		ReadSwitches( simt );
 		UpdateFaults( simt, simdt );
 		UpdateFuelCells( simt, simdt );
+		for (int l = 0; l < SW_LINES; l++) swPrev[l] = sw[l].IsSet();// after all that read the edges of the switches (the levers of the cells too)
 		UpdateConsumers();
 		if (simdt > 0.0) model.Step( simdt );
 		UseReactants();

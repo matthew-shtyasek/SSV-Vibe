@@ -77,6 +77,8 @@ namespace eps
 
 		discsignals::DiscInPort sw[epslines::SW_LINES];
 		bool swPrev[epslines::SW_LINES];
+		double startHold[3];// [s] that the START lever of each fuel cell is held (the cell starts when the pump of the coolant has its pressure, COM 2.8)
+		bool prevStartHeld[3];
 		discsignals::DiscOutPort tb[epslines::TBL_LINES];
 		discsignals::DiscInPort reacO2[3], reacH2[3];// the reactant valves of each fuel cell are open (PRSD)
 		discsignals::DiscInPort floodLine[10];// PLB_LIGHTS: the floodlights of the bay, the docking light and the light of the arm (panel A7U)
