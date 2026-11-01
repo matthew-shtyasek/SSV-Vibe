@@ -62,6 +62,8 @@ namespace eps
 		inline constexpr double LIGHT_FLOOD_W = 1100.0;// the floodlights all on; with the panel lights 1.5 kW (COM: 1 to 2 kW)
 		inline constexpr double LIGHT_PANEL_W = 400.0;// panel, instrument and annunciator lights at the full level of their knobs
 		inline constexpr double PF_BASE = 0.9;
+		// share of the phases (rows: AC1, AC2, AC3; columns: A, B, C) in the equipment of the AC buses: the currents of the example of SM SYS SUMM 1 (COM 2.8: A 4.3 6.3 2.1, B 5.5 6.6 2.2, C 3.1 5.0 3.2) over their mean 4.2556 A
+		inline constexpr double AC_PHASE_WEIGHT[3][3] = {{4.3 / 4.2556, 5.5 / 4.2556, 3.1 / 4.2556}, {6.3 / 4.2556, 6.6 / 4.2556, 5.0 / 4.2556}, {2.1 / 4.2556, 2.2 / 4.2556, 3.2 / 4.2556}};
 		inline constexpr double PF_PUMP = 0.8;
 		inline constexpr double CIRC_MIN_V = 20.0;// [V] [E] the motor of the circulation pump does not turn below this voltage; its speed follows the voltage over 28 V
 		inline constexpr double STARVE_TIME = 5.0;// [s] [E] a running cell with a reactant valve closed
@@ -316,6 +318,13 @@ namespace eps
 				const int i = (3 * k) + p;
 				const bool cb = Level( CB_AC_CONTR + i );
 				Inverter& iv = model.inv[i];
+				if (!cb && (iv.acOn || iv.pwrOn))
+				{
+					// without the control power the contactors of the phase open: the inverter drops (the switches must be set again once the breaker is closed) [E]
+					iv.acOn = false;
+					iv.pwrOn = false;
+					Event( simt, "AC CONTR AC%d phase %c breaker open: the inverter is disconnected", k + 1, 'A' + p );
+				}
 				if (Edge( SW_INVPWR_ON + k ) && cb) iv.pwrOn = true;
 				if (Edge( SW_INVPWR_OFF + k )) iv.pwrOn = false;
 				if (Edge( SW_INVAC_ON + k ) && cb && !iv.latched) iv.acOn = true;
@@ -484,21 +493,25 @@ namespace eps
 		const RCSFeed* rf = STS()->GetRCSFeed();
 		for (int b = 0; b < AC_BUS_COUNT; b++)
 		{
-			double pw = (loads::AC_EQUIPMENT_W + lightW) / INVERTER_COUNT + (acItemW[b] / 3.0);// W per phase
-			double va = pw / loads::PF_BASE;
-			if (model.fc[b].on && (model.fc[b].fault != FC_FAULT_COOLANT))
+			// the equipment is not shared equally by the phases: the weights are the currents of the example of SM SYS SUMM 1 (COM 2.8), the mean of them is 1
+			for (int ph = 0; ph < 3; ph++)
 			{
-				const double p = loads::FCP_AC_W / 3.0;
-				pw += p;
-				va += p / loads::PF_PUMP;
+				double pw = (((loads::AC_EQUIPMENT_W + lightW) / INVERTER_COUNT) * loads::AC_PHASE_WEIGHT[b][ph]) + (acItemW[b] / 3.0);// W per phase
+				double va = pw / loads::PF_BASE;
+				if (model.fc[b].on && (model.fc[b].fault != FC_FAULT_COOLANT))
+				{
+					const double p = loads::FCP_AC_W / 3.0;
+					pw += p;
+					va += p / loads::PF_PUMP;
+				}
+				if (rf != NULL)
+				{
+					const double v = loads::VALVE_VA * rf->MovingValves( b );
+					va += v;
+					pw += v * loads::PF_BASE;
+				}
+				model.SetAcLoad( b, ph, va, pw / va );
 			}
-			if (rf != NULL)
-			{
-				const double v = loads::VALVE_VA * rf->MovingValves( b );
-				va += v;
-				pw += v * loads::PF_BASE;
-			}
-			for (int p = 0; p < 3; p++) model.SetAcLoad( b, p, va, pw / va );
 		}
 	}
 
@@ -559,9 +572,9 @@ namespace eps
 		meterOut[1].SetLine( clamp5( (vdc - 20.0) / 25.0 * 5.0 ) );
 		meterOut[2].SetLine( clamp5( amps / 500.0 * 5.0 ) );
 
-		// the meter of the stack out temperature on panel O2; the scale of the dial is estimated [E]: 100 to 300 F
+		// the meter of the stack out temperature on panel O2: the tape of the dial is -75 to 300 F (texture of the meters), the normal range is 190 to 225 F (COM 4.1)
 		const int cell = stackSel[0].IsSet() ? 2 : (stackSel[1].IsSet() ? 0 : 1);
-		stackMeter.SetLine( clamp5( (epsmodel::FcStackTemp( model.fc[cell] ) - 100.0) / 200.0 * 5.0 ) );
+		stackMeter.SetLine( clamp5( (epsmodel::FcStackTemp( model.fc[cell] ) + 75.0) / 375.0 * 5.0 ) );
 	}
 
 	void PowerSystem::PublishTalkbacks( void )
@@ -637,9 +650,6 @@ namespace eps
 			tolLogged = true;
 			w->Line( "# tolerances=%d scale=%.2f seed=%llu", tolOn ? 1 : 0, tolScale, static_cast<unsigned long long>(tolSeed) );
 		}
-
-		// the power lost in the distribution (the figure of JSC for a mission: 124 kWh, 0.75 kW on average): calibration of the resistances of the feeders
-		w->Line( "LOSS t=%.1f feeders=%.1f branches=%.1f load=%.0f generated=%.0f", simt, model.FeederLoss(), model.BranchLoss(), model.LoadPower(), model.GeneratedPower() );
 
 		// the changes
 		for (int k = 0; k < model.LoadCount(); k++)
@@ -717,6 +727,8 @@ namespace eps
 			logTime = simt;
 			double loss = 0.0;
 			for (int k = 0; k < BRANCH_COUNT; k++) loss += model.br[k].current * (model.volt[model.br[k].a] - model.volt[model.br[k].b]);
+			// the power lost in the distribution (the figure of JSC for a mission: 124 kWh, 0.75 kW on average): calibration of the resistances of the feeders
+			w->Line( "LOSS t=%.1f feeders=%.1f branches=%.1f load=%.0f generated=%.0f", simt, model.FeederLoss(), model.BranchLoss(), model.LoadPower(), model.GeneratedPower() );
 			w->Line( "BUS t=%.1f MN %.2f %.2f %.2f ESS %.2f %.2f %.2f gen=%.3f kW load=%.3f kW loss=%.1f W light=%.2f conv=%d", simt, model.volt[N_MNA], model.volt[N_MNB], model.volt[N_MNC],
 				model.volt[N_ESS1BC], model.volt[N_ESS2CA], model.volt[N_ESS3AB], model.GeneratedPower() * 1.0e-3, model.LoadPower() * 1.0e-3, loss, lightFactor, model.converged ? 1 : 0 );
 			for (int k = 0; k < 3; k++)

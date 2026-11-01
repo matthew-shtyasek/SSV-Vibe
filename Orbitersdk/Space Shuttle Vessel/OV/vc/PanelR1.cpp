@@ -51,12 +51,15 @@ namespace vc
 		Add( pEssBusSourceFC1 = new StdSwitch2( _sts, "ESS BUS SOURCE FC 1" ) );
 		pEssBusSourceFC1->SetLabel( 0, "OFF" );
 		pEssBusSourceFC1->SetLabel( 1, "ON" );
+		pEssBusSourceFC1->SetInitialPosition( 1 );// nominal: the essential buses are fed by the fuel cells
 		Add( pEssBusSourceFC2 = new StdSwitch2( _sts, "ESS BUS SOURCE FC 2" ) );
 		pEssBusSourceFC2->SetLabel( 0, "OFF" );
 		pEssBusSourceFC2->SetLabel( 1, "ON" );
+		pEssBusSourceFC2->SetInitialPosition( 1 );
 		Add( pEssBusSourceFC3 = new StdSwitch2( _sts, "ESS BUS SOURCE FC 3" ) );
 		pEssBusSourceFC3->SetLabel( 0, "OFF" );
 		pEssBusSourceFC3->SetLabel( 1, "ON" );
+		pEssBusSourceFC3->SetInitialPosition( 1 );
 
 		Add( pFCMainBusA = new LockableLever3( _sts, "FC/MAIN BUS A" ) );
 		pFCMainBusA->SetLabel( 0, "OFF" );
