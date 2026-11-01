@@ -1,3 +1,4 @@
+// Dimmer knob VC component: animation of the knob and the voltage on its discrete line (see DimmerKnob.h).
 #include "DimmerKnob.h"
 #include "../Atlantis.h"
 #include "../LightingMath.h"

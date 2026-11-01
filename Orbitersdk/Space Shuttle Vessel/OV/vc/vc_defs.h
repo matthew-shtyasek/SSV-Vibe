@@ -215,6 +215,7 @@ inline constexpr unsigned int AID_A8A1 = 6110;
 inline constexpr unsigned int AID_A8A2 = 6120;
 inline constexpr unsigned int AID_A8A3 = 6130;
 inline constexpr unsigned int AID_AFTMDU = 6140;
+inline constexpr unsigned int AID_A14 = 6150;
 
 
 

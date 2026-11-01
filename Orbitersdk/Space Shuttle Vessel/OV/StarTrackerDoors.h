@@ -45,6 +45,7 @@ class StarTrackerDoors:public AtlantisSubsystem
 
 		// -Y SYSTEM 1 MOTOR CONTROL
 		DiscOutPort STAR_TRACKER_Y_DOOR_CLS_1;
+		DiscOutPort ZDoorOpen;// bundle ST_DOORS_STATE line 0: the -Z door is open (the navigation uses the tracker)
 		DiscOutPort STAR_TRACKER_Y_DOOR_OP_1;
 		DiscInPort SYS_1_MOTOR_1_PWR;
 

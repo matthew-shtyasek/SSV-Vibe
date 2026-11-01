@@ -1,0 +1,127 @@
+/****************************************************************************
+  This file is part of Space Shuttle Vessel
+
+  Electrical power system of the orbiter: the model of the network (EPSModel.h) with the switches and the talkbacks of the panel R1, the
+  consumers of the other systems, the failures of the fuel cells, the use of the reactants of the PRSD and the log of the system
+
+
+  Space Shuttle Vessel is free software; you can redistribute it and/or
+  modify it under the terms of the GNU General Public License as published by
+  the Free Software Foundation; either version 2 of the License, or
+  (at your option) any later version.
+
+  Space Shuttle Vessel is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+  GNU General Public License for more details.
+
+  You should have received a copy of the GNU General Public License
+  along with Space Shuttle Vessel; if not, write to the Free Software
+  Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+
+  See https://www.gnu.org/licenses/old-licenses/gpl-2.0.en.html or
+  file SSV-LICENSE.txt for more details.
+
+  **************************************************************************/
+#ifndef _eps_POWERSYSTEM_H_
+#define _eps_POWERSYSTEM_H_
+
+
+#include "../AtlantisSubsystem.h"
+#include "../EPSModel.h"
+#include "../EPSLines.h"
+#include <DiscInPort.h>
+#include <DiscOutPort.h>
+#include <string>
+#include <vector>
+
+
+namespace eps
+{
+	class PowerSystem: public AtlantisSubsystem
+	{
+	public:
+		explicit PowerSystem( AtlantisSubsystemDirector* _director );
+
+		bool SingleParamParseLine() const override {return true;};
+		void Realize() override;
+		void OnPreStep( double simt, double simdt, double mjd ) override;
+		void OnSaveState( FILEHANDLE scn ) const override;
+		bool OnParseLine( const char* line ) override;
+
+		const epsmodel::Eps& Model( void ) const {return model;}
+		/** Voltage of a bus [V] (epsmodel::Node). */
+		double BusVoltage( int node ) const {return model.volt[node];}
+		bool ReacOpen( int cell ) const {return reacO2[cell].IsSet() && reacH2[cell].IsSet();}
+		bool CoolantPumpOk( int cell ) const {return PumpsWork( cell );}
+		/** The bus has power (its voltage is above the minimum of the equipment). */
+		bool BusPowered( int node ) const {return model.volt[node] >= epsmodel::BUS_MIN_V;}
+		/** A fuel cell (0-2) fails: epsmodel::FC_FAULT_H2PUMP (flooded in about 7 minutes) or epsmodel::FC_FAULT_COOLANT (overheated in 6 minutes). For the scenarios and the training. */
+		void FailFuelCell( int cell, int fault );
+
+	private:
+		enum LoadKind {LK_FIXED = 0, LK_APU, LK_REDUNDANT, LK_CIRC, LK_GPC, LK_ITEM};
+
+		struct Consumer
+		{
+			int index;// in the model
+			int kind;
+			int unit;// APU, bus, hydraulic system; item of epsitems::ITEMS
+			std::string name;
+		};
+
+		epsmodel::Eps model;
+		std::vector<Consumer> consumers;
+		std::vector<std::string> loadName;
+
+		discsignals::DiscInPort sw[epslines::SW_LINES];
+		bool swPrev[epslines::SW_LINES];
+		discsignals::DiscOutPort tb[epslines::TBL_LINES];
+		discsignals::DiscInPort reacO2[3], reacH2[3];// the reactant valves of each fuel cell are open (PRSD)
+		discsignals::DiscInPort floodLine[10];// PLB_LIGHTS: the floodlights of the bay, the docking light and the light of the arm (panel A7U)
+		discsignals::DiscOutPort cwOut[15];// C/W parameters (0 to 5 V): bus voltages / 8, AC voltage and overload sensors, reactant valves (bundle EPS_CW)
+		discsignals::DiscInPort meterSel1[9], meterSel2[10];// panel F9: AC (AC1 to AC3 by phase) and DC (signal strength, ESS, main, fuel cell) selectors
+		discsignals::DiscInPort stackSel[2];// panel O2: FUEL CELL STACK TEMP selector (pin 0: FC 3, pin 1: FC 1, none: FC 2)
+		discsignals::DiscOutPort stackMeter;// panel O2: the stack out temperature (0 to 5 V of the dial)
+		discsignals::DiscOutPort meterOut[3];// panel F9: AC volts, DC volts, DC amps (0 to 5 V of the dial)
+		discsignals::DiscOutPort cwPump[3];// C/W parameters: coolant pump of each fuel cell works (bundle EPS_CW2)
+		double acItemW[3];// [W] the AC equipment of the items that is on, by AC bus
+		discsignals::DiscInPort gpcPower[5];// GPC POWER 1-5 of the panel O6 (ON)
+		discsignals::DiscInPort gpcHalt[5], gpcRun[5];// GPC MODE 1-5 of the panel O6: HALT, RUN (neither: STBY)
+		bool first;
+		bool tieSwitch[3];// MN BUS TIE A, B, C
+		double reacClosedTime[3];// [s] a fuel cell without a reactant
+		double pumpLostTime[3];// [s] a fuel cell with no AC power for its pumps
+		double prevO2[3], prevH2[3];// reactants used when the PRSD was last charged [lb]
+		bool tolApplied, tolOn, tolLogged;
+		double tolScale;
+		uint64_t tolSeed;
+		double lightFactor;// share of the lighting that has AC power
+
+		// the log
+		double logTime, logLoadTime;
+		bool prevTripped[epsmodel::MAX_LOADS], prevDropped[epsmodel::MAX_LOADS];
+		bool prevFcOn[3], prevAcOn[epsmodel::INVERTER_COUNT], prevLatched[epsmodel::INVERTER_COUNT];
+		bool prevUndervolts, prevSmAlert, prevAcVoltage[3], prevAcOverload[3];
+		bool prevBr[epsmodel::BRANCH_COUNT];
+
+		void BuildConsumers( void );
+		void ReadSwitches( double simt );
+		void UpdateConsumers( void );
+		void UpdateFuelCells( double simt, double simdt );
+		void UpdateFaults( double simt, double simdt );
+		void UpdateDependencies( void );
+		void UseReactants( void );
+		void PublishTalkbacks( void );
+		void PublishMeters( void );
+		void ApplyTolerances( void );
+		void Event( double simt, const char* format, ... );
+		void LogStep( double simt );
+		bool Edge( int line ) const;
+		bool Level( int line ) const {return sw[line].IsSet();}
+		bool PumpsWork( int cell ) const;
+	};
+}
+
+
+#endif// _eps_POWERSYSTEM_H_

@@ -48,6 +48,8 @@ public:
 	double GetValve( int sw ) const {return ((sw >= 0) && (sw < rcsvalves::SW_COUNT)) ? valve[sw] : 0.0;}
 	/** Talkback of the switch: 1 = OP, 0 = CL, -1 = in transit. */
 	int GetTalkback( int sw ) const {return rcsvalves::Talkback( GetValve( sw ) );}
+	/** Valves in transit (their three-phase motors draw power) of the group of AC bus 0-2 (the switches are shared out by their number: the real distribution is not known). */
+	int MovingValves( int bus ) const;
 	/** Position of the switch of the panel (rcsvalves::POS_CLOSE, POS_GPC or POS_OPEN). */
 	int GetSwitchPosition( int sw ) const;
 	/** Source of the propellant of a jet (rcsvalves::Source). */

@@ -86,6 +86,8 @@ namespace rmskin
 		VECTOR3 rotEE;// roll vector
 		VECTOR3 rotEEik;// roll vector for the inverse kinematics
 		VECTOR3 posWP, posWY, posEP, posSP;// positions of some joints
+		VECTOR3 jPos[6];// position of the axis of each joint (a point of it), by joint index
+		VECTOR3 jAxis[6];// direction of the axis of each joint
 	};
 
 	/**
@@ -210,6 +212,18 @@ namespace rmskin
 		p.posWY = posWY;
 		p.posEP = posEP;
 		p.posSP = posSP;
+		p.jPos[SHOULDER_YAW] = posSY;
+		p.jAxis[SHOULDER_YAW] = axisSY;
+		p.jPos[SHOULDER_PITCH] = posSP;
+		p.jAxis[SHOULDER_PITCH] = axisSP;
+		p.jPos[ELBOW_PITCH] = posEP;
+		p.jAxis[ELBOW_PITCH] = axisEP;
+		p.jPos[WRIST_PITCH] = posWP;
+		p.jAxis[WRIST_PITCH] = axisWP;
+		p.jPos[WRIST_YAW] = posWY;
+		p.jAxis[WRIST_YAW] = axisWY;
+		p.jPos[WRIST_ROLL] = posWR;
+		p.jAxis[WRIST_ROLL] = axisWR;
 		return p;
 	}
 

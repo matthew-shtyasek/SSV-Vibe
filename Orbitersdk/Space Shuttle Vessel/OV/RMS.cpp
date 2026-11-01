@@ -77,6 +77,7 @@ Date         Developer
 #include "CCTVCameraPTU_LED.h"
 #include "RemoteVideoSwitcher.h"
 #include "VideoControlUnit.h"
+#include "eps/PowerSystem.h"
 #include <EngConst.h>
 
 
@@ -171,6 +172,26 @@ constexpr double LIGHT_ATT2 = 0.05;// [1]
 RMS::RMS( AtlantisSubsystemDirector *_director, const std::string& _ident, bool portside, const mission::MissionRMS& missionrms )
 	: MPM( _director, _ident, "GF", portside, MAX_GRAPPLING_DIST, MAX_GRAPPLING_ANGLE ), bFirstStep(true), stowed_and_latched(true), missionrms(missionrms)
 {
+	epsMotorW = 0.0;
+	for (int i = 0; i < 6; i++) epsRate[i] = epsAccel[i] = 0.0;
+	epsPrevValid = false;
+	for (int i = 0; i < 6; i++)
+	{
+		jointRate[i] = 0.0;
+		jointModel[i] = 0.0;
+		jointFault[i] = rmsdyn::JF_NONE;
+		jointFaultDir[i] = 1;
+		envAcc[i] = 0.0;
+		jointInertia[i] = 1.0e4;
+		jointDriven[i] = false;
+	}
+	dynDt = 0.0;
+	backupPower = false;
+	for (int i = 0; i < 4; i++) bundleCut[i] = severed[i] = false;
+	jettisoned = jettMeshHidden = false;
+	pyroPort = portside;
+	brakesHold = false;
+	autoBrake = false;
 	capOffsetValid = false;
 	gpcLogic = NULL;
 	memset( &gpcOut, 0, sizeof( gpcOut ) );
@@ -340,6 +361,18 @@ void RMS::Realize()
 	SafingActive.Connect( pBundle, 9 );
 	SafingCancel.Connect( pBundle, 10 );
 	BrakesApplied.Connect( pBundle, 11 );
+	{
+		DiscreteBundle* pPyro = STS()->BundleManager()->CreateBundle( "RMS_PYRO", 16 );
+		if (pyroPort)
+		{
+			for (int i = 0; i < 5; i++)
+			{
+				pyroJett[i].Connect( pPyro, 2 * i );
+				pyroGuil[i].Connect( pPyro, (2 * i) + 1 );
+			}
+			pyroDeadface.Connect( pPyro, 11 );
+		}
+	}
 
 	pBundle = BundleManager()->CreateBundle( "RMS_BACKUP", 16 );
 	for (int i = 0; i < 6; i++) BackupJoint[i].Connect( pBundle, i );
@@ -569,13 +602,52 @@ void RMS::ShiftCG( const VECTOR3& shift )
 
 bool RMS::Movable( void ) const
 {
-	return (Powered() && Eq( shoulder_brace, 0.0, 0.01 ) && !stowed_and_latched && !STS()->GravityLoaded())
+	return (!jettisoned && Powered() && Eq( shoulder_brace, 0.0, 0.01 ) && !stowed_and_latched && !STS()->GravityLoaded())
 		&& (hPayloadAttachment == NULL || (!doubleAttached && PayloadIsFree()));
 }
 
 void RMS::OnPreStep(double simt, double simdt, double mjd)
 {
 	MPM::OnPreStep(simt, simdt, mjd);
+	dynDt = simdt;
+	UpdateJettison();
+
+	// electrical power of the motors of the joints from the work that each joint does, for the electrical power system (RMSMotors.h)
+	if (epsPrevValid && (simdt > 0.0))
+	{
+		double inertia[6], jw[6];
+		for (int i = 0; i < 6; i++)
+		{
+			const double raw = ((joint_angle[i] - epsPrevJoint[i]) * RAD) / simdt;
+			const double oldRate = epsRate[i];
+			epsRate[i] = rmsmotor::Filter( epsRate[i], raw, simdt, rmsmotor::RATE_FILTER );
+			epsAccel[i] = rmsmotor::Filter( epsAccel[i], (epsRate[i] - oldRate) / simdt, simdt, rmsmotor::ACCEL_FILTER );
+		}
+		double mass = 0.0, pmi = 0.0;
+		VECTOR3 ppos = posEE;
+		if (attachedPayload != NULL)
+		{
+			mass = attachedPayload->GetMass();
+			VECTOR3 pm;
+			attachedPayload->GetPMI( pm );
+			pmi = (pm.x + pm.y + pm.z) / 3.0;
+			VECTOR3 gpos, lpos;
+			attachedPayload->GetGlobalPos( gpos );
+			STS()->Global2Local( gpos, lpos );
+			ppos = posEE + (lpos - (STS()->GetOrbiterCoGOffset() + posEE + RMS_MESH_OFFSET));
+		}
+		const rmskin::Pose pose = rmskin::Forward( joint_angle );
+		rmsmotor::JointInertia( pose, mass, ppos, pmi, inertia );
+		for (int i = 0; i < 6; i++) jointInertia[i] = inertia[i];
+		epsMotorW = rmsmotor::Power( inertia, epsRate, epsAccel, jw );
+	}
+	else
+	{
+		epsMotorW = 0.0;
+		for (int i = 0; i < 6; i++) epsRate[i] = epsAccel[i] = 0.0;
+	}
+	for (int i = 0; i < 6; i++) epsPrevJoint[i] = joint_angle[i];
+	epsPrevValid = true;
 
 	// update light
 	light->TimeStep( simdt );
@@ -667,6 +739,7 @@ void RMS::OnPreStep(double simt, double simdt, double mjd)
 	}
 	hwMode = curmode;
 	const bool backup = PowerBackup.IsSet() && !PowerPrimary.IsSet();
+	backupPower = backup;
 	const bool viaGpc = UsingGpc();
 	if (viaGpc)
 	{
@@ -717,9 +790,12 @@ void RMS::OnPreStep(double simt, double simdt, double mjd)
 	if (safing) SafingActive.SetLine();
 	else SafingActive.ResetLine();
 	// the brakes are released with power on: without power they clamp the joints
-	if (RMSMath::BrakesApplied( BrakesOn.IsSet(), Powered() )) BrakesApplied.SetLine();
+	// the auto brakes stay set until the BRAKES switch is cycled ON and OFF; the talkback shows ON with the switch OFF (miscompare)
+	if (autoBrake && BrakesOn.IsSet()) autoBrake = false;
+	brakesHold = RMSMath::BrakesApplied( BrakesOn.IsSet(), Powered() ) || autoBrake;
+	if (brakesHold) BrakesApplied.SetLine();
 	else BrakesApplied.ResetLine();
-	bool armfree = Movable() && !BrakesOn.IsSet() && !safing;
+	bool armfree = Movable() && !BrakesOn.IsSet() && !safing && !autoBrake;
 	if (!armfree) bRateHold = false;
 
 	// RATE HOLD pushbutton (RHC grip): push to hold the commanded rates, push again to release
@@ -993,6 +1069,8 @@ void RMS::OnPostStep(double simt, double simdt, double mjd)
 {
 	MPM::OnPostStep(simt, simdt, mjd);
 
+	CoastJoints( simdt );
+
 	// update end effector light position/direction
 	if (arm_moved || mpm_moved)
 	{
@@ -1144,6 +1222,26 @@ bool RMS::OnParseLine(const char* line)
 		update_angles=true;
 		return true;
 	}
+	else if (!_strnicmp( line, "PYRO_STATE", 10 ))
+	{
+		int f[9];
+		if (sscanf_s( line + 10, "%d %d %d %d %d %d %d %d %d", &f[0], &f[1], &f[2], &f[3], &f[4], &f[5], &f[6], &f[7], &f[8] ) == 9)
+		{
+			for (int i = 0; i < 4; i++)
+			{
+				bundleCut[i] = (f[i] != 0);
+				severed[i] = (f[4 + i] != 0);
+			}
+			jettisoned = (f[8] != 0);
+		}
+		return true;
+	}
+	else if (!_strnicmp( line, "JOINT_FAULT", 11 ))
+	{
+		int j = 0, f = 0, d = 1;
+		if ((sscanf_s( line + 11, "%d %d %d", &j, &f, &d ) == 3) && (j >= 0) && (j < 6)) FailJoint( j, f, d );
+		return true;
+	}
 	else if (!_strnicmp( line, "ELBOW_CAM", 9 ))
 	{
 		cameraElbow->LoadState( line + 9 );
@@ -1210,6 +1308,17 @@ void RMS::OnSaveState(FILEHANDLE scn) const
 		joint_angle[WRIST_PITCH], joint_angle[WRIST_YAW], joint_angle[WRIST_ROLL] );
 	oapiWriteScenario_string( scn, "ANGLES", cbuf );
 	oapiWriteScenario_float(scn, "SHOULDER_BRACE", shoulder_brace);
+	if (jettisoned || bundleCut[0] || bundleCut[1] || bundleCut[2] || bundleCut[3] || severed[0] || severed[1] || severed[2] || severed[3])
+	{
+		sprintf_s( cbuf, 256, "%d %d %d %d %d %d %d %d %d", bundleCut[0] ? 1 : 0, bundleCut[1] ? 1 : 0, bundleCut[2] ? 1 : 0, bundleCut[3] ? 1 : 0, severed[0] ? 1 : 0, severed[1] ? 1 : 0, severed[2] ? 1 : 0, severed[3] ? 1 : 0, jettisoned ? 1 : 0 );
+		oapiWriteScenario_string( scn, "PYRO_STATE", cbuf );
+	}
+	for (int i = 0; i < 6; i++)
+	{
+		if (jointFault[i] == rmsdyn::JF_NONE) continue;
+		sprintf_s( cbuf, 256, "%d %d %d", i, jointFault[i], jointFaultDir[i] );
+		oapiWriteScenario_string( scn, "JOINT_FAULT", cbuf );
+	}
 	const bool saveGpc = (gpcLogic != NULL) && STS()->GetOptions()->RMSViaGPC();
 	oapiWriteScenario_int( scn, "ACCEPTED_MODE", saveGpc ? gpcLogic->GetAcceptedMode() : acceptedMode );
 	sprintf_s( cbuf, 256, "%d %d", saveGpc ? gpcLogic->GetControl().plid : pdrs.plid, saveGpc ? gpcLogic->GetControl().eeid : pdrs.eeid );
@@ -1706,7 +1815,10 @@ bool RMS::PDRSItemInput( int item, const char* data )
 			if (sscanf_s( data, "%d", &n ) != 1 || (n < 1) || (n > 6)) return false;
 			pdrs.wrrange = n;
 			return true;
-		case 27:// AUTO BRAKE CK
+		case 27:// AUTO BRAKE CK: the circuit sets the brakes (the BRAKES switch has to be OFF for the check)
+			if (!nodata) return false;
+			if (!BrakesOn.IsSet()) autoBrake = true;
+			return true;
 		case 30:// POR DISPLAY
 			return nodata;
 		case 28:
@@ -1983,7 +2095,7 @@ void RMS::DriveSingleJoint( int joint, int dir, double simdt )
 	}
 	// DIRECT bypasses the GPC, so there are no soft stops
 
-	SetJointAngle( (RMS_JOINT)joint, newangle );
+	MoveJoint( (RMS_JOINT)joint, newangle );
 	return;
 }
 
@@ -2157,7 +2269,7 @@ bool RMS::MoveEE(const VECTOR3 &newPos, const VECTOR3 &newDir, const VECTOR3 &ne
 	if (move == false) return false;
 
 	for(int i=SHOULDER_YAW;i<=WRIST_ROLL;i++) {
-		SetJointAngle(static_cast<RMS_JOINT>(i), new_joint_angles[i]);
+		MoveJoint(static_cast<RMS_JOINT>(i), new_joint_angles[i]);
 	}
 
 	arm_ik_pos=newPos;
@@ -2165,6 +2277,186 @@ bool RMS::MoveEE(const VECTOR3 &newPos, const VECTOR3 &newDir, const VECTOR3 &ne
 	arm_ik_rot=newRot;
 
 	return true;
+}
+
+void RMS::MoveJoint( RMS_JOINT joint, double target )
+{
+	if (dynDt <= 0.0)
+	{
+		SetJointAngle( joint, target );
+		return;
+	}
+	// the commanded rate to reach the target in this step, limited by the torque of the motor over the inertia beyond the joint
+	const double cmd = (target - joint_angle[joint]) / dynDt;
+	const double accel = rmsdyn::AccelLimit( joint, jointInertia[joint], false );
+	jointModel[joint] = rmsdyn::Step( jointModel[joint], cmd, dynDt, accel );
+	jointDriven[joint] = true;
+	// a runaway or dead motor does not follow the command: the rate of the joint is set in CoastJoints
+	// (the backup drive amplifier bypasses the servo electronics: only a dead motor stays dead)
+	if ((jointFault[joint] == rmsdyn::JF_DEAD) || ((jointFault[joint] == rmsdyn::JF_RUNAWAY) && !backupPower)) return;
+	jointRate[joint] = rmsdyn::Step( jointRate[joint], cmd, dynDt, accel );
+	const double before = joint_angle[joint];
+	SetJointAngle( joint, before + (jointRate[joint] * dynDt) );
+	if (joint_angle[joint] == before) jointRate[joint] = 0.0;// the limit of the joint
+}
+
+bool RMS::PyroPowered( void ) const
+{
+	// the pyro circuits need a live main bus [E] (the pyro buses are not in the model of the electrical power system)
+	const eps::PowerSystem* pEps = STS()->GetPowerSystem();
+	if (pEps == NULL) return true;
+	const epsmodel::Eps& m = pEps->Model();
+	return (m.volt[epsmodel::N_MNA] > epsmodel::BUS_MIN_V) || (m.volt[epsmodel::N_MNB] > epsmodel::BUS_MIN_V) || (m.volt[epsmodel::N_MNC] > epsmodel::BUS_MIN_V);
+}
+
+void RMS::UpdateJettison( void )
+{
+	if (jettisoned)
+	{
+		if (!jettMeshHidden)
+		{
+			STS()->SetMeshVisibilityMode( mesh_index_RMS, MESHVIS_NEVER );
+			jettMeshHidden = true;
+		}
+		return;
+	}
+	// the arm switch arms the guillotine circuits (GUILLOTINE) or the jettison circuits (JETT); the other switches give the commands (only with the arm switch in that position)
+	rmsdyn::Jettison j;
+	for (int i = 0; i < 4; i++)
+	{
+		j.cut[i] = bundleCut[i];
+		j.separated[i] = severed[i];
+	}
+	bool guil[4], jett[4];
+	const bool power = PyroPowered();
+	for (int i = 0; i < 4; i++)
+	{
+		guil[i] = power && pyroGuil[1 + i].IsSet();
+		jett[i] = power && pyroJett[1 + i].IsSet();
+	}
+	static const char* const NAME[4] = {"shoulder", "FWD support", "MID support", "AFT support"};
+	const bool armJett = power && pyroJett[0].IsSet();
+	const bool free = rmsdyn::JettisonStep( j, power && pyroGuil[0].IsSet(), armJett, guil, jett, stowed_and_latched );
+	for (int i = 0; i < 4; i++)
+	{
+		if (j.cut[i] && !bundleCut[i]) oapiWriteLogV( "(SSV_OV) [RMS] wire bundle cut by the guillotine: %s", NAME[i] );
+		if (j.separated[i] && !severed[i]) oapiWriteLogV( "(SSV_OV) [RMS] separated: %s", NAME[i] );
+		bundleCut[i] = j.cut[i];
+		severed[i] = j.separated[i];
+	}
+	if (free && !(STS()->GetFlightStatus() & 1)) JettisonArm();// on the ground the arm stays (it would fall)
+}
+
+void RMS::JettisonArm( void )
+{
+	jettisoned = true;
+	oapiWriteLog( "(SSV_OV) [RMS] the arm is jettisoned" );
+	// a payload in the end effector is released (the arm that flies away is a fixed mesh: it cannot hold it)
+	if (attachedPayload != NULL) DetachPayload();
+	// the arm as a vessel of its own: where the mesh was, with the velocity of the orbiter and a small push away from it
+	VESSELSTATUS2 vs;
+	memset( &vs, 0, sizeof( vs ) );
+	vs.version = 2;
+	STS()->GetStatusEx( &vs );
+	if (vs.status != 0) return;// only in free flight
+	VECTOR3 g0, g1, push;
+	STS()->GetGlobalPos( g0 );
+	STS()->Local2Global( STS()->GetOrbiterCoGOffset(), g1 );
+	vs.rpos = vs.rpos + (g1 - g0);
+	STS()->GlobalRot( _V( -0.25, 0.15, 0.0 ), push );// away from the port side and up [E]
+	vs.rvel = vs.rvel + push;
+	vs.vrot = _V( 0.0, 0.0, 0.0 );
+	vs.fuel = NULL;
+	vs.nfuel = 0;
+	vs.thruster = NULL;
+	vs.nthruster = 0;
+	vs.dockinfo = NULL;
+	vs.ndockinfo = 0;
+	vs.flag = 0;
+	static int counter = 0;
+	char name[64];
+	sprintf_s( name, sizeof( name ), "SSV_RMS_Jettisoned_%d", ++counter );
+	oapiCreateVesselEx( name, "SSV_RMS_Jettisoned", &vs );
+}
+
+void RMS::FailJoint( int joint, int fault, int dir )
+{
+	if ((joint < 0) || (joint > 5)) return;
+	jointFault[joint] = fault;
+	jointFaultDir[joint] = (dir < 0) ? -1 : 1;
+	envAcc[joint] = 0.0;
+	oapiWriteLogV( "RMS joint %d failure: %d (direction %d)", joint, fault, jointFaultDir[joint] );
+}
+
+void RMS::CoastJoints( double simdt )
+{
+	// failures at random (option, to train): a joint that moves can lose its motor control, its tachometer or its motor
+	const double failRate = STS()->GetOptions()->RMSRandomFailureRate();
+	if ((failRate > 0.0) && (simdt > 0.0))
+	{
+		const double p = 1.0 - exp( -failRate * simdt / 3600.0 );
+		for (int i = 0; i < 6; i++)
+		{
+			if ((jointFault[i] != rmsdyn::JF_NONE) || (jointRate[i] == 0.0) || (oapiRand() >= p)) continue;
+			const double k = oapiRand();
+			FailJoint( i, (k < rmsdyn::RUNAWAY_SHARE) ? rmsdyn::JF_RUNAWAY : ((k < (rmsdyn::RUNAWAY_SHARE + rmsdyn::TACH_SHARE)) ? rmsdyn::JF_TACH : rmsdyn::JF_DEAD), (oapiRand() < 0.5) ? -1 : 1 );
+		}
+	}
+
+	for (int i = 0; i < 6; i++)
+	{
+		const bool driven = jointDriven[i];
+		jointDriven[i] = false;
+		if (!Movable())
+		{
+			jointRate[i] = jointModel[i] = 0.0;
+			envAcc[i] = 0.0;
+			continue;
+		}
+		const double accel = rmsdyn::AccelLimit( i, jointInertia[i], brakesHold );
+		// the healthy servo: follows the command (see MoveJoint), or stops
+		if (!driven)
+		{
+			jointModel[i] = rmsdyn::Step( jointModel[i], 0.0, simdt, accel );
+			if (fabs( jointModel[i] ) < rmsdyn::STOPPED_RATE) jointModel[i] = 0.0;
+		}
+
+		// the rate of the joint when it does not follow the command
+		bool move = !driven;
+		if ((jointFault[i] == rmsdyn::JF_RUNAWAY) && !backupPower)
+		{
+			// the motor drives the joint at its rate until the brakes stop it
+			jointRate[i] = rmsdyn::Step( jointRate[i], brakesHold ? 0.0 : rmsdyn::RunawayRate( i, jointFaultDir[i] ), simdt, accel );
+			move = true;
+		}
+		else if (jointFault[i] == rmsdyn::JF_DEAD)
+		{
+			// the motor does not turn: the joint stays where it is
+			jointRate[i] = 0.0;
+			move = false;
+		}
+		else if (move)
+		{
+			// the servo holds a joint at rest with the torque of the motor; with the brakes set the brake torque stops it
+			jointRate[i] = rmsdyn::Step( jointRate[i], 0.0, simdt, accel );
+			if (fabs( jointRate[i] ) < rmsdyn::STOPPED_RATE) jointRate[i] = 0.0;
+		}
+		if (move && (jointRate[i] != 0.0))
+		{
+			const double before = joint_angle[i];
+			SetJointAngle( static_cast<RMS_JOINT>(i), before + (jointRate[i] * simdt) );
+			if (joint_angle[i] == before) jointRate[i] = 0.0;
+			else update_vectors = true;
+		}
+
+		// consistency check (rate envelope) and the BITE of the tachometer: the auto brakes
+		// (the backup drive does not use the tachometers: no checks)
+		if (pdrs.autobrake_ena && !BrakesOn.IsSet() && !backupPower)
+		{
+			if (jointFault[i] == rmsdyn::JF_TACH) autoBrake = true;
+			else if (rmsdyn::EnvelopeTrip( jointRate[i], jointModel[i], simdt, envAcc[i] )) autoBrake = true;
+		}
+	}
 }
 
 void RMS::SetJointAngle(RMS_JOINT joint, double angle)
@@ -2474,9 +2766,9 @@ void RMS::CalcVectors( void )
 void RMS::GetMassPoints( massprops::Point& arm, massprops::Point& armStowed, massprops::Point& payload ) const
 {
 	// the arm, with the inertia of its links (booms as rods) about its center; the stowed arm takes away the same
-	arm.m = massprops::ARM_MASS;
+	arm.m = jettisoned ? 0.0 : massprops::ARM_MASS;
 	arm.r = posArmCoM + RMS_MESH_OFFSET;
-	arm.I = armInertia;
+	arm.I = jettisoned ? _V( 0.0, 0.0, 0.0 ) : armInertia;// the stowed arm takes away its own inertia: nothing is left of the arm after the jettison
 	armStowed.m = -massprops::ARM_MASS;
 	armStowed.r = RMS_ARM_COM_STOWED + RMS_MESH_OFFSET;
 	armStowed.I = RMS_ARM_INERTIA_STOWED * -1.0;
@@ -2601,7 +2893,7 @@ void RMS::GpcApply( double simdt, bool backup, bool armfree )
 	{
 		if (angles[i] != joint_angle[i])
 		{
-			SetJointAngle( static_cast<RMS_JOINT>(i), angles[i] );
+			MoveJoint( static_cast<RMS_JOINT>(i), angles[i] );
 			moved = true;
 		}
 	}

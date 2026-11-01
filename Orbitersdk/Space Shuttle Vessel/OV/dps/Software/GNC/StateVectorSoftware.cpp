@@ -21,6 +21,7 @@ Date         Developer
 ********************************************/
 #include "StateVectorSoftware.h"
 #include "../../../Atlantis.h"
+#include "../../../SSVOptions.h"
 #include "GNCUtilities.h"
 #include "../../../vc/MDU.h"
 #include <MathSSV.h>
@@ -51,12 +52,29 @@ R_M50_AT_LIFTOFF{0.0, 0.0, 0.0}, pTargetVessel(NULL)
 	V_RESET = V_TV_RESET = _V(0, 22330.0, 12124.2);
 	T_RESET = 0.0;
 	FILT_UPDATE = false;
+	TV_FILT_UPDATE = false;
+	curSimt = 0.0;
+	lastFltT = 0.0;
+	lastUpdatePos = lastUpdateVel = 0.0;
+	measEna = rrEna = stEna = coasEna = fltUpdateAuto = true;
+	kuEna = false;
+	for (int i = 0; i < 4; i++)
+	{
+		ovrd[i] = 0;
+		stat[i].resid = stat[i].ratio = 0.0;
+		stat[i].acc = stat[i].rej = 0;
+	}
+	rrRange = rrRate = rrEl = rrAz = 0.0;
+	rrData = false;
+	coasX = coasY = 0.0;
+	noise = relnav::Noise( static_cast<std::uint32_t>(oapiGetSysMJD() * 86400.0) | 1u );
 
 	RNG_CUR_DISP = RD_CUR = THETA_CUR = Y_CUR_DISP = YD_CUR = 0.0f;
 	T_NODE_SEC = 0.0;
 
 	lastUpdateSimTime = -10000.0;
 	lastUpdateSimTime2 = -10000.0;
+	lastStT = -10000.0;
 
 	//I-loads
 	LOC = -0.03343547684;
@@ -103,6 +121,22 @@ void StateVectorSoftware::Realize()
 		GRAV_S[0] = 0.0; GRAV_S[1] = 0.0; GRAV_S[2] = 0.0; GRAV_S[3] = 0.0; GRAV_S[4] = 0.0; GRAV_S[5] = 0.0; GRAV_S[6] = 0.0; GRAV_S[7] = 0.0; GRAV_S[8] = 0.0;
 	}
 
+	{
+		discsignals::DiscreteBundle* pKu = BundleManager()->CreateBundle( "KU_GNC", 8 );
+		dipKuValid.Connect( pKu, 0 );
+		dipKuRange.Connect( pKu, 1 );
+		dipKuRate.Connect( pKu, 2 );
+		dipKuAz.Connect( pKu, 3 );
+		dipKuEl.Connect( pKu, 4 );
+		dopKuDesEl.Connect( pKu, 5 );
+		dopKuDesAz.Connect( pKu, 6 );
+		dopKuDesValid.Connect( pKu, 7 );
+		discsignals::DiscreteBundle* pKu2 = BundleManager()->CreateBundle( "KU_GNC2", 8 );
+		dipPtgInh.Connect( pKu2, 3 );
+		dipPtgOvrd.Connect( pKu2, 4 );
+		dipZStDoorOpen.Connect( BundleManager()->CreateBundle( "ST_DOORS_STATE", 4 ), 0 );
+	}
+
 	UpdatePropagatorStateVectors();
 	//Some things might need UPP state vectors on the first timestep
 	WriteCOMPOOL_VD(SCP_R_AVGG, R_RESET);
@@ -114,6 +148,7 @@ void StateVectorSoftware::Realize()
 
 void StateVectorSoftware::OnPreStep(double simt, double simdt, double mjd)
 {
+	curSimt = simt;
 	if (GetMajorMode() < 104) return;
 
 	double timeBetweenUpdates = max(4.0, 4.0*oapiGetTimeAcceleration());
@@ -156,10 +191,78 @@ bool StateVectorSoftware::ItemInput(int item, const char* Data)
 			else if (pTargetVessel)
 			{
 				WriteCOMPOOL_IS(SCP_DOING_REND_NAV, 1);
+				if (!flt.valid) InitTargetFilter();
 			}
 			else return false;
 		}
 		else return false;
+		return true;
+	}
+
+	// the other items are keys without data
+	if (strlen(Data) != 0) return false;
+	switch (item) {
+	case 2:// KU ANT ENA: the target position goes to the antenna management of the SM (SPEC 201)
+		kuEna = !kuEna;
+		return true;
+	case 3:// MEAS ENA
+		measEna = !measEna;
+		return true;
+	case 8:// FLTR TO PROP
+		if (!flt.valid) return false;
+		PushFilterToPropagated();
+		return true;
+	case 9:// PROP TO FLTR: the filter starts from the propagated vector of the target
+	{
+		if (ReadCOMPOOL_IS(SCP_DOING_REND_NAV) != 1) return false;
+		relnav::State s;
+		s.r = ReadCOMPOOL_VD(SCP_R_TARGET) / MPS2FPS;
+		s.v = ReadCOMPOOL_VD(SCP_V_TARGET) / MPS2FPS;
+		const int mode = STS()->GetOptions()->RelNavTargetError();
+		flt.Init( s, max( relnav::GROUND_SIGMA_POS[mode], 10.0 ), max( relnav::GROUND_SIGMA_VEL[mode], 0.01 ) );
+		lastFltT = curSimt;
+		return true;
+	}
+	case 10:// ORB TO TGT: the target vector becomes the one of the orbiter (the filter starts from it)
+	{
+		if (ReadCOMPOOL_IS(SCP_DOING_REND_NAV) != 1) return false;
+		relnav::State s;
+		OrbiterStateSI( s );
+		flt.Init( s, 10.0, 0.01 );
+		lastFltT = curSimt;
+		PushFilterToPropagated();
+		return true;
+	}
+	case 12:// S TRK
+		stEna = !stEna;
+		return true;
+	case 13:// RR
+		rrEna = !rrEna;
+		return true;
+	case 14:// COAS
+		coasEna = !coasEna;
+		return true;
+	case 15:// FLTR UPDATE: the filter updates the propagated vector of the target by itself
+		fltUpdateAuto = !fltUpdateAuto;
+		return true;
+	case 16:// COVAR REINIT
+	{
+		if (!flt.valid) return false;
+		const int mode = STS()->GetOptions()->RelNavTargetError();
+		flt.Reinit( max( relnav::GROUND_SIGMA_POS[mode], 10.0 ), max( relnav::GROUND_SIGMA_VEL[mode], 0.01 ) );
+		return true;
+	}
+	case 17: case 18: case 19:
+		ovrd[0] = item - 17;
+		return true;
+	case 20: case 21: case 22:
+		ovrd[1] = item - 20;
+		return true;
+	case 23: case 24: case 25:
+		ovrd[2] = item - 23;
+		return true;
+	case 42: case 43: case 44:
+		ovrd[3] = item - 42;
 		return true;
 	}
 
@@ -258,11 +361,68 @@ bool StateVectorSoftware::OnPaint(vc::MDU * pMDU) const
 	pMDU->Line(340, 112, 510, 112);
 	pMDU->Line(340, 224, 510, 224);
 
+	// the keys: an asterisk marks the selection
+	if (kuEna) pMDU->mvprint(16, 2, "*");
+	if (measEna) pMDU->mvprint(16, 3, "*");
+	if (stEna) pMDU->mvprint(10, 13, "*");
+	if (rrEna) pMDU->mvprint(19, 13, "*");
+	if (coasEna) pMDU->mvprint(30, 13, "*");
+	if (fltUpdateAuto) pMDU->mvprint(17, 15, "*");
+	{
+		static const int ROW_Y[4] = {18, 19, 20, 22};
+		for (int r = 0; r < 4; r++) pMDU->mvprint(static_cast<unsigned short>(35 + (5 * ovrd[r])), static_cast<unsigned short>(ROW_Y[r]), "*");
+	}
+
 	if (ReadCOMPOOL_IS(SCP_DOING_REND_NAV) == 1)
 	{
 		pMDU->mvprint(16, 1, "*");
 
 		char cbuf[255];
+
+		// the filter: the last correction (SV UPDATE), the difference of the filter from the propagated vector (FLTR MINUS PROP)
+		sprintf_s(cbuf, 255, "%7.0f", min(9999999.0, lastUpdatePos * MPS2FPS));
+		pMDU->mvprint(24, 2, cbuf);
+		sprintf_s(cbuf, 255, "%7.2f", min(9999.99, lastUpdateVel * MPS2FPS));
+		pMDU->mvprint(24, 3, cbuf);
+		if (flt.valid)
+		{
+			const VECTOR3 dp = (flt.x.r * MPS2FPS) - ReadCOMPOOL_VD(SCP_R_TARGET), dv = (flt.x.v * MPS2FPS) - ReadCOMPOOL_VD(SCP_V_TARGET);
+			sprintf_s(cbuf, 255, "%7.0f", min(9999999.0, length( dp )));
+			pMDU->mvprint(41, 10, cbuf);
+			sprintf_s(cbuf, 255, "%7.2f", min(9999.99, length( dv )));
+			pMDU->mvprint(41, 11, cbuf);
+		}
+		// the radar (RR): range in nautical miles, rate in ft/s, the angles in degrees
+		if (rrData)
+		{
+			sprintf_s(cbuf, 255, "%7.3f", min(9999.999, rrRange / 1852.0));
+			pMDU->mvprint(21, 6, cbuf);
+			sprintf_s(cbuf, 255, "%7.1f", rrRate * MPS2FPS);
+			pMDU->mvprint(21, 7, cbuf);
+			sprintf_s(cbuf, 255, "%7.2f", rrEl);
+			pMDU->mvprint(21, 8, cbuf);
+			sprintf_s(cbuf, 255, "%7.2f", rrAz);
+			pMDU->mvprint(21, 9, cbuf);
+		}
+		// the residuals of the measurements: RESID, RATIO, ACPT, REJ (range in ft, rate in ft/s, the angles in degrees)
+		for (int k = 0; k < 4; k++)
+		{
+			const double scale = (k < 2) ? MPS2FPS : (1.0 / relnav::DEG_TO_RAD);
+			const unsigned short y = static_cast<unsigned short>(18 + k);
+			sprintf_s(cbuf, 255, "%8.2f", max(-9999.0, min(9999.0, stat[k].resid * scale)));
+			pMDU->mvprint(7, y, cbuf);
+			sprintf_s(cbuf, 255, "%5.1f", max(-99.9, min(99.9, stat[k].ratio)));
+			pMDU->mvprint(17, y, cbuf);
+			sprintf_s(cbuf, 255, "%4d", min(9999, stat[k].acc));
+			pMDU->mvprint(23, y, cbuf);
+			sprintf_s(cbuf, 255, "%4d", min(9999, stat[k].rej));
+			pMDU->mvprint(29, y, cbuf);
+		}
+		sprintf_s(cbuf, 255, "%6.2f", coasX);
+		pMDU->mvprint(27, 14, cbuf);
+		sprintf_s(cbuf, 255, "%6.2f", coasY);
+		pMDU->mvprint(27, 15, cbuf);
+
 
 		//TBD: Anything that is blank with rendezvous navigation off
 		sprintf_s(cbuf, 255, "%8.3f", min(9999.999, RNG_CUR_DISP));
@@ -311,6 +471,48 @@ bool StateVectorSoftware::OnParseLine(const char* keyword, const char* value)
 		WriteCOMPOOL_IS(SCP_DOING_REND_NAV, 1);
 		return true;
 	}
+	else if (!_strnicmp(keyword, "REL_FLT", 7)) {
+		double v[27];
+		int n = sscanf_s( value, "%lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7], &v[8], &v[9], &v[10], &v[11], &v[12], &v[13], &v[14], &v[15], &v[16], &v[17], &v[18], &v[19], &v[20], &v[21], &v[22], &v[23], &v[24], &v[25], &v[26] );
+		if (n == 27)
+		{
+			flt.x.r = _V( v[0], v[1], v[2] );
+			flt.x.v = _V( v[3], v[4], v[5] );
+			int k = 6;
+			for (int i = 0; i < 6; i++)
+				for (int j = i; j < 6; j++)
+				{
+					flt.P.a[i][j] = flt.P.a[j][i] = v[k];
+					k++;
+				}
+			flt.valid = true;
+		}
+		return true;
+	}
+	else if (!_strnicmp(keyword, "REL_PROP", 8)) {
+		double v[6];
+		if (sscanf_s( value, "%lf %lf %lf %lf %lf %lf", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5] ) == 6)
+		{
+			R_TV_RESET = _V( v[0], v[1], v[2] );
+			V_TV_RESET = _V( v[3], v[4], v[5] );
+			TV_FILT_UPDATE = true;
+		}
+		return true;
+	}
+	else if (!_strnicmp(keyword, "REL_FLAGS", 9)) {
+		int f[10];
+		if (sscanf_s( value, "%d %d %d %d %d %d %d %d %d %d", &f[0], &f[1], &f[2], &f[3], &f[4], &f[5], &f[6], &f[7], &f[8], &f[9] ) == 10)
+		{
+			measEna = (f[0] != 0);
+			kuEna = (f[1] != 0);
+			stEna = (f[2] != 0);
+			rrEna = (f[3] != 0);
+			coasEna = (f[4] != 0);
+			fltUpdateAuto = (f[5] != 0);
+			for (int i = 0; i < 4; i++) ovrd[i] = f[6 + i];
+		}
+		return true;
+	}
 	return false;
 }
 
@@ -319,6 +521,19 @@ void StateVectorSoftware::OnSaveState(FILEHANDLE scn) const
 	if(!targetVesselName.empty()) oapiWriteScenario_string(scn, "TARGET_VESSEL", const_cast<char*>(targetVesselName.c_str()));
 	oapiWriteScenario_vec(scn, "T0_POS", R_M50_AT_LIFTOFF);
 	if (ReadCOMPOOL_IS(SCP_DOING_REND_NAV) == 1) oapiWriteScenario_string(scn, "DOING_REND_NAV", "");
+	char cbuf[512];
+	if (flt.valid)
+	{
+		int n = sprintf_s( cbuf, sizeof( cbuf ), "%.12g %.12g %.12g %.12g %.12g %.12g", flt.x.r.x, flt.x.r.y, flt.x.r.z, flt.x.v.x, flt.x.v.y, flt.x.v.z );
+		for (int i = 0; i < 6; i++)
+			for (int j = i; j < 6; j++) n += sprintf_s( cbuf + n, sizeof( cbuf ) - n, " %.9g", flt.P.a[i][j] );
+		oapiWriteScenario_string(scn, "REL_FLT", cbuf);
+		const VECTOR3 rp = ReadCOMPOOL_VD(SCP_R_TARGET), vp = ReadCOMPOOL_VD(SCP_V_TARGET);
+		sprintf_s( cbuf, sizeof( cbuf ), "%.12g %.12g %.12g %.12g %.12g %.12g", rp.x, rp.y, rp.z, vp.x, vp.y, vp.z );
+		oapiWriteScenario_string(scn, "REL_PROP", cbuf);
+	}
+	sprintf_s( cbuf, sizeof( cbuf ), "%d %d %d %d %d %d %d %d %d %d", measEna ? 1 : 0, kuEna ? 1 : 0, stEna ? 1 : 0, rrEna ? 1 : 0, coasEna ? 1 : 0, fltUpdateAuto ? 1 : 0, ovrd[0], ovrd[1], ovrd[2], ovrd[3] );
+	oapiWriteScenario_string(scn, "REL_FLAGS", cbuf);
 }
 
 void StateVectorSoftware::SetTargetVessel(char* vesselName)
@@ -355,10 +570,9 @@ void StateVectorSoftware::UpdatePropagatorStateVectors()
 
 	if (ReadCOMPOOL_IS(SCP_DOING_REND_NAV) == 1)
 	{
-		GetStateVectors(pTargetVessel, hEarth, pos, vel);
-
-		R_TV_RESET = pos * MPS2FPS;
-		V_TV_RESET = vel * MPS2FPS;
+		// the vector of the target is the one of the filter (it starts from the vector that the ground uploaded, with its errors), not the truth
+		if (!flt.valid) InitTargetFilter();
+		else if (fltUpdateAuto) PushFilterToPropagated();
 	}
 
 	T_RESET = ReadClock();
@@ -410,11 +624,12 @@ void StateVectorSoftware::ONORBIT_REND_USER_PARAM_STATE_PROP()
 		VECTOR3 R_TARGET, V_TARGET;
 
 		//Is there a filter update?
-		if (FILT_UPDATE)
+		if (TV_FILT_UPDATE)
 		{
 			//Update user parameter state vector with the one from the "filter"
 			R_TARGET = R_TV_RESET;
 			V_TARGET = V_TV_RESET;
+			TV_FILT_UPDATE = false;
 		}
 		else
 		{
@@ -453,8 +668,219 @@ void StateVectorSoftware::REL_EXEC()
 {
 	if (ReadCOMPOOL_IS(SCP_DOING_REND_NAV) == 1)
 	{
+		RELNAV_FILTER();
 		REL_MO_PAR();
 	}
+	KU_DESIGNATE();
+}
+
+void StateVectorSoftware::OrbiterStateSI( relnav::State& s ) const
+{
+	// the on-board state of the orbiter is taken as accurate (IMU and, in the late years, GPS): the filter estimates only the target
+	VECTOR3 pos, vel;
+	GetStateVectors(STS(), hEarth, pos, vel);
+	s.r = pos;
+	s.v = vel;
+}
+
+VECTOR3 StateVectorSoftware::LocalToM50( const VECTOR3& local ) const
+{
+	// a direction in the local frame of the orbiter in M50 (the same chain as the positions in GetStateVectors)
+	VECTOR3 g;
+	STS()->GlobalRot( local, g );
+	g = ConvertBetweenLHAndRHFrames( g );
+	return mul( M_J2000_to_M50, g );
+}
+
+bool StateVectorSoftware::TargetLosLocal( VECTOR3& los, double& range ) const
+{
+	if (pTargetVessel == NULL) return false;
+	VECTOR3 gpos, lpos;
+	pTargetVessel->GetGlobalPos( gpos );
+	STS()->Global2Local( gpos, lpos );
+	range = length( lpos );
+	if (range < 1.0) return false;
+	los = lpos / range;
+	return true;
+}
+
+void StateVectorSoftware::InitTargetFilter()
+{
+	if (pTargetVessel == NULL) return;
+	// the vector that the ground uploads: the truth with its errors (the option RelNavTargetError)
+	VECTOR3 pos, vel;
+	GetStateVectors(pTargetVessel, hEarth, pos, vel);
+	const int mode = STS()->GetOptions()->RelNavTargetError();
+	const double sp = relnav::GROUND_SIGMA_POS[mode], sv = relnav::GROUND_SIGMA_VEL[mode];
+	relnav::State s;
+	s.r = pos + _V( noise.Gauss( sp ), noise.Gauss( sp ), noise.Gauss( sp ) );
+	s.v = vel + _V( noise.Gauss( sv ), noise.Gauss( sv ), noise.Gauss( sv ) );
+	flt.Init( s, max( sp, 1.0 ), max( sv, 0.001 ) );
+	lastFltT = curSimt;
+	PushFilterToPropagated();
+	oapiWriteLogV( "(SSV_OV) [INFO] REL NAV: target vector uploaded with an error of %.0f m and %.2f m/s", length( s.r - pos ), length( s.v - vel ) );
+}
+
+void StateVectorSoftware::PushFilterToPropagated()
+{
+	R_TV_RESET = flt.x.r * MPS2FPS;
+	V_TV_RESET = flt.x.v * MPS2FPS;
+	TV_FILT_UPDATE = true;
+}
+
+void StateVectorSoftware::ApplyAngles( int sensor, const VECTOR3& los50, double sigma, bool forced )
+{
+	relnav::State orb;
+	OrbiterStateSI( orb );
+	// the two angle components are the rows V/EL/Y and H/AZ/X of the display [E]: the rows can be inhibited or forced one by one
+	for (int k = 0; k < 2; k++)
+	{
+		const int o = ovrd[1 + k];
+		if (o == 1) continue;
+		const relnav::Residual r = flt.Update( orb, (k == 0) ? relnav::M_ANGLE_A : relnav::M_ANGLE_B, 0.0, sigma, forced || (o == 2), &los50 );
+		if (!r.processed) continue;
+		SensorStat& s = stat[2 + k];
+		s.resid = r.resid;
+		s.ratio = r.ratio;
+		if (r.accepted) s.acc++;
+		else s.rej++;
+	}
+}
+
+void StateVectorSoftware::RELNAV_FILTER()
+{
+	if (!flt.valid) return;
+
+	const double dt = curSimt - lastFltT;
+	if (dt > 0.0)
+	{
+		flt.Predict( dt );
+		lastFltT = curSimt;
+	}
+	rrData = false;
+	if (!measEna) return;
+
+	const VECTOR3 r0 = flt.x.r, v0 = flt.x.v;
+	relnav::State orb;
+	OrbiterStateSI( orb );
+	const int accepted0 = stat[0].acc + stat[1].acc + stat[2].acc + stat[3].acc;
+
+	// the radar: range and range rate, and the angles of the target (only while it tracks the target in the automatic mode)
+	if (dipKuValid.IsSet())
+	{
+		const double rngFt = dipKuRange.GetVoltage(), rateFps = dipKuRate.GetVoltage();
+		rrRange = rngFt / MPS2FPS;
+		rrRate = rateFps / MPS2FPS;
+		rrAz = dipKuAz.GetVoltage();
+		rrEl = dipKuEl.GetVoltage();
+		rrData = true;
+		if (rrEna)
+		{
+			const double sr = relnav::RadarRangeSigma( rrRange );
+			if (ovrd[0] != 1)
+			{
+				relnav::Residual r = flt.Update( orb, relnav::M_RANGE, rrRange + noise.Gauss( sr ), sr, ovrd[0] == 2 );
+				if (r.processed)
+				{
+					stat[0].resid = r.resid;
+					stat[0].ratio = r.ratio;
+					if (r.accepted) stat[0].acc++;
+					else stat[0].rej++;
+				}
+				// the assembly limits the rate to -150..75 ft/s: a rate at the limit is not a measurement
+				if ((rateFps > -149.9) && (rateFps < 74.9))
+				{
+					r = flt.Update( orb, relnav::M_RATE, rrRate + noise.Gauss( relnav::RADAR_RATE_SIGMA ), relnav::RADAR_RATE_SIGMA, ovrd[0] == 2 );
+					if (r.processed)
+					{
+						stat[1].resid = r.resid;
+						stat[1].ratio = r.ratio;
+						if (r.accepted) stat[1].acc++;
+						else stat[1].rej++;
+					}
+				}
+			}
+			const double sa = relnav::RADAR_ANGLE_SIGMA / relnav::DEG_TO_RAD;
+			ApplyAngles( 0, LocalToM50( relnav::LosFromRadarAngles( rrAz + noise.Gauss( sa ), rrEl + noise.Gauss( sa ) ) ), relnav::RADAR_ANGLE_SIGMA, false );
+		}
+	}
+
+	// the star tracker: the -Z tracker looks out of the payload bay (+y of the local frame); with its door open and the target in its field of view it measures the angles
+	if (stEna && dipZStDoorOpen.IsSet() && ((curSimt - lastStT) >= 5.0))
+	{
+		VECTOR3 los;
+		double range;
+		if (TargetLosLocal( los, range ) && (range > 30.0) && (los.y > cos( relnav::STAR_TRACKER_HALF_FOV )))
+		{
+			lastStT = curSimt;
+			VECTOR3 e1, e2;
+			relnav::Filter::AngleAxes( los, e1, e2 );
+			VECTOR3 u = los + (e1 * noise.Gauss( relnav::STAR_TRACKER_ANGLE_SIGMA )) + (e2 * noise.Gauss( relnav::STAR_TRACKER_ANGLE_SIGMA ));
+			u = u / length( u );
+			ApplyAngles( 1, LocalToM50( u ), relnav::STAR_TRACKER_ANGLE_SIGMA, false );
+		}
+	}
+
+	// SV UPDATE: the size of the last correction (kept until the next one)
+	if ((stat[0].acc + stat[1].acc + stat[2].acc + stat[3].acc) != accepted0)
+	{
+		lastUpdatePos = length( flt.x.r - r0 );
+		lastUpdateVel = length( flt.x.v - v0 );
+	}
+}
+
+void StateVectorSoftware::KU_DESIGNATE()
+{
+	// the antenna management of the SM: with the key KU ANT ENA the position of the target (the propagated vectors of the orbiter and of the target) goes to the Ku antenna as designated angles;
+	// GPC PTG of SPEC 201: ENA follows the key, INH stops it, OVRD sends it whatever the key [E]
+	const bool send = dipPtgOvrd.IsSet() || (kuEna && !dipPtgInh.IsSet());
+	if (!send || (ReadCOMPOOL_IS(SCP_DOING_REND_NAV) != 1))
+	{
+		dopKuDesValid.ResetLine();
+		return;
+	}
+	VECTOR3 rel = (ReadCOMPOOL_VD(SCP_R_TARGET) - ReadCOMPOOL_VD(SCP_R_AVGG)) / MPS2FPS;
+	const double d = length( rel );
+	if (d < 1.0)
+	{
+		dopKuDesValid.ResetLine();
+		return;
+	}
+	// M50 to the local frame of the orbiter: the inverse of the chain of GetStateVectors
+	const VECTOR3 dirJ2000 = mul( transp( M_J2000_to_M50 ), rel / d );
+	const VECTOR3 dirG = ConvertBetweenLHAndRHFrames( dirJ2000 );
+	VECTOR3 gp0, lpos;
+	STS()->GetGlobalPos( gp0 );
+	STS()->Global2Local( gp0 + (dirG * 1000.0), lpos );
+	// the angles as the radar assembly gives them (EA2): AZ = atan2(-x, y), EL = atan2(z, |y|)
+	dopKuDesAz.SetLine( static_cast<float>(atan2( -lpos.x, lpos.y ) * DEG) );
+	dopKuDesEl.SetLine( static_cast<float>(atan2( lpos.z, fabs( lpos.y ) ) * DEG) );
+	dopKuDesValid.SetLine();
+}
+
+void StateVectorSoftware::COASMark()
+{
+	if (!measEna || !coasEna || !flt.valid || (ReadCOMPOOL_IS(SCP_DOING_REND_NAV) != 1)) return;
+	VECTOR3 los;
+	double range;
+	if (!TargetLosLocal( los, range )) return;
+	// the COAS looks through the overhead window, up and aft [E] (VC_DIR_COAS of the cabin); the crew reads where the target is on the reticle: the mark is the
+	// true direction of the target with the reading error of the crew; far from the reticle no mark is taken
+	const VECTOR3 bore = _V( 0.0, 0.45399, -0.891007 );
+	const double off = relnav::AngleBetween( los, bore );
+	if (off > relnav::COAS_HALF_FOV) return;
+	VECTOR3 e1, e2;
+	relnav::Filter::AngleAxes( bore, e1, e2 );
+	VECTOR3 g1, g2;
+	relnav::Filter::AngleAxes( los, g1, g2 );
+	VECTOR3 u = los + (g1 * noise.Gauss( relnav::COAS_ANGLE_SIGMA )) + (g2 * noise.Gauss( relnav::COAS_ANGLE_SIGMA ));
+	u = u / length( u );
+	coasX = dotp( los, e1 ) / relnav::DEG_TO_RAD;
+	coasY = dotp( los, e2 ) / relnav::DEG_TO_RAD;
+	const VECTOR3 r0 = flt.x.r, v0 = flt.x.v;
+	ApplyAngles( 2, LocalToM50( u ), relnav::COAS_ANGLE_SIGMA, false );
+	lastUpdatePos = length( flt.x.r - r0 );
+	lastUpdateVel = length( flt.x.v - v0 );
 }
 
 void StateVectorSoftware::REL_MO_PAR()

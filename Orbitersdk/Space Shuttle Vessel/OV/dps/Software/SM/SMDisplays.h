@@ -39,7 +39,10 @@ namespace dps
 	{
 		private:
 			unsigned short RMS_SEL;
+			bool ptgInh, ptgOvrd, rngMin;// SPEC 201: GPC PTG (11 ENA, 12 INH, 13 OVRD) and RDR RNG (16 AUTO, 17 MIN)
+			DiscOutPort dopRngMin, dopPtgInh, dopPtgOvrd;
 
+			DiscInPort dipKuCmdEl, dipKuCmdAz, dipKuDesValid, dipKuActEl, dipKuActAz;
 			DiscInPort dipBFCCRTDisplay;
 			DiscInPort dipBFCCRTSelect[2];
 
@@ -51,6 +54,8 @@ namespace dps
 			void OnPaint_SM_ANTENNA_PASS( vc::MDU* pMDU ) const;
 			void OnPaint_SM_PLBAYDOORS_PASS( vc::MDU* pMDU ) const;
 			void OnPaint_SM_SPEC86( vc::MDU* pMDU ) const;
+			void OnPaint_SM_SPEC69( vc::MDU* pMDU ) const;
+			void OnPaint_SM_DISP78( vc::MDU* pMDU ) const;
 
 			bool ItemInput_SM_SPEC94_PASS( int item, const char* Data );
 			bool ItemInput_SM_DISP95_PASS( int item, const char* Data );

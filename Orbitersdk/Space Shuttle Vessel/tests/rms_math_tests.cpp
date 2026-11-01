@@ -24,6 +24,11 @@ static char g_debugstring[1024];
 #include "../OV/HydActuator.h"
 #include "../OV/RCSJets.h"
 #include "../OV/RCSValves.h"
+#include "../OV/EPSModel.h"
+#include "../OV/EPSItems.h"
+#include "../OV/RMSMotors.h"
+#include "../OV/RMSDynamics.h"
+#include "../OV/RelNavFilter.h"
 #include "../OV/ParameterValues.h"
 #include "../OV/SettingsModel.h"
 #include "../OV/FreeMoveMath.h"
@@ -3370,6 +3375,1102 @@ static void test_rcs_closed_loop( void )
 }
 
 
+// ---- electrical power system (EPSModel.h)
+static void test_eps_fuel_cell( void )
+{
+	using namespace epsmodel;
+	Eps e;
+	FuelCell& fc = e.fc[0];
+	fc.on = true;
+	fc.runTime = FC_START_TIME;
+	// the curve of the figure 2-14 of JSC-12770 (read from the figure: 0.12 V)
+	static const double PTS[][2] = {{100, 31.4}, {200, 30.28}, {300, 29.38}, {400, 28.75}, {500, 28.2}, {600, 27.65}, {700, 27.15}};
+	for (const auto& p : PTS) CHECK_NEAR( FcVoltage( fc, p[0] ), p[1], 0.12 );
+	CHECK_NEAR( FcVoltage( fc, 0.0 ), 36.5, 1e-9 );// no load
+	for (double i = 1.0; i < 700.0; i += 7.0) CHECK( FcVoltage( fc, i ) > FcVoltage( fc, i + 7.0 ) );
+	for (double i : {10.0, 63.0, 234.0, 419.0, 577.0}) CHECK_NEAR( FcCurrent( fc, FcVoltage( fc, i ) ), i, 0.01 );
+	CHECK( FcCurrent( fc, 5.0 ) == FcCap( fc ) );// a short: the cell gives its maximum
+	CHECK( FcCurrent( fc, 37.0 ) == 0.0 );// the diode: no current into the cell
+	// the powers of the manual: 2 kW = 63 A (31.9 V), 7 kW = 234 A, 12 kW = 419 A (the minimum of 27.5 V at 12 kW)
+	for (double p : {2000.0, 7000.0, 10000.0, 12000.0})
+	{
+		double lo = 1.0, hi = 800.0;
+		for (int k = 0; k < 60; k++)
+		{
+			const double mid = 0.5 * (lo + hi);
+			if (FcPower( fc, mid ) < p) lo = mid; else hi = mid;
+		}
+		const double v = FcVoltage( fc, lo );
+		CHECK( (v >= 27.5) && (v <= 32.5) );
+		if (p == 2000.0) CHECK_NEAR( lo, 63.0, 3.0 );
+		if (p == 7000.0) CHECK_NEAR( lo, 234.0, 6.0 );
+		if (p == 10000.0) CHECK_NEAR( lo, 350.0, 12.0 );
+		if (p == 12000.0) CHECK_NEAR( lo, 419.0, 8.0 );
+	}
+	// the reactants of the table of the manual (7 kW: 5.026 and 0.6335 lb/hr; 12 kW: 9.072 and 1.145)
+	CHECK_NEAR( 234.0 * FC_O2_PER_AMP, 5.026, 0.1 );
+	CHECK_NEAR( 234.0 * FC_H2_PER_AMP, 0.6335, 0.02 );
+	CHECK_NEAR( 419.0 * FC_O2_PER_AMP, 9.072, 0.2 );
+	CHECK_NEAR( 419.0 * FC_H2_PER_AMP, 1.145, 0.03 );
+	CHECK_NEAR( 63.0 * FC_O2_PER_AMP, 1.372, 0.05 );
+	// the start: it gives 200 A at first and the full current after the start time (25 minutes)
+	fc.runTime = 0.0;
+	CHECK_NEAR( FcCap( fc ), FC_START_CURRENT, 1e-9 );
+	fc.runTime = 0.5 * FC_START_TIME;
+	CHECK( (FcCap( fc ) > FC_START_CURRENT) && (FcCap( fc ) < FC_MAX_CURRENT) );
+	fc.runTime = 10.0 * FC_START_TIME;
+	CHECK_NEAR( FcCap( fc ), FC_MAX_CURRENT, 1e-9 );
+	// the degradation between the purges: 1.2 V in 8 hours of a load of STS-1, 0.5 V asks for a purge, a purge brings it back
+	const double v0 = FcVoltage( fc, 234.0 );
+	fc.ampHours = 1250.0;
+	CHECK_NEAR( v0 - FcVoltage( fc, 234.0 ), 1.2, 0.01 );
+	CHECK( FcNeedsPurge( fc ) );
+	fc.ampHours = 400.0;
+	CHECK( !FcNeedsPurge( fc ) );
+	e.Purge( 0 );
+	CHECK_NEAR( FcVoltage( fc, 234.0 ), v0, 1e-12 );
+	fc.ampHours = 1.0e9;
+	CHECK_NEAR( Degradation( fc ), FC_DEG_MAX, 1e-12 );// the limit
+	fc.on = false;
+	CHECK( FcCurrent( fc, 20.0 ) == 0.0 );
+}
+
+// sum of the power dissipated in the branches (the drop on each one by its current)
+static double eps_losses( const epsmodel::Eps& e )
+{
+	double p = 0.0;
+	for (int k = 0; k < epsmodel::BRANCH_COUNT; k++) p += e.br[k].current * (e.volt[e.br[k].a] - e.volt[e.br[k].b]);
+	return p;
+}
+
+static void test_eps_network( void )
+{
+	using namespace epsmodel;
+	{
+		// three fuel cells, 7 kW on each main bus, the ties open: each cell carries its own bus
+		Eps e;
+		const int a = e.AddLoad( N_MNA, 7000.0 ), b = e.AddLoad( N_MNB, 7000.0 ), c = e.AddLoad( N_MNC, 7000.0 );
+		e.StartNominal();
+		CHECK( e.converged );
+		for (int k = 0; k < 3; k++)
+		{
+			CHECK_NEAR( e.fc[k].current, e.fc[0].current, 0.01 );
+			CHECK( (e.fc[k].current > 225.0) && (e.fc[k].current < 245.0) );
+			CHECK( (e.volt[N_MNA + k] > 28.0) && (e.volt[N_MNA + k] < 30.0) );// the main bus of the manual: 28 to 30 V
+			CHECK( e.volt[N_FC1 + k] > e.volt[N_MNA + k] );// the drop of the cable
+			CHECK_NEAR( e.volt[N_FC1 + k] - e.volt[N_MNA + k], e.br[BR_FC_MAIN + k].current * R_FC_MAIN, 1e-4 );
+			CHECK( e.volt[N_ESS1BC + k] > 28.5 );// the essential buses are on
+		}
+		CHECK_NEAR( e.load[a].current * e.volt[N_MNA], 7000.0, 1.0 );
+		CHECK_NEAR( e.load[b].current * e.volt[N_MNB], 7000.0, 1.0 );
+		CHECK_NEAR( e.load[c].current * e.volt[N_MNC], 7000.0, 1.0 );
+		// the energy: what the cells make is what the loads use and the branches dissipate
+		CHECK_NEAR( e.GeneratedPower() - e.LoadPower() - eps_losses( e ), 0.0, 1.0 );
+		CHECK( !e.MainBusUndervolts() );
+		CHECK( !e.SmAlertVoltage() );
+		// the current of the cell of a bus
+		CHECK_NEAR( e.br[BR_FC_MAIN].current, e.fc[0].current, 0.01 );
+	}
+	{
+		// loss of a cell with the ties closed: the two others carry the load of three
+		Eps e;
+		e.AddLoad( N_MNA, 7000.0 );
+		e.AddLoad( N_MNB, 7000.0 );
+		e.AddLoad( N_MNC, 7000.0 );
+		e.StartNominal();
+		const double v3 = e.volt[N_MNB];
+		e.fc[1].on = false;
+		e.br[BR_TIE_AB].closed = e.br[BR_TIE_BC].closed = true;
+		e.Settle( 30 );
+		CHECK( e.converged );
+		CHECK_NEAR( e.fc[1].current, 0.0, 1e-9 );
+		CHECK_NEAR( e.fc[0].current, e.fc[2].current, 3.0 );
+		CHECK( (e.fc[0].current > 340.0) && (e.fc[0].current < 380.0) );// 10 kW each: the longest continuous load of a cell (350 A)
+		CHECK( e.volt[N_MNB] < v3 );
+		CHECK_NEAR( e.volt[N_MNB], e.volt[N_MNA], 0.2 );
+		CHECK( !e.MainBusUndervolts() );
+		CHECK_NEAR( e.GeneratedPower() - e.LoadPower() - eps_losses( e ), 0.0, 1.0 );
+		// and the ties open: the bus of the dead cell has no power, its load drops out
+		e.br[BR_TIE_AB].closed = e.br[BR_TIE_BC].closed = false;
+		e.Settle( 30 );
+		CHECK( e.volt[N_MNB] < 1.0 );
+		CHECK( e.load[1].dropped || (e.load[1].current * e.volt[N_MNB] < 1.0) );
+		CHECK( e.MainBusUndervolts() );
+		CHECK( e.SmAlertVoltage() );
+		CHECK( e.volt[N_ESS2CA] > 28.0 );// its essential bus is fed from the other buses
+		CHECK( e.volt[N_MNA] > 28.0 );// the others are not affected
+	}
+	{
+		// the cells share the load by their curves: a cell with a better stack carries more
+		Eps e;
+		e.AddLoad( N_MNA, 7000.0 );
+		e.AddLoad( N_MNB, 7000.0 );
+		e.AddLoad( N_MNC, 7000.0 );
+		e.br[BR_TIE_AB].closed = e.br[BR_TIE_BC].closed = e.br[BR_TIE_CA].closed = true;
+		e.StartNominal();
+		for (int k = 1; k < 3; k++) CHECK_NEAR( e.fc[k].current, e.fc[0].current, 1.0 );
+		e.fc[0].offset = 0.3;
+		e.Settle( 30 );
+		CHECK( e.converged );
+		CHECK( e.fc[0].current > (e.fc[1].current + 25.0) );
+		CHECK( e.fc[0].current < (e.fc[1].current + 50.0) );
+		CHECK_NEAR( e.fc[1].current, e.fc[2].current, 1.0 );
+	}
+	{
+		// the resistance of a cable grows (a burnt line): the bus falls, the cell and its terminal stay
+		Eps e;
+		e.AddLoad( N_MNA, 7000.0 );
+		e.StartNominal();
+		const double v0 = e.volt[N_MNA];
+		e.br[BR_FC_MAIN].tol = 12.0;
+		e.Settle( 30 );
+		CHECK( e.converged );
+		CHECK( (e.volt[N_MNA] < 26.4) && (e.volt[N_MNA] > 24.0) );
+		CHECK( e.volt[N_FC1] > v0 - 1.0 );
+		CHECK( e.MainBusUndervolts() );
+		CHECK( e.SmAlertVoltage() );
+		CHECK( e.fc[0].current > 255.0 );// more current for the same power
+		CHECK_NEAR( e.GeneratedPower() - e.LoadPower() - eps_losses( e ), 0.0, 1.0 );
+	}
+	{
+		// the essential bus: from its own cell, and from the main buses if the cell is lost
+		Eps e;
+		const int l = e.AddLoad( N_ESS1BC, 500.0 );
+		e.AddLoad( N_MNA, 7000.0 );
+		e.AddLoad( N_MNB, 7000.0 );
+		e.AddLoad( N_MNC, 7000.0 );
+		e.StartNominal();
+		CHECK( e.br[BR_ESS_FC].current > 15.0 );// from cell 1
+		CHECK_NEAR( e.br[BR_ESS_MN].current + e.br[BR_ESS_MN + 1].current, 0.0, 1e-9 );
+		e.fc[0].on = false;
+		e.Settle( 30 );
+		CHECK( e.converged );
+		CHECK_NEAR( e.br[BR_ESS_FC].current, 0.0, 1e-6 );
+		CHECK( (e.volt[N_ESS1BC] > 28.0) && (e.volt[N_ESS1BC] < 29.5) );
+		CHECK_NEAR( e.br[BR_ESS_MN].current + e.br[BR_ESS_MN + 1].current, e.load[l].current, 0.01 );
+		CHECK_NEAR( e.br[BR_ESS_MN].current, e.br[BR_ESS_MN + 1].current, 1.0 );// the two sources share
+		CHECK( !e.load[l].dropped );
+	}
+}
+
+static void test_eps_protection( void )
+{
+	using namespace epsmodel;
+	{
+		// a short of a load of 10 A (RPC): the device trips at once and the bus comes back
+		Eps e;
+		e.AddLoad( N_MNA, 7000.0 );
+		const int s = e.AddLoad( N_MNA, 100.0, 10.0 );
+		e.StartNominal();
+		const double v0 = e.volt[N_MNA];
+		e.load[s].shortR = 0.05;
+		e.Step( 0.1 );
+		CHECK( e.load[s].tripped );
+		CHECK_NEAR( e.volt[N_MNA], v0, 0.05 );// the device cleared it inside the step: the bus is back at the end of it
+		e.Step( 0.1 );
+		CHECK_NEAR( e.volt[N_MNA], v0, 0.05 );
+		CHECK_NEAR( e.load[s].current, 0.0, 1e-9 );
+		e.load[s].shortR = 0.0;
+		e.ResetLoad( s );
+		e.Step( 0.1 );
+		CHECK( !e.load[s].tripped );
+		CHECK_NEAR( e.load[s].current * e.volt[N_MNA], 100.0, 1.0 );
+	}
+	{
+		// the RPC gives 150% for 2 to 3 seconds and then trips; below the rating it never trips
+		Eps e;
+		e.AddLoad( N_MNA, 7000.0 );
+		const int r = e.AddLoad( N_MNA, 0.0, 10.0 );
+		const int f = e.AddLoad( N_MNA, 0.0, 10.0, BUS_MIN_V, FUSE_TAU );
+		e.StartNominal();
+		e.load[r].shortR = e.volt[N_MNA] / 15.0;// 150%
+		e.load[f].shortR = e.volt[N_MNA] / 20.0;// 200%
+		double tr = -1.0, tf = -1.0;
+		for (int k = 1; k <= 100; k++)
+		{
+			e.Step( 0.05 );
+			if ((tr < 0.0) && e.load[r].tripped) tr = k * 0.05;
+			if ((tf < 0.0) && e.load[f].tripped) tf = k * 0.05;
+		}
+		CHECK( (tr > 2.2) && (tr < 2.8) );
+		CHECK( (tf > 1.7) && (tf < 2.4) );// the fuel of 6 s opens in 2 s at 200%
+		Eps g;
+		g.AddLoad( N_MNA, 7000.0 );
+		const int ok = g.AddLoad( N_MNA, 0.0, 10.0 );
+		g.StartNominal();
+		g.load[ok].shortR = g.volt[N_MNA] / 9.0;// 90%
+		for (int k = 0; k < 600; k++) g.Step( 1.0 );
+		CHECK( !g.load[ok].tripped );
+		g.load[ok].shortR = g.volt[N_MNA] / 10.5;// 105%: below the pick-up
+		for (int k = 0; k < 4000; k++) g.Step( 0.05 );
+		CHECK( !g.load[ok].tripped );
+		g.load[ok].shortR = g.volt[N_MNA] / 13.0;// 130%: trips, but not at once
+		bool tripped = false;
+		for (int k = 0; k < 4000; k++)
+		{
+			g.Step( 0.05 );
+			tripped = tripped || g.load[ok].tripped;
+		}
+		CHECK( tripped );
+	}
+	{
+		// a short of the bus with no protection: the cells give their maximum and the bus collapses, the solver does not break
+		Eps e;
+		e.AddLoad( N_MNA, 7000.0 );
+		e.AddLoad( N_MNB, 7000.0 );
+		const int s = e.AddLoad( N_MNC, 0.0 );
+		e.br[BR_TIE_AB].closed = e.br[BR_TIE_BC].closed = e.br[BR_TIE_CA].closed = true;
+		e.StartNominal();
+		e.load[s].shortR = 0.008;
+		for (int k = 0; k < 30; k++)
+		{
+			e.Step( 0.1 );
+			CHECK( e.converged );
+		}
+		for (int k = 0; k < 3; k++) CHECK_NEAR( e.fc[k].current, FC_MAX_CURRENT, 1.0 );
+		CHECK( e.volt[N_MNA] < 24.0 );
+		CHECK( e.MainBusUndervolts() );
+		e.load[s].shortR = 0.0;
+		e.Settle( 40 );
+		CHECK( e.converged );
+		CHECK( e.volt[N_MNA] > 28.0 );// it comes back
+	}
+	{
+		// the brownout: not enough power, the loads fall under 24 V, drop out after the hold time and come back when the voltage is there
+		Eps e;
+		const int a = e.AddLoad( N_MNA, 14000.0 );
+		const int b = e.AddLoad( N_MNA, 14000.0 );
+		const int c = e.AddLoad( N_MNA, 14000.0 );
+		e.br[BR_TIE_AB].closed = e.br[BR_TIE_BC].closed = e.br[BR_TIE_CA].closed = true;
+		e.StartNominal();
+		e.fc[1].on = e.fc[2].on = false;
+		bool anyDrop = false;
+		for (int k = 0; k < 100; k++)
+		{
+			e.Step( 0.1 );
+			CHECK( e.converged );
+			anyDrop = anyDrop || e.load[a].dropped || e.load[b].dropped || e.load[c].dropped;
+		}
+		CHECK( anyDrop );
+		e.load[b].on = e.load[c].on = false;
+		e.Settle( 60 );
+		CHECK( !e.load[a].dropped );
+		CHECK_NEAR( e.load[a].current * e.volt[N_MNA], 14000.0 * e.load[a].tolPower, 20.0 );
+		CHECK( e.volt[N_MNA] > 26.4 );
+	}
+}
+
+static void test_eps_inverters( void )
+{
+	using namespace epsmodel;
+	{
+		Eps e;
+		e.AddLoad( N_MNA, 7000.0 );
+		e.AddLoad( N_MNB, 7000.0 );
+		e.AddLoad( N_MNC, 7000.0 );
+		e.StartNominal();
+		const double idle = e.LoadPower();
+		for (int p = 0; p < 3; p++)
+		{
+			e.inv[p].pwrOn = e.inv[p].acOn = true;
+			e.SetAcLoad( 0, p, 500.0, 0.9 );
+		}
+		e.Settle( 20 );
+		CHECK( e.converged );
+		CHECK( e.LivePhases( 0 ) == 3 );
+		for (int p = 0; p < 3; p++)
+		{
+			CHECK_NEAR( e.inv[p].vOut, 118.0, 1e-9 );// 117 +3 -1
+			CHECK_NEAR( e.inv[p].iOut, 500.0 / 118.0, 1e-6 );
+			const Load& l = e.load[e.inv[p].load];
+			CHECK_NEAR( l.current * e.volt[N_MNA], ((500.0 * 0.9) / INV_EFF) + INV_NO_LOAD, 0.5 );// the efficiency of 76.5%
+		}
+		CHECK( e.LoadPower() > (idle + 1500.0) );
+		CHECK( !e.ac[0].overloadAlarm );
+		// the loss of one inverter: two phases are left; of two: none of the three-phase loads works
+		e.inv[0].pwrOn = false;
+		e.Settle( 5 );
+		CHECK( e.LivePhases( 0 ) == 2 );
+		e.inv[1].acOn = false;
+		e.Settle( 5 );
+		CHECK( e.LivePhases( 0 ) == 1 );
+		CHECK_NEAR( e.inv[0].iOut, 0.0, 1e-9 );
+	}
+	{
+		// overload: 2000 VA = 17 A on a phase is above 14.5 A (10 to 20 s: 15 s nominal) and below 17.3 A of the short limit
+		Eps e;
+		e.AddLoad( N_MNA, 7000.0 );
+		e.StartNominal();
+		e.inv[0].pwrOn = e.inv[0].acOn = true;
+		e.SetAcLoad( 0, 0, 2000.0, 0.9 );
+		double t = -1.0;
+		for (int k = 1; k <= 300; k++)
+		{
+			e.Step( 0.1 );
+			if ((t < 0.0) && !e.inv[0].acOn) t = k * 0.1;
+		}
+		CHECK( (t > 14.5) && (t < 15.5) );
+		CHECK( e.inv[0].latched );
+		CHECK( e.ac[0].overloadAlarm );
+		CHECK_NEAR( e.inv[0].iOut, 0.0, 1e-9 );
+		e.ResetAcSensor( 0 );
+		CHECK( !e.ac[0].overloadAlarm );
+		CHECK( !e.inv[0].latched );
+		e.inv[0].acOn = true;
+		e.SetAcLoad( 0, 0, 3000.0, 0.9 );// 25 A: above 21.1 A, trips in 4 to 6 s
+		t = -1.0;
+		for (int k = 1; k <= 100; k++)
+		{
+			e.Step( 0.1 );
+			if ((t < 0.0) && !e.inv[0].acOn) t = k * 0.1;
+		}
+		CHECK( (t > 4.7) && (t < 5.3) );
+		// the nominal load of the inverter (6.41 A) and the 150% (9.62 A) do not trip it
+		e.ResetAcSensor( 0 );
+		e.inv[0].acOn = true;
+		e.SetAcLoad( 0, 0, 1100.0, 0.9 );
+		for (int k = 0; k < 600; k++) e.Step( 0.1 );
+		CHECK( e.inv[0].acOn );
+		// in MONITOR the sensor alarms and does not trip; in OFF it does neither
+		e.ac[0].mode = AC_MONITOR;
+		e.SetAcLoad( 0, 0, 3000.0, 0.9 );
+		for (int k = 0; k < 200; k++) e.Step( 0.1 );
+		CHECK( e.inv[0].acOn );
+		CHECK( e.ac[0].overloadAlarm );
+		e.ResetAcSensor( 0 );
+		e.ac[0].mode = AC_OFF;
+		for (int k = 0; k < 200; k++) e.Step( 0.1 );
+		CHECK( e.inv[0].acOn );
+		CHECK( !e.ac[0].overloadAlarm );
+	}
+	{
+		// the DC voltage falls (a bus in trouble): the inverters fall with it, and the sensor alarms the undervoltage after about 7.5 s
+		Eps e;
+		e.AddLoad( N_MNA, 7000.0 );
+		const int s = e.AddLoad( N_MNA, 0.0 );
+		e.br[BR_TIE_AB].closed = e.br[BR_TIE_BC].closed = e.br[BR_TIE_CA].closed = true;
+		e.StartNominal();
+		for (int p = 0; p < 3; p++)
+		{
+			e.inv[p].pwrOn = e.inv[p].acOn = true;
+			e.SetAcLoad( 0, p, 300.0, 0.9 );
+		}
+		e.Settle( 10 );
+		CHECK( !e.ac[0].voltageAlarm );
+		e.load[s].shortR = 0.008;
+		double t = -1.0;
+		for (int k = 1; k <= 200; k++)
+		{
+			e.Step( 0.1 );
+			CHECK( e.converged );
+			if ((t < 0.0) && e.ac[0].voltageAlarm) t = k * 0.1;
+		}
+		CHECK( e.inv[0].vOut < 105.0 );
+		CHECK( (t > 7.0) && (t < 8.5) );// 6.5 to 8.5 s
+		CHECK( e.inv[0].acOn );// the undervoltage does not trip the inverter
+	}
+}
+
+static void test_eps_long_steps( void )
+{
+	using namespace epsmodel;
+	// a short that a device clears in about a millisecond must not drop the loads of the bus, whatever the length of the step
+	for (double dt : {0.01, 0.1, 1.0, 16.7, 60.0})
+	{
+		Eps e;
+		const int a = e.AddLoad( N_MNA, 7000.0 );
+		const int b = e.AddLoad( N_MNA, 300.0 );
+		const int s = e.AddLoad( N_MNA, 0.0, 10.0 );
+		e.StartNominal();
+		e.load[s].shortR = 0.008;// deep: one cell alone would pull the bus to 6 V
+		e.Step( dt );
+		CHECK( e.load[s].tripped );
+		CHECK( !e.load[a].dropped );
+		CHECK( !e.load[b].dropped );
+		CHECK( e.converged );
+		e.Step( dt );
+		CHECK_NEAR( e.load[a].current * e.volt[N_MNA], 7000.0, 1.0 );
+	}
+	// the timers of the AC sensor and of the devices do not depend on the step: 15 s of the overload, 2.5 s of the RPC at 150%
+	for (double dt : {0.1, 1.0, 10.0, 16.7, 60.0, 600.0})
+	{
+		Eps e;
+		e.AddLoad( N_MNA, 7000.0 );
+		const int r = e.AddLoad( N_MNA, 0.0, 10.0 );
+		e.StartNominal();
+		e.inv[0].pwrOn = e.inv[0].acOn = true;
+		e.SetAcLoad( 0, 0, 2000.0, 0.9 );
+		e.load[r].shortR = e.volt[N_MNA] / 15.0;
+		// whole step: the events inside it cut it, so the state after the step is the one of the real time
+		e.Step( dt );
+		const double d = (dt < 2.5) ? 0.0 : 1.0;// the RPC has tripped inside the steps longer than its time
+		CHECK( e.load[r].tripped == (d > 0.0) );
+		const bool invTripped = !e.inv[0].acOn;
+		CHECK( invTripped == (dt > 15.1) );
+	}
+	{
+		// the same overload seen at two steps: the same instant (the tripped inverter is off after 15 s in both)
+		Eps a, b;
+		for (Eps* e : {&a, &b})
+		{
+			e->AddLoad( N_MNA, 7000.0 );
+			e->StartNominal();
+			e->inv[0].pwrOn = e->inv[0].acOn = true;
+			e->SetAcLoad( 0, 0, 2000.0, 0.9 );
+		}
+		for (int k = 0; k < 14; k++) a.Step( 1.0 );
+		a.Step( 0.9 );
+		CHECK( a.inv[0].acOn );// 14.9 s
+		a.Step( 0.2 );
+		CHECK( !a.inv[0].acOn );// 15.1 s
+		b.Step( 14.9 );
+		CHECK( b.inv[0].acOn );
+		b.Step( 0.2 );
+		CHECK( !b.inv[0].acOn );
+		b.ResetAcSensor( 0 );
+		b.inv[0].acOn = true;
+		b.Step( 3600.0 );// an hour at once: it trips inside and stays off
+		CHECK( !b.inv[0].acOn );
+		CHECK( b.converged );
+	}
+	{
+		// a quiet hour in one step, in two, and in 3600: the same energy and reactants
+		Eps a, b, c;
+		for (Eps* e : {&a, &b, &c})
+		{
+			e->AddLoad( N_MNA, 7000.0 );
+			e->AddLoad( N_MNB, 7000.0 );
+			e->AddLoad( N_MNC, 7000.0 );
+			e->StartNominal();
+		}
+		a.Step( 3600.0 );
+		b.Step( 1800.0 );
+		b.Step( 1800.0 );
+		for (int k = 0; k < 3600; k++) c.Step( 1.0 );
+		CHECK( a.converged && b.converged && c.converged );
+		CHECK_NEAR( a.fc[0].ampHours, c.fc[0].ampHours, 1.0 );
+		CHECK_NEAR( b.fc[0].ampHours, c.fc[0].ampHours, 0.8 );// the wear of the cell (the current grows a little in the hour) is followed less closely by long steps: 0.4%
+		CHECK_NEAR( a.fc[0].o2Used, c.fc[0].o2Used, 0.05 );
+		CHECK_NEAR( a.volt[N_MNA], c.volt[N_MNA], 0.3 );
+	}
+}
+
+static void test_eps_faults( void )
+{
+	using namespace epsmodel;
+	// the H2 pump failed: the cell floods, it gives less and less current and nothing after 7 minutes
+	Eps e;
+	e.AddLoad( N_MNA, 7000.0 );
+	e.AddLoad( N_MNB, 7000.0 );
+	e.AddLoad( N_MNC, 7000.0 );
+	e.br[BR_TIE_AB].closed = e.br[BR_TIE_BC].closed = e.br[BR_TIE_CA].closed = true;
+	e.StartNominal();
+	const double full = FcCap( e.fc[1] );
+	CHECK_NEAR( e.fc[1].current, e.fc[0].current, 1.0 );
+	e.fc[1].fault = FC_FAULT_H2PUMP;
+	e.fc[1].faultTime = 0.0;
+	CHECK_NEAR( FcCap( e.fc[1] ), full, 1e-9 );
+	e.fc[1].faultTime = 0.5 * FC_H2PUMP_DEAD_TIME;
+	CHECK_NEAR( FcCap( e.fc[1] ), 0.5 * full, 1e-6 );
+	e.fc[1].faultTime = FC_H2PUMP_DEAD_TIME + 10.0;
+	CHECK_NEAR( FcCap( e.fc[1] ), 0.0, 1e-9 );
+	e.fc[1].faultTime = 0.0;
+	double minShare = 1.0e9;
+	for (int k = 0; k < 40; k++)
+	{
+		e.Step( 10.0 );
+		CHECK( e.converged );
+		if (e.fc[1].current < minShare) minShare = e.fc[1].current;
+		CHECK( e.fc[1].current <= (full * (1.0 - ((e.fc[1].faultTime - 10.0) / FC_H2PUMP_DEAD_TIME)) + 1e-6) );// the limit of the step that was solved (the time is counted after it)
+	}
+	CHECK_NEAR( e.fc[1].faultTime, 400.0, 1e-6 );// counted while the cell runs
+	CHECK( e.fc[1].current < 60.0 );// almost nothing is left at 400 s
+	CHECK( e.fc[0].current > 300.0 );// the others carry the load of the three buses
+	CHECK( e.fc[2].current > 300.0 );
+	CHECK( !e.MainBusUndervolts() );// with the ties closed the buses hold
+	// the fault is counted only while the cell is on
+	e.fc[1].on = false;
+	const double t0 = e.fc[1].faultTime;
+	e.Step( 60.0 );
+	CHECK_NEAR( e.fc[1].faultTime, t0, 1e-9 );
+	// without the fault nothing changes
+	Eps g;
+	g.AddLoad( N_MNA, 7000.0 );
+	g.StartNominal();
+	g.Step( 3600.0 );
+	CHECK_NEAR( g.fc[0].faultTime, 0.0, 1e-12 );
+	CHECK( g.fc[0].fault == FC_FAULT_NONE );
+}
+
+static void test_eps_tolerances( void )
+{
+	using namespace epsmodel;
+	disp::Mode on, off, zero;
+	on.tolerances = true;
+	zero.tolerances = true;
+	zero.scale = 0.0;
+	const uint64_t SEED = 4242;
+	Eps a, b, c;
+	for (Eps* e : {&a, &b, &c})
+	{
+		e->AddLoad( N_MNA, 7000.0, 10.0 );
+		e->AddLoad( N_MNB, 100.0, 5.0 );
+	}
+	a.ApplyTolerances( SEED, on );
+	b.ApplyTolerances( SEED, on );
+	c.ApplyTolerances( SEED + 1, on );
+	// the same seed, the same vehicle; another seed, other parts
+	bool differ = false;
+	for (int k = 0; k < 3; k++)
+	{
+		CHECK( a.fc[k].offset == b.fc[k].offset );
+		CHECK( a.fc[k].degRate == b.fc[k].degRate );
+		differ = differ || (a.fc[k].offset != c.fc[k].offset);
+	}
+	for (int k = 0; k < BRANCH_COUNT; k++)
+	{
+		CHECK( a.br[k].tol == b.br[k].tol );
+		differ = differ || (a.br[k].tol != c.br[k].tol);
+	}
+	for (int k = 0; k < INVERTER_COUNT; k++)
+	{
+		CHECK( a.inv[k].vSet == b.inv[k].vSet );
+		CHECK( a.inv[k].eff == b.inv[k].eff );
+		differ = differ || (a.inv[k].vSet != c.inv[k].vSet);
+	}
+	for (int k = 0; k < 2; k++)
+	{
+		CHECK( a.load[k].tolPower == b.load[k].tolPower );
+		differ = differ || (a.load[k].tolPower != c.load[k].tolPower);
+	}
+	CHECK( differ );
+	CHECK( a.fc[0].offset != a.fc[1].offset );// the parts of a vehicle differ from each other
+	// off or with scale 0: nominal
+	c.ApplyTolerances( SEED, off );
+	for (int k = 0; k < 3; k++)
+	{
+		CHECK_NEAR( c.fc[k].offset, 0.0, 1e-12 );
+		CHECK_NEAR( c.fc[k].degRate, FC_DEG_PER_AH, 1e-12 );
+	}
+	for (int k = 0; k < BRANCH_COUNT; k++) CHECK_NEAR( c.br[k].tol, 1.0, 1e-12 );
+	c.ApplyTolerances( SEED, zero );
+	for (int k = 0; k < INVERTER_COUNT; k++)
+	{
+		CHECK_NEAR( c.inv[k].vSet, INV_VOUT, 1e-12 );
+		CHECK_NEAR( c.inv[k].eff, INV_EFF, 1e-12 );
+	}
+	for (int k = 0; k < AC_BUS_COUNT; k++)
+	{
+		CHECK_NEAR( c.ac[k].overV, AC_OVER_V, 1e-12 );
+		CHECK_NEAR( c.ac[k].ovl2I, AC_OVL2_I, 1e-12 );
+	}
+	// every threshold of the sensors of the AC buses stays inside the range of the manual, for any seed
+	double minOverT = 1e9, maxOverT = -1e9;
+	for (uint64_t seed = 1; seed <= 300; seed++)
+	{
+		Eps e;
+		e.ApplyTolerances( seed * 7919ULL, on );
+		for (int k = 0; k < AC_BUS_COUNT; k++)
+		{
+			const AcBus& s = e.ac[k];
+			CHECK( (s.overV >= 123.0) && (s.overV <= 127.0) );
+			CHECK( (s.overT >= 0.050) && (s.overT <= 0.090) );
+			CHECK( (s.underV >= 102.0) && (s.underV <= 108.0) );
+			CHECK( (s.underT >= 6.5) && (s.underT <= 8.5) );
+			CHECK( (s.ovl1T >= 10.0) && (s.ovl1T <= 20.0) );
+			CHECK( (s.ovl2I >= 17.3) && (s.ovl2I <= 21.1) );
+			CHECK( (s.ovl2T >= 4.0) && (s.ovl2T <= 6.0) );
+			minOverT = (s.overT < minOverT) ? s.overT : minOverT;
+			maxOverT = (s.overT > maxOverT) ? s.overT : maxOverT;
+		}
+		for (int k = 0; k < INVERTER_COUNT; k++) CHECK( (e.inv[k].vSet >= 116.0) && (e.inv[k].vSet <= 120.0) );// 117 +3 -1 of the manual: 116 to 120 around 118
+		for (int k = 0; k < 3; k++) CHECK( fabs( e.fc[k].offset ) <= (3.0 * SIGMA_FC_V) + 1e-12 );
+		for (int k = 0; k < BRANCH_COUNT; k++) CHECK( fabs( e.br[k].tol - 1.0 ) <= (3.0 * SIGMA_R) + 1e-12 );
+	}
+	CHECK( (maxOverT - minOverT) > 0.02 );// the values do spread over the range
+	// the vehicle with tolerances works: the three cells do not carry the same current, but all give the load
+	Eps e;
+	e.AddLoad( N_MNA, 21000.0 );
+	e.br[BR_TIE_AB].closed = e.br[BR_TIE_BC].closed = e.br[BR_TIE_CA].closed = true;
+	e.ApplyTolerances( SEED, on );
+	e.StartNominal();
+	CHECK( e.converged );
+	CHECK( (e.fc[0].current != e.fc[1].current) || (e.fc[1].current != e.fc[2].current) );
+	CHECK_NEAR( e.GeneratedPower() - e.LoadPower() - eps_losses( e ), 0.0, 1.0 );
+	CHECK( (e.volt[N_MNA] > 28.0) && (e.volt[N_MNA] < 31.0) );
+}
+
+static double eps_item_w( const char* id, const epsitems::Context& c )
+{
+	for (int i = 0; i < epsitems::ITEM_COUNT; i++)
+		if (!strcmp( epsitems::ITEMS[i].id, id )) return epsitems::Watts( epsitems::ITEMS[i], c );
+	CHECK( false );
+	return -1.0;
+}
+
+static void test_rms_motors( void )
+{
+	using namespace rmsmotor;
+	const double q0[6] = {0.0, 20.0, -30.0, 10.0, 5.0, 0.0};
+	const rmskin::Pose pose = rmskin::Forward( q0 );
+	double j0[6], jw[6], rate[6], accel[6];
+	JointInertia( pose, 0.0, pose.posEE, 0.0, j0 );
+	for (int j = 0; j < 6; j++) CHECK( j0[j] >= 0.0 );
+	// the inertia beyond the joints falls toward the tip
+	CHECK( j0[rmskin::SHOULDER_YAW] > j0[rmskin::ELBOW_PITCH] );
+	CHECK( j0[rmskin::SHOULDER_PITCH] > j0[rmskin::ELBOW_PITCH] );
+	CHECK( j0[rmskin::ELBOW_PITCH] > j0[rmskin::WRIST_PITCH] );
+
+	// at rest the motors draw nothing
+	for (int j = 0; j < 6; j++) rate[j] = accel[j] = 0.0;
+	CHECK_NEAR( Power( j0, rate, accel, jw ), 0.0, 1e-9 );
+
+	// the six joints at the coarse rate of the unloaded arm (no acceleration) draw the baseline
+	for (int j = 0; j < 6; j++) rate[j] = COARSE_RATE[j] * RAD;
+	CHECK_NEAR( Power( j0, rate, accel, jw ), BASELINE_W, 1.0 );
+	for (int j = 0; j < 6; j++) CHECK_NEAR( jw[j], BASELINE_W / 6.0, 0.5 );
+
+	// one joint at half the coarse rate: half the friction work
+	for (int j = 0; j < 6; j++) rate[j] = 0.0;
+	rate[rmskin::ELBOW_PITCH] = 0.5 * COARSE_RATE[rmskin::ELBOW_PITCH] * RAD;
+	CHECK_NEAR( Power( j0, rate, accel, jw ), BASELINE_W / 12.0, 0.5 );
+
+	// the payload (11 t at the end effector) needs torque to speed up: more power, none at a constant rate beyond the friction
+	double j1[6];
+	JointInertia( pose, 11000.0, pose.posEE, 20.0, j1 );
+	for (int j = 0; j < 5; j++) CHECK( j1[j] > j0[j] );
+	rate[rmskin::SHOULDER_PITCH] = 0.01;
+	accel[rmskin::SHOULDER_PITCH] = 0.0;
+	const double steady = Power( j1, rate, accel, jw );
+	accel[rmskin::SHOULDER_PITCH] = 0.002;
+	const double speeding = Power( j1, rate, accel, jw );
+	CHECK( speeding > (2.0 * steady) );
+	accel[rmskin::SHOULDER_PITCH] = -0.002;// braking: the motor still works against the rate
+	CHECK( Power( j1, rate, accel, jw ) > 0.0 );
+	// the unloaded arm needs far less for the same acceleration
+	accel[rmskin::SHOULDER_PITCH] = 0.002;
+	CHECK( Power( j0, rate, accel, jw ) < speeding );
+
+	// the filter
+	CHECK_NEAR( Filter( 0.0, 1.0, 100.0, 0.2 ), 1.0, 1e-6 );
+	CHECK_NEAR( Filter( 0.0, 1.0, 0.0, 0.2 ), 0.0, 1e-12 );
+	CHECK( Filter( 0.0, 1.0, 0.08, 0.2 ) > 0.0 && Filter( 0.0, 1.0, 0.08, 0.2 ) < 1.0 );
+}
+
+static void test_eps_items( void )
+{
+	using namespace epsitems;
+	// the phases of the major modes
+	CHECK( PhaseOf( 101 ) == PH_ASCENT && PhaseOf( 103 ) == PH_ASCENT );
+	CHECK( PhaseOf( 104 ) == PH_POST && PhaseOf( 106 ) == PH_POST );
+	CHECK( PhaseOf( 201 ) == PH_ORBIT && PhaseOf( 202 ) == PH_ORBIT && PhaseOf( 0 ) == PH_ORBIT && PhaseOf( 801 ) == PH_ORBIT );
+	CHECK( PhaseOf( 302 ) == PH_DEORBIT );
+	CHECK( PhaseOf( 304 ) == PH_ENTRY && PhaseOf( 305 ) == PH_ENTRY && PhaseOf( 602 ) == PH_ENTRY );
+
+	// the table: one position per ID, every item has a power
+	for (int i = 0; i < ITEM_COUNT; i++)
+	{
+		CHECK( strlen( ITEMS[i].id ) == 8 );
+		for (int j = i + 1; j < ITEM_COUNT; j++) CHECK( strcmp( ITEMS[i].id, ITEMS[j].id ) != 0 );
+		double mx = 0.0;
+		for (int p = 0; p < PH_COUNT; p++) mx = (std::max)( mx, ITEMS[i].w[p] );
+		CHECK( mx > 0.0 );
+	}
+
+	// guidance and navigation by phase
+	Context c;
+	double sum[PH_COUNT] = {0.0, 0.0, 0.0, 0.0, 0.0};
+	const int mms[PH_COUNT] = {102, 105, 201, 302, 304};
+	for (int p = 0; p < PH_COUNT; p++)
+	{
+		c.mm = mms[p];
+		for (int i = 0; i < ITEM_COUNT; i++)
+			if (ITEMS[i].rule == R_PHASE) sum[p] += Watts( ITEMS[i], c );
+	}
+	CHECK_NEAR( sum[PH_ASCENT], 1288.0, 1e-9 );
+	CHECK_NEAR( sum[PH_ORBIT], 172.0, 1e-9 );// the IMU 1 operates, the IMU 2 is in standby
+	CHECK( sum[PH_POST] > sum[PH_ORBIT] && sum[PH_DEORBIT] > sum[PH_ORBIT] && sum[PH_ENTRY] > sum[PH_ORBIT] );
+	c.mm = 201;
+	CHECK_NEAR( eps_item_w( "01010200", c ), 51.0, 1e-9 );
+	CHECK_NEAR( eps_item_w( "01010100", c ), 121.0, 1e-9 );
+	CHECK_NEAR( eps_item_w( "01010300", c ), 0.0, 1e-9 );
+	c.mm = 102;
+	CHECK_NEAR( eps_item_w( "01010100", c ), 121.0, 1e-9 );
+	CHECK_NEAR( eps_item_w( "01080100", c ), 50.0, 1e-9 );// ATVC operating on the ascent
+	c.mm = 105;
+	CHECK_NEAR( eps_item_w( "01080100", c ), 39.0, 1e-9 );// quiescent after MECO
+
+	// the arm: nothing without power, the motors follow the joints, the backup electronics only in BACKUP
+	Context a;
+	CHECK_NEAR( eps_item_w( "51010200", a ), 0.0, 1e-9 );
+	CHECK_NEAR( eps_item_w( "51030200", a ), 0.0, 1e-9 );
+	a.rmsOn = true;
+	CHECK_NEAR( eps_item_w( "51010200", a ), 211.0, 1e-9 );
+	CHECK_NEAR( eps_item_w( "51020000", a ), 150.0, 1e-9 );
+	CHECK_NEAR( eps_item_w( "51010100", a ), 0.0, 1e-9 );
+	a.rmsMotorsW = 317.0;
+	CHECK_NEAR( eps_item_w( "51010100", a ), 317.0, 1e-9 );
+	a.rmsMotorsW = -5.0;
+	CHECK_NEAR( eps_item_w( "51010100", a ), 0.0, 1e-9 );
+	CHECK_NEAR( eps_item_w( "51010310", a ), 0.0, 1e-9 );
+	a.rmsBackup = true;
+	CHECK_NEAR( eps_item_w( "51010310", a ), 60.0, 1e-9 );
+	// the drive of the arm: the motors that run
+	a.mpmMotors = 1.0;
+	CHECK_NEAR( eps_item_w( "51040100", a ), 70.0, 1e-9 );
+	CHECK_NEAR( eps_item_w( "51040200", a ), 0.0, 1e-9 );
+	a.mpmMotors = 2.0;
+	CHECK_NEAR( eps_item_w( "51040200", a ), 70.0, 1e-9 );
+	a.mrlMotors[1] = 1.0;// the latch MID, one motor
+	CHECK_NEAR( eps_item_w( "51060300", a ), 60.0, 1e-9 );
+	CHECK_NEAR( eps_item_w( "51060400", a ), 0.0, 1e-9 );
+	CHECK_NEAR( eps_item_w( "51050100", a ), 0.0, 1e-9 );
+	// the latches of a payload
+	a.plMotors[2][1] = 1.0;// payload 3, motor 2
+	CHECK_NEAR( eps_item_w( "51070600", a ), 100.0, 1e-9 );
+	CHECK_NEAR( eps_item_w( "51070500", a ), 0.0, 1e-9 );
+	CHECK_NEAR( eps_item_w( "51070100", a ), 0.0, 1e-9 );
+
+	// the lights of the bay and the arm: the power follows the share of the lines that are on
+	Context f;
+	CHECK_NEAR( eps_item_w( "03480100", f ), 0.0, 1e-9 );
+	f.flood[0] = f.flood[2] = true;
+	CHECK_NEAR( eps_item_w( "03480100", f ), 200.0 * 2.0 / 3.0, 1e-9 );
+	CHECK_NEAR( eps_item_w( "03480200", f ), 0.0, 1e-9 );
+	f.flood[1] = true;
+	CHECK_NEAR( eps_item_w( "03480100", f ), 200.0, 1e-9 );
+	f.flood[4] = true;
+	CHECK_NEAR( eps_item_w( "03480200", f ), 195.0 / 3.0, 1e-9 );
+	f.flood[6] = true;
+	CHECK_NEAR( eps_item_w( "03540000", f ), 170.0, 1e-9 );
+	f.flood[7] = true;
+	CHECK_NEAR( eps_item_w( "03510000", f ), 65.0, 1e-9 );
+	f.flood[8] = true;
+	CHECK_NEAR( eps_item_w( "03510000", f ), 130.0, 1e-9 );
+	CHECK_NEAR( eps_item_w( "03500000", f ), 0.0, 1e-9 );
+	f.flood[9] = true;
+	CHECK_NEAR( eps_item_w( "03500000", f ), 132.0, 1e-9 );
+	CHECK_NEAR( eps_item_w( "03501000", f ), 41.0, 1e-9 );
+
+}
+
+static void test_rms_jettison( void )
+{
+	using namespace rmsdyn;
+	const bool none[4] = {false, false, false, false};
+	{
+		// a jettison without the guillotine does nothing: the wire bundle holds
+		Jettison j;
+		JettisonReset( j );
+		const bool shld[4] = {true, false, false, false};
+		CHECK( !JettisonStep( j, false, true, none, shld, false ) );
+		CHECK( !j.separated[0] );
+	}
+	{
+		// the arm that is deployed (not on its supports): the guillotine and the jettison of the shoulder free it
+		Jettison j;
+		JettisonReset( j );
+		const bool shld[4] = {true, false, false, false};
+		CHECK( !JettisonStep( j, true, false, shld, none, false ) );// guillotine: the bundle is cut
+		CHECK( j.cut[0] );
+		CHECK( !JettisonStep( j, false, false, none, none, false ) );// switches back to safe
+		CHECK( JettisonStep( j, false, true, none, shld, false ) );// jettison
+		CHECK( j.separated[0] );
+	}
+	{
+		// the guillotine needs the arm switch in GUILLOTINE and the jettison the arm switch in JETT
+		Jettison j;
+		JettisonReset( j );
+		const bool shld[4] = {true, false, false, false};
+		JettisonStep( j, false, true, shld, none, false );
+		CHECK( !j.cut[0] );
+		JettisonStep( j, true, false, none, shld, false );
+		CHECK( !j.cut[0] );
+	}
+	{
+		// the arm that lies on its supports: the shoulder and the three supports have to be separated
+		Jettison j;
+		JettisonReset( j );
+		const bool all[4] = {true, true, true, true};
+		JettisonStep( j, true, false, all, none, true );
+		CHECK( j.cut[0] && j.cut[1] && j.cut[2] && j.cut[3] );
+		const bool shld[4] = {true, false, false, false};
+		CHECK( !JettisonStep( j, false, true, none, shld, true ) );
+		const bool two[4] = {false, true, true, false};
+		CHECK( !JettisonStep( j, false, true, none, two, true ) );
+		const bool aft[4] = {false, false, false, true};
+		CHECK( JettisonStep( j, false, true, none, aft, true ) );
+	}
+}
+
+static void test_relnav( void )
+{
+	using namespace relnav;
+	// the orbiter on a circular orbit of 400 km, the target 10 km ahead and 1 km above
+	const double r0 = 6778137.0;
+	const double v0 = sqrt( MU_EARTH / r0 );
+	State orb = {_V( r0, 0.0, 0.0 ), _V( 0.0, v0, 0.0 )};
+	State tgt = Propagate( {_V( r0 + 1000.0, 0.0, 0.0 ), _V( 0.0, v0 * sqrt( r0 / (r0 + 1000.0) ), 0.0 )}, 0.0 );
+	tgt.r = tgt.r + _V( 0.0, 10000.0, 0.0 );
+	{
+		// propagation: the energy of a circular orbit holds
+		const State a = Propagate( orb, 5400.0 );
+		CHECK_NEAR( length( a.r ), r0, 5.0 );
+		CHECK_NEAR( length( a.v ), v0, 0.01 );
+	}
+	{
+		// the filter with the vector of the ground (3 km and 3 m/s per axis) and the radar (range, rate and angles with noise) converges, and says how well
+		Noise nz( 7u );
+		Filter f;
+		State start = tgt;
+		start.r = start.r + _V( 2000.0, -1500.0, 2500.0 );
+		start.v = start.v + _V( 2.0, -1.5, 2.5 );
+		f.Init( start, 3000.0, 3.0 );
+		const double err0 = length( f.x.r - tgt.r );
+		int accepted = 0, rejected = 0;
+		double ratioSum2 = 0.0;
+		for (int s = 1; s <= 900; s++)
+		{
+			orb = Propagate( orb, 1.0 );
+			tgt = Propagate( tgt, 1.0 );
+			f.Predict( 1.0 );
+			const VECTOR3 rel = tgt.r - orb.r, vrel = tgt.v - orb.v;
+			const double rng = length( rel ), rate = dotp( rel / rng, vrel );
+			VECTOR3 los = rel / rng;
+			// the line of sight with the error of the radar: two small rotations about axes perpendicular to it
+			VECTOR3 e1, e2;
+			Filter::AngleAxes( los, e1, e2 );
+			los = los + (e1 * nz.Gauss( RADAR_ANGLE_SIGMA )) + (e2 * nz.Gauss( RADAR_ANGLE_SIGMA ));
+			los = los / length( los );
+			const Residual r[4] = {
+				f.Update( orb, M_RANGE, rng + nz.Gauss( RadarRangeSigma( rng ) ), RadarRangeSigma( rng ) ),
+				f.Update( orb, M_RATE, rate + nz.Gauss( RADAR_RATE_SIGMA ), RADAR_RATE_SIGMA ),
+				f.Update( orb, M_ANGLE_A, 0.0, RADAR_ANGLE_SIGMA, false, &los ),
+				f.Update( orb, M_ANGLE_B, 0.0, RADAR_ANGLE_SIGMA, false, &los )};
+			for (int k = 0; k < 4; k++)
+			{
+				CHECK( r[k].processed );
+				if (r[k].accepted) accepted++;
+				else rejected++;
+				if (s > 300) ratioSum2 += r[k].ratio * r[k].ratio;
+			}
+		}
+		const double err = length( f.x.r - tgt.r );
+		CHECK( err < 0.1 * err0 );
+		CHECK( err < 300.0 );
+		CHECK( f.SigmaPos() < 0.2 * 3000.0 * sqrt( 3.0 ) );
+		CHECK( rejected < 0.02 * (accepted + rejected) );
+		// the residuals are consistent with their expected sigma (the mean of the squares of the ratios is about 1)
+		const double ms = ratioSum2 / (600.0 * 4.0);
+		CHECK( (ms > 0.3) && (ms < 3.0) );
+		CHECK( fabs( length( f.x.r - tgt.r ) ) < 5.0 * f.SigmaPos() );
+	}
+	{
+		// a wild measurement is rejected, unless the crew overrides the editing
+		Filter f;
+		f.Init( tgt, 100.0, 0.1 );
+		const double rng = length( tgt.r - orb.r );
+		Residual r = f.Update( orb, M_RANGE, rng + 5000.0, 30.0 );
+		CHECK( r.processed && !r.accepted );
+		CHECK( fabs( r.ratio ) > EDIT_RATIO );
+		const double before = length( f.x.r - tgt.r );
+		CHECK_NEAR( before, 0.0, 1e-9 );
+		r = f.Update( orb, M_RANGE, rng + 5000.0, 30.0, true );
+		CHECK( r.accepted );
+		CHECK( length( f.x.r - tgt.r ) > 10.0 );
+	}
+	{
+		// a COAS mark inside the field of view is a line of sight with the error of the crew; the filter without data grows its uncertainty
+		Filter f;
+		f.Init( tgt, 100.0, 0.1 );
+		const double s0 = f.SigmaPos();
+		f.Predict( 600.0 );
+		CHECK( f.SigmaPos() > s0 );
+		CHECK( AngleBetween( _V( 1.0, 0.0, 0.0 ), _V( cos( 0.01 ), sin( 0.01 ), 0.0 ) ) < COAS_HALF_FOV );
+	}
+	{
+		// the angles of the radar and the line of sight in the local frame
+		const VECTOR3 u = LosFromRadarAngles( 0.0, 0.0 );
+		CHECK_NEAR( u.y, 1.0, 1e-12 );
+		const VECTOR3 w = LosFromRadarAngles( 10.0, 5.0 );
+		CHECK_NEAR( length( w ), 1.0, 1e-12 );
+		CHECK( w.x < 0.0 );// AZ positive: the target at -x
+		CHECK( w.z > 0.0 );
+		CHECK_NEAR( atan2( -w.x, w.y ) * DEG, 10.0, 1e-9 );
+		CHECK_NEAR( RadarRangeSigma( 1000.0 ), RADAR_RANGE_SIGMA_MIN, 1e-9 );
+		CHECK_NEAR( RadarRangeSigma( 100000.0 ), 1000.0, 1e-9 );
+	}
+}
+
+static void test_rms_faults( void )
+{
+	using namespace rmsdyn;
+	// a healthy joint never trips the check, a runaway one does after the time of the check
+	double acc = 0.0;
+	bool trip = false;
+	for (int s = 0; s < 1000; s++) trip = trip || EnvelopeTrip( 1.27, 1.27, 0.08, acc );
+	CHECK( !trip );
+	acc = 0.0;
+	int steps = 0;
+	while (!EnvelopeTrip( RunawayRate( 0, 1 ), 0.0, 0.08, acc ) && (steps < 1000)) steps++;
+	CHECK( (steps > 2) && (steps < 10) );
+	// a short excess decays
+	acc = 0.0;
+	EnvelopeTrip( 1.0, 0.0, 0.2, acc );
+	for (int s = 0; s < 10; s++) EnvelopeTrip( 0.0, 0.0, 0.2, acc );
+	CHECK( acc == 0.0 );
+	CHECK( RunawayRate( 3, -1 ) == -rmsmotor::COARSE_RATE[3] );
+	CHECK( (RUNAWAY_SHARE + TACH_SHARE) < 1.0 );
+}
+
+static void test_rms_dynamics( void )
+{
+	using namespace rmsdyn;
+	for (int j = 0; j < 6; j++)
+	{
+		// a light joint follows the command within a step of 80 ms; a loaded one needs seconds
+		const double light = AccelLimit( j, 1.0e3, false );
+		const double heavy = AccelLimit( j, 1.0e7, false );
+		CHECK( heavy < light );
+		CHECK_NEAR( light / heavy, 1.0e4, 1e-6 );
+		CHECK( Step( 0.0, rmsmotor::COARSE_RATE[j], 0.08, light ) == rmsmotor::COARSE_RATE[j] );// reaches the coarse rate in one step
+		double r = 0.0;
+		int n = 0;
+		while ((r < rmsmotor::COARSE_RATE[j]) && (n < 100000))
+		{
+			r = Step( r, rmsmotor::COARSE_RATE[j], 0.08, heavy );
+			n++;
+		}
+		CHECK( n > 1 );
+		CHECK( r == rmsmotor::COARSE_RATE[j] );
+		// the brake stops faster than the motor and the heavier arm needs a longer distance
+		CHECK( AccelLimit( j, 1.0e6, true ) > AccelLimit( j, 1.0e6, false ) );
+		CHECK( StoppingDistance( rmsmotor::COARSE_RATE[j], AccelLimit( j, 2.0e6, true ) ) > StoppingDistance( rmsmotor::COARSE_RATE[j], AccelLimit( j, 1.0e6, true ) ) );
+	}
+	CHECK( Step( 1.0, 0.0, 0.1, 1.0 ) == 0.9 );
+	CHECK( Step( -1.0, 0.0, 0.1, 1.0 ) == -0.9 );
+	CHECK( Step( 0.05, 0.0, 0.1, 1.0 ) == 0.0 );
+}
+
+static void test_eps_feeders( void )
+{
+	using namespace epsmodel;
+	{
+		// the feeder: the load sees a lower voltage and draws more current than on the bus, the bus carries the same power plus the loss of the cable
+		Eps e;
+		const int k = e.AddLoad( N_MNA, 3000.0 );
+		e.StartNominal();
+		e.Settle( 30 );
+		const double i0 = e.load[k].current;
+		const double v0 = e.volt[N_MNA];
+		e.load[k].rFeed = 0.05;
+		e.Settle( 30 );
+		CHECK( e.converged );
+		CHECK( e.load[k].current > i0 );
+		const double vt = e.TerminalVoltage( k );
+		CHECK( vt < e.volt[N_MNA] - 1.0 );
+		CHECK_NEAR( vt * e.load[k].current, 3000.0, 3.0 );// the load still draws its power
+		CHECK( e.volt[N_MNA] < v0 );
+		CHECK_NEAR( e.FeederLoss(), e.load[k].current * e.load[k].current * 0.05, 1e-6 );
+		CHECK( e.BranchLoss() > 0.0 );
+	}
+	{
+		// a feeder that cannot carry the power: the load collapses to the resistive branch and the current stays finite
+		Eps e;
+		const int k = e.AddLoad( N_MNA, 3000.0, 0.0, 5.0 );
+		e.StartNominal();
+		e.load[k].rFeed = 0.5;
+		e.Settle( 30 );
+		CHECK( e.converged );
+		CHECK( e.load[k].current < 120.0 );
+		CHECK( e.load[k].current > 10.0 );
+	}
+	{
+		// the electronics drop out at the terminals, not at the bus: a bus above the minimum with a long feeder is a brownout for that load
+		Eps e;
+		const int k = e.AddLoad( N_MNA, 800.0, 0.0, 24.0 );
+		e.StartNominal();
+		e.load[k].rFeed = 0.3;// 800 W at 30 V: 27 A, 8 V of drop
+		e.Settle( 30 );
+		bool everDropped = false;
+		for (int s = 0; s < 40; s++)
+		{
+			e.Step( 0.1 );
+			if (e.load[k].dropped) everDropped = true;
+		}
+		CHECK( everDropped );// it drops out although the bus is well above 24 V
+		CHECK( e.volt[N_MNA] > 27.0 );
+	}
+	{
+		// the starting current of a motor: a multiple of the steady current that decays, and the protection lets it pass
+		Eps e;
+		const int k = e.AddLoad( N_MNA, 400.0, 20.0 );
+		e.load[k].inrushK = 5.0;
+		e.load[k].inrushTau = 0.3;
+		e.load[k].on = false;
+		e.StartNominal();
+		e.Settle( 30 );
+		e.load[k].on = true;
+		e.Step( 0.02 );
+		const double first = e.load[k].current;
+		for (int s = 0; s < 40; s++) e.Step( 0.05 );
+		const double later = e.load[k].current;
+		CHECK( first > 3.0 * later );
+		CHECK_NEAR( later * e.volt[N_MNA], 400.0, 8.0 );
+		CHECK( !e.load[k].tripped );
+		CHECK( e.InrushMultiple( k ) < 1.01 );
+	}
+}
+
+static void test_eps_stack( void )
+{
+	using namespace epsmodel;
+	FuelCell f;
+	f.on = false; f.runTime = 0.0; f.fault = FC_FAULT_NONE; f.faultTime = 0.0;
+	CHECK_NEAR( FcStackTemp( f ), FC_AMBIENT_F, 1e-9 );
+	CHECK( !FcReady( f ) );
+	f.on = true;
+	f.runTime = 10.0;
+	CHECK( !FcReady( f ) );
+	f.runTime = 1500.0;// the longest start of JSC: 25 minutes
+	CHECK( FcReady( f ) );
+	CHECK( FcStackTemp( f ) > 190.0 );
+	f.runTime = 600.0;// the 187 F come after 15 to 25 minutes
+	CHECK( !FcReady( f ) );
+	f.runTime = 1300.0;
+	CHECK( FcReady( f ) );
+	f.fault = FC_FAULT_COOLANT; f.faultTime = FC_COOLANT_DEAD_TIME;
+	CHECK( FcStackTemp( f ) > FC_STACK_F + 40.0 );
+}
+
+static void test_eps_reactants( void )
+{
+	using namespace epsmodel;
+	// one hour at 7 kW per bus: 5 lb of oxygen, 0.64 lb of hydrogen, and 234 Ah per cell (steps of 10 s, the network is quasi static)
+	Eps e;
+	e.AddLoad( N_MNA, 7000.0 );
+	e.AddLoad( N_MNB, 7000.0 );
+	e.AddLoad( N_MNC, 7000.0 );
+	e.StartNominal();
+	const double t0 = e.fc[0].runTime;
+	for (int k = 0; k < 360; k++) e.Step( 10.0 );
+	for (int k = 0; k < 3; k++)
+	{
+		CHECK_NEAR( e.fc[k].o2Used, 5.05, 0.15 );
+		CHECK_NEAR( e.fc[k].h2Used, 0.636, 0.02 );
+		CHECK_NEAR( e.fc[k].waterMade, e.fc[k].o2Used + e.fc[k].h2Used, 1e-9 );
+		CHECK_NEAR( e.fc[k].ampHours, 234.0, 6.0 );
+		CHECK_NEAR( e.fc[k].runTime - t0, 3600.0, 1e-6 );
+	}
+	// the cells degrade with the use: the voltage of the bus falls a little, and a purge brings it back
+	const double v = e.volt[N_MNA];
+	CHECK( e.fc[0].ampHours > 200.0 );
+	e.Purge( 0 );
+	e.Step( 1.0 );
+	CHECK( e.volt[N_MNA] > v );
+}
+
+
 int main( int argc, char** argv )
 {
 	g_verbose = (getenv( "RCS_VERBOSE" ) != NULL);
@@ -3410,6 +4511,22 @@ int main( int argc, char** argv )
 	test_hyd_actuators();
 	test_hyd_tolerances();
 	test_rcs_jets();
+	test_eps_fuel_cell();
+	test_eps_network();
+	test_eps_protection();
+	test_eps_inverters();
+	test_eps_long_steps();
+	test_eps_faults();
+	test_eps_tolerances();
+	test_rms_motors();
+	test_eps_items();
+	test_rms_jettison();
+	test_relnav();
+	test_rms_faults();
+	test_rms_dynamics();
+	test_eps_feeders();
+	test_eps_stack();
+	test_eps_reactants();
 	test_rcs_closed_loop();
 	test_controller_examples( (argc > 1) ? argv[1] : NULL );
 	printf( "%d checks, %d failed\n", g_checks, g_failed );

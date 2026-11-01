@@ -1,8 +1,10 @@
+// Universal Pointing (SPEC 22): target and body vector selection, the attitude commands to the DAP and the pointing math of PTGMath.h.
 #include "UniversalPointing.h"
 #include "../../IDP.h"
 #include "GNCUtilities.h"
 #include "../../../vc/MDU.h"
 #include "OrbitDAP.h"
+#include "StateVectorSoftware.h"
 #include "../../../Atlantis.h"
 #include "StarCatalog.h"
 #include "../../../ADIMath.h"
@@ -1614,6 +1616,9 @@ namespace dps
 		// the ATT REF pushbutton: the attitude of this moment is the reference of the position REF of the ADI
 		ADI_REF = CurrentBodyMatrix();
 		ADI_REF_SET = true;
+		// the same pushbutton takes a mark of the COAS for the rendezvous navigation (item 14 of REL NAV)
+		StateVectorSoftware* pSV = dynamic_cast<StateVectorSoftware*>(FindSoftware( "StateVectorSoftware" ));
+		if (pSV != NULL) pSV->COASMark();
 	}
 
 	void UniversalPointing::ATT_ANG(double QS, VECTOR3 QV, float& ROLL, float& PITCH, float& YAW) const

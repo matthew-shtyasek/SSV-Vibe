@@ -309,6 +309,7 @@ Date         Developer
 #include "vc/PanelA4.h"
 #include "vc/PanelA6U.h"
 #include "vc/PanelA8A1.h"
+#include "vc/PanelA14.h"
 #include "vc/PanelA8A2.h"
 #include "vc/PanelA7U.h"
 #include "vc/PanelR1.h"
@@ -342,6 +343,7 @@ Date         Developer
 #include "MPS_TVC.h"
 #include "DragChute.h"
 #include "eps/PRSD.h"
+#include "eps/PowerSystem.h"
 #include "AnnunciatorControlAssembly.h"
 #include "VideoControlUnit.h"
 #include "DDU.h"
@@ -994,6 +996,14 @@ disp::Mode Atlantis::GetHydraulicDispersion( void ) const
 	disp::Mode m;
 	m.tolerances = GetOptions()->HydraulicTolerances();
 	m.noise = GetOptions()->HydraulicNoise();
+	m.scale = GetOptions()->ToleranceScale();
+	return m;
+}
+
+disp::Mode Atlantis::GetEPSDispersion( void ) const
+{
+	disp::Mode m;
+	m.tolerances = GetOptions()->EPSTolerances();
 	m.scale = GetOptions()->ToleranceScale();
 	return m;
 }
@@ -3102,6 +3112,29 @@ flightlog::Writer* Atlantis::RotLog( void )
 		rotLogFile.Line( "# PMI, COG: a change of the moments of inertia or of the c.g. (the arm and its payload move): angular rate (w0 before, w1 after the call), velocity of the vessel (v0, v1, m/s), old and new values" );
 	}
 	return &rotLogFile;
+}
+
+flightlog::Writer* Atlantis::EpsLog( void )
+{
+	if (!GetOptions()->FlightDataLog())
+	{
+		epsLogFile.Close();
+		return NULL;
+	}
+	if (!epsLogFile.IsOpen())
+	{
+		char tag[64];
+		sprintf_s( tag, sizeof( tag ), "%s_eps", GetName() );
+		if (!epsLogFile.Open( tag )) return NULL;
+		epsLogFile.Line( "# SSV flight data log of the electrical power system, built %s %s", __DATE__, __TIME__ );
+		epsLogFile.Line( "# EVT: events (switches of the panel R1, devices that trip, loads that drop out or come back, inverters tripped by the sensors, cells started, stopped or lost, alarms)" );
+		epsLogFile.Line( "# BUS: every 10 s of simulated time: voltages [V] of the main buses MNA, MNB, MNC and of the essential buses, power of the cells (gen) and of the loads [kW], losses in the cables [W], conv = the iteration converged" );
+		epsLogFile.Line( "# FC: every 10 s: cell, on, time since the start [s], terminal voltage [V], current [A], power [kW], ampere hours since the last purge, wear [V], O2 and H2 used [lb]" );
+		epsLogFile.Line( "# AC: every 10 s: AC bus, voltage and current of the three phases (output of the inverters), C/W of the sensor (voltage, overload), mode of the sensor (0 auto trip, 1 monitor, 2 off)" );
+		epsLogFile.Line( "# LOAD: every 60 s: loads that draw current (name, bus voltage [V], current [A], power [W]) and their state: ON, DROPPED (electronics out for low voltage), TRIPPED (protection device open)" );
+		epsLogFile.Line( "# The powers of the loads are estimates (EPS_PARAMS.md); the cables, the loads, the cells and the sensors of the AC buses have tolerances when the option EPSTolerances is on" );
+	}
+	return &epsLogFile;
 }
 
 PROPELLANT_HANDLE Atlantis::GetPropellantTank( int tank ) const
@@ -6414,12 +6447,13 @@ void Atlantis::CreateSubsystems( void )
 	psubsystems->AddSubsystem( new SBTC( psubsystems, "RightSBTC", 2 ) );
 
 	psubsystems->AddSubsystem( new APUInjectorWater( psubsystems, "APUWATER" ) );
-	psubsystems->AddSubsystem( new CabinLighting( psubsystems, "CABINLIGHTING" ) );
+	psubsystems->AddSubsystem( pCabinLighting = new CabinLighting( psubsystems, "CABINLIGHTING" ) );
 	psubsystems->AddSubsystem(pAPU[0] = new APU(psubsystems, "APU1", 1));
 	psubsystems->AddSubsystem(pAPU[1] = new APU(psubsystems, "APU2", 2));
 	psubsystems->AddSubsystem(pAPU[2] = new APU(psubsystems, "APU3", 3));
 
 	psubsystems->AddSubsystem(pRCSFeed = new RCSFeed( psubsystems ));
+	psubsystems->AddSubsystem(pPowerSystem = new eps::PowerSystem( psubsystems ));
 	psubsystems->AddSubsystem(new WSB(psubsystems, "WSB1", 1));
 	psubsystems->AddSubsystem(new WSB(psubsystems, "WSB2", 2));
 	psubsystems->AddSubsystem(new WSB(psubsystems, "WSB3", 3));
@@ -6434,7 +6468,7 @@ void Atlantis::CreateSubsystems( void )
 		}
 	}
 
-	psubsystems->AddSubsystem( new eps::PRSD( pMission->GetInternalPRSDTankSets(), pMission->HasEDOKit(), pMission->GetEDOPallet(), psubsystems ) );
+	psubsystems->AddSubsystem( pPRSD = new eps::PRSD( pMission->GetInternalPRSDTankSets(), pMission->HasEDOKit(), pMission->GetEDOPallet(), psubsystems ) );
 
 	psubsystems->AddSubsystem( pVCU = new VideoControlUnit( psubsystems ) );
 
@@ -6607,6 +6641,8 @@ void Atlantis::CreatePanels( void )
 	if (pMission->HasRMS( true ) || pMission->HasRMS( false ))
 	{
 		pgAft->AddPanel( new vc::PanelA8A1( this ) );
+		// A14: the jettison of the port RMS
+		pgAft->AddPanel( new vc::PanelA14( this ) );
 	}
 	// A8L
 	if (pMission->HasRMS( true ) || pMission->HasRMS( false ) || pMission->HasPayloadMPM( true ) || pMission->HasPayloadMPM( false ) || pMission->HasSPDS( true ) || pMission->HasSPDS( false ))
@@ -6628,4 +6664,31 @@ void Atlantis::CreatePanels( void )
 	// R14
 	pgAftStbd->AddPanel( new vc::PanelR14( this ) );
 	return;
+}
+
+void Atlantis::GetPayloadLatchMotors( double motors[3][2] ) const
+{
+	for (int i = 0; i < 3; i++) motors[i][0] = motors[i][1] = 0.0;
+	for (const ActiveLatchGroup* g : pActiveLatches)
+	{
+		if (g != NULL) g->AddMotorsRunning( motors );
+	}
+}
+
+int Atlantis::GetPayloadsInBay( void ) const
+{
+	int count = 0;
+	for (DWORD i = 0; i < AttachmentCount( false ); i++)
+	{
+		const ATTACHMENTHANDLE h = GetAttachmentHandle( false, i );
+		const OBJHANDLE child = GetAttachmentStatus( h );
+		if (child == NULL) continue;
+		const char* id = GetAttachmentId( h );
+		if ((id != NULL) && !strcmp( id, "SSV_GF" )) continue;// held by the arm
+		const VESSEL* v = oapiGetVesselInterface( child );
+		const char* cls = (v != NULL) ? v->GetClassName() : NULL;
+		if ((cls == NULL) || !_stricmp( cls, "SSV_ET" ) || !_stricmp( cls, "SSV_SRB" )) continue;
+		count++;
+	}
+	return count;
 }

@@ -130,7 +130,7 @@ namespace adimath
 	 */
 	inline void Angles( const Mat3& d, double& roll, double& pitch, double& yaw )
 	{
-		const double PI = 3.14159265358979323846;
+		const double kPi = 3.14159265358979323846;
 		const double syaw = d.m[0][1];
 		const double cyaw = std::sqrt( std::fmax( 0.0, 1.0 - (syaw * syaw) ) );
 		double sroll, croll, spitch, cpitch;
@@ -149,16 +149,16 @@ namespace adimath
 			spitch = d.m[2][0];
 			cpitch = d.m[2][2];
 		}
-		double p = std::atan2( -spitch, -cpitch ) + PI;
-		double y = std::atan2( -syaw, -cyaw ) + PI;
-		double r = std::atan2( -sroll, -croll ) + PI;
+		double p = std::atan2( -spitch, -cpitch ) + kPi;
+		double y = std::atan2( -syaw, -cyaw ) + kPi;
+		double r = std::atan2( -sroll, -croll ) + kPi;
 		const double lim = 6.283098;// 359.995 degrees: as in the display, the angles are never 360
 		if (p >= lim) p = 0.0;
 		if (y >= lim) y = 0.0;
 		if (r >= lim) r = 0.0;
-		roll = r * 180.0 / PI;
-		pitch = p * 180.0 / PI;
-		yaw = y * 180.0 / PI;
+		roll = r * 180.0 / kPi;
+		pitch = p * 180.0 / kPi;
+		yaw = y * 180.0 / kPi;
 	}
 }
 

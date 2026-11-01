@@ -158,8 +158,9 @@ void WSB::OnPreStep(double simt, double simdt, double mjd)
 	in.controller = ControllerA.IsSet() ? 1 : (ControllerB.IsSet() ? 2 : 0);
 	in.n2Open = BoilerN2Supply.IsSet();
 	in.load = hydmodel::LoadFromFlight( STS()->GetDynPressure(), STS()->GetThrusterGroupLevel( THGROUP_MAIN ) > 0.05 );
-	in.circOn = CircOn.IsSet();
-	in.circGpc = CircGpc.IsSet();
+	in.circOn = CircOn.IsSet() && circPower;
+	in.circGpc = CircGpc.IsSet() && circPower;
+	in.circFactor = circFactor;
 	in.circMaxRun = (usID == 1) ? hydmodel::CIRC_MAX_RUN_SYS1 : hydmodel::CIRC_MAX_RUN;
 	in.circAllowed = (gpcCircOwner == 0) || (gpcCircOwner == usID);// the software starts only one pump at a time
 	in.heater = in.powered && (ControllerA.IsSet() || ControllerB.IsSet());

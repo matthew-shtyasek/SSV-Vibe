@@ -205,7 +205,6 @@ namespace vc
 		pCryoH2QtyMeter->SetInput( pBundle, 6 );
 
 		pFuelCellStackTempMeter->SetInput( pBundle, 7 );
-		pFuelCellStackTempMeterInput.Connect( pBundle, 7 );
 
 		AtlantisPanel::Realize();
 		return;
@@ -215,23 +214,7 @@ namespace vc
 	{
 		AtlantisPanel::OnPreStep( simt, simdt, mjd );
 
-		// TODO sensor value conversion to meter range
-
-		if (pFuelCellStackTemp1.IsSet())
-		{
-			// FC 1
-			pFuelCellStackTempMeterInput.SetLine( 1.25f );
-		}
-		else if (pFuelCellStackTemp3.IsSet())
-		{
-			// FC 3
-			pFuelCellStackTempMeterInput.SetLine( 3.75f );
-		}
-		else
-		{
-			// FC 2
-			pFuelCellStackTempMeterInput.SetLine( 2.5f );
-		}
+		// the stack out temperature meter is driven by the electrical power system (it reads the selector)
 		return;
 	}
 }

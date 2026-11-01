@@ -410,6 +410,21 @@ void PrimaryCautionWarning::Realize( void )
 		ParameterData[98 + (10 * i)].Connect( pBundle, 9 );// underspeed
 	}
 
+	// electrical power (the three fuel cells, main buses and AC buses in order, EPS_CW of the power system): MAIN BUS UNDERVOLT 3, 13, 23 (the voltage / 8),
+	// AC VOLTAGE 33, 43, 53 and AC OVERLOAD 63, 73, 83 (discretes of the sensors), FUEL CELL REAC 2, 12, 22 and 32, 42, 52 (the O2 and H2 valves open),
+	// FUEL CELL PUMP 92, 102, 112 (the coolant pump works)
+	pBundle = BundleManager()->CreateBundle( "EPS_CW", 16 );
+	for (int i = 0; i < 3; i++)
+	{
+		ParameterData[3 + (10 * i)].Connect( pBundle, i );
+		ParameterData[33 + (10 * i)].Connect( pBundle, 3 + i );
+		ParameterData[63 + (10 * i)].Connect( pBundle, 6 + i );
+		ParameterData[2 + (10 * i)].Connect( pBundle, 9 + i );
+		ParameterData[32 + (10 * i)].Connect( pBundle, 12 + i );
+	}
+	pBundle = BundleManager()->CreateBundle( "EPS_CW2", 16 );
+	for (int i = 0; i < 3; i++) ParameterData[92 + (10 * i)].Connect( pBundle, i );
+
 	// self-test data
 	pBundle = BundleManager()->CreateBundle( "CW_SELF_TEST", 16 );
 	ParameterData[120].Connect( pBundle, 0 );
@@ -792,8 +807,8 @@ void PrimaryCautionWarning::OnPreStep( double simt, double simdt, double mjd )
 			{
 				case 0:
 				case 1:
-				case 2:
-				case 3:
+				//case 2:
+				//case 3:
 				case 4:
 				case 5:
 				case 6:
@@ -802,8 +817,8 @@ void PrimaryCautionWarning::OnPreStep( double simt, double simdt, double mjd )
 				//case 9:
 				case 10:
 				case 11:
-				case 12:
-				case 13:
+				//case 12:
+				//case 13:
 				case 14:
 				case 15:
 				case 16:
@@ -812,8 +827,8 @@ void PrimaryCautionWarning::OnPreStep( double simt, double simdt, double mjd )
 				//case 19:
 				case 20:
 				case 21:
-				case 22:
-				case 23:
+				//case 22:
+				//case 23:
 				case 24:
 				case 25:
 				case 26:
@@ -822,8 +837,8 @@ void PrimaryCautionWarning::OnPreStep( double simt, double simdt, double mjd )
 				//case 29:
 				case 30:
 				case 31:
-				case 32:
-				case 33:
+				//case 32:
+				//case 33:
 				case 34:
 				case 35:
 				case 36:
@@ -832,8 +847,8 @@ void PrimaryCautionWarning::OnPreStep( double simt, double simdt, double mjd )
 				//case 39:
 				case 40:
 				case 41:
-				case 42:
-				case 43:
+				//case 42:
+				//case 43:
 				case 44:
 				case 45:
 				case 46:
@@ -842,8 +857,8 @@ void PrimaryCautionWarning::OnPreStep( double simt, double simdt, double mjd )
 				//case 49:
 				case 50:
 				case 51:
-				case 52:
-				case 53:
+				//case 52:
+				//case 53:
 				case 54:
 				case 55:
 				case 56:
@@ -853,7 +868,7 @@ void PrimaryCautionWarning::OnPreStep( double simt, double simdt, double mjd )
 				case 60:
 				case 61:
 				case 62:
-				case 63:
+				//case 63:
 				case 64:
 				case 65:
 				case 66:
@@ -863,7 +878,7 @@ void PrimaryCautionWarning::OnPreStep( double simt, double simdt, double mjd )
 				case 70:
 				case 71:
 				case 72:
-				case 73:
+				//case 73:
 				case 74:
 				case 75:
 				case 76:
@@ -873,7 +888,7 @@ void PrimaryCautionWarning::OnPreStep( double simt, double simdt, double mjd )
 				case 80:
 				case 81:
 				case 82:
-				case 83:
+				//case 83:
 				case 84:
 				case 85:
 				case 86:
@@ -882,7 +897,7 @@ void PrimaryCautionWarning::OnPreStep( double simt, double simdt, double mjd )
 				//case 89:
 				case 90:
 				case 91:
-				case 92:
+				//case 92:
 				case 93:
 				case 94:
 				case 95:
@@ -892,7 +907,7 @@ void PrimaryCautionWarning::OnPreStep( double simt, double simdt, double mjd )
 				//case 99:
 				case 100:
 				//case 101:
-				case 102:
+				//case 102:
 				case 103:
 				case 104:
 				case 105:
@@ -902,7 +917,7 @@ void PrimaryCautionWarning::OnPreStep( double simt, double simdt, double mjd )
 				//case 109:
 				case 110:
 				case 111:
-				case 112:
+				//case 112:
 				//case 113:
 				case 114:
 				case 115:

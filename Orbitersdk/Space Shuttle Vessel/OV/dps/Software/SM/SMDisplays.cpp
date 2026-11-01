@@ -4,6 +4,7 @@
 #include "../../../Atlantis.h"
 #include "../../../RMS.h"
 #include "../../../APU.h"
+#include "../../../eps/PowerSystem.h"
 #include <cstdio>
 
 
@@ -12,6 +13,7 @@ namespace dps
 	SMDisplays::SMDisplays( SimpleGPCSystem* _gpc ):GeneralDisplays( _gpc, "SMDisplays" )
 	{
 		RMS_SEL = 1;
+		ptgInh = ptgOvrd = rngMin = false;
 		return;
 	}
 
@@ -25,6 +27,16 @@ namespace dps
 		dipBFCCRTDisplay.Connect( pBundle, 0 );// ON
 		dipBFCCRTSelect[0].Connect( pBundle, 1 );// 3+1
 		dipBFCCRTSelect[1].Connect( pBundle, 2 );// 1+2
+		pBundle = BundleManager()->CreateBundle( "KU_GNC", 8 );
+		dipKuCmdEl.Connect( pBundle, 5 );
+		dipKuCmdAz.Connect( pBundle, 6 );
+		dipKuDesValid.Connect( pBundle, 7 );
+		pBundle = BundleManager()->CreateBundle( "KU_GNC2", 8 );
+		dipKuActEl.Connect( pBundle, 0 );
+		dipKuActAz.Connect( pBundle, 1 );
+		dopRngMin.Connect( pBundle, 2 );
+		dopPtgInh.Connect( pBundle, 3 );
+		dopPtgOvrd.Connect( pBundle, 4 );
 	}
 
 	bool SMDisplays::OnMajorModeChange( unsigned int newMajorMode )
@@ -83,7 +95,24 @@ namespace dps
 
 	bool SMDisplays::ItemInput_SM_ANTENNA_PASS( int item, const char* Data )
 	{
-		// TODO
+		// the items without data that act on the simulation; the self test, the O/I reset, the TDRS and S-band items are not simulated (illegal entry)
+		if (strlen( Data ) != 0) return false;
+		switch (item)
+		{
+			case 11:// GPC PTG ENA
+			case 12:// INH
+			case 13:// OVRD
+				ptgInh = (item == 12);
+				ptgOvrd = (item == 13);
+				if (ptgInh) dopPtgInh.SetLine(); else dopPtgInh.ResetLine();
+				if (ptgOvrd) dopPtgOvrd.SetLine(); else dopPtgOvrd.ResetLine();
+				return true;
+			case 16:// RDR RNG AUTO
+			case 17:// MIN: the range search of the GPC mode is limited to 2400 ft
+				rngMin = (item == 17);
+				if (rngMin) dopRngMin.SetLine(); else dopRngMin.ResetLine();
+				return true;
+		}
 		return false;
 	}
 
@@ -211,6 +240,15 @@ namespace dps
 			return true;
 		}
 
+		// the electrical power displays: FUEL CELLS and the first systems summary
+		if ((spec == 69) || (spec == 78))
+		{
+			if (STS()->GetPowerSystem() == NULL) return false;
+			if (spec == 69) OnPaint_SM_SPEC69( pMDU );
+			else OnPaint_SM_DISP78( pMDU );
+			return true;
+		}
+
 		switch (GetMajorMode() / 100)
 		{
 			case 2:
@@ -302,6 +340,149 @@ namespace dps
 			else if (!apumodel::SafeToStart( apumodel::Thermal{apu->GetInjectorTemperature(), apu->GetPumpTemperature(), apu->GetValveTemperature(), 0.0, false} )) status = "HOT";
 			pMDU->mvprint( x, 13, status, (apu->IsFailed()) ? dps::DEUATT_OVERBRIGHT : 0 );
 		}
+		return;
+	}
+
+	void SMDisplays::OnPaint_SM_SPEC69( vc::MDU* pMDU ) const
+	{
+		// layout of the SM SPEC 69 of USA007587 (figure of the fuel cells display), left part; the water lines, the purge lines and the substack voltages are not simulated
+		PrintCommonHeader( "   FUEL CELLS", pMDU );
+
+		const eps::PowerSystem* pEps = STS()->GetPowerSystem();
+		const epsmodel::Eps& m = pEps->Model();
+		pMDU->mvprint( 1, 3, "FC" );
+		pMDU->mvprint( 1, 4, "VOLTS" );
+		pMDU->mvprint( 1, 5, "AMPS" );
+		pMDU->mvprint( 1, 7, "FLOW O2" );
+		pMDU->mvprint( 6, 8, "H2" );
+		pMDU->mvprint( 1, 9, "REAC O2" );
+		pMDU->mvprint( 6, 10, "H2" );
+		pMDU->mvprint( 1, 12, "STACK T" );
+		pMDU->mvprint( 1, 13, "EXIT T" );
+		pMDU->mvprint( 1, 14, "COOL T" );
+		pMDU->mvprint( 6, 15, "P" );
+		pMDU->mvprint( 3, 16, "PUMP" );
+		pMDU->mvprint( 1, 17, "H2 PUMP" );
+		pMDU->mvprint( 3, 18, "READY" );
+
+		char cbuf[32];
+		for (int k = 0; k < 3; k++)
+		{
+			const epsmodel::FuelCell& f = m.fc[k];
+			const unsigned short x = static_cast<unsigned short>(14 + (k * 7));
+			const bool run = f.on;
+			sprintf_s( cbuf, sizeof( cbuf ), "%d", k + 1 );
+			pMDU->mvprint( x + 4, 3, cbuf );
+			sprintf_s( cbuf, sizeof( cbuf ), "%5.1f", run ? f.voltage : 0.0 );
+			pMDU->mvprint( x, 4, cbuf );
+			sprintf_s( cbuf, sizeof( cbuf ), "%5.0f", run ? f.current : 0.0 );
+			pMDU->mvprint( x, 5, cbuf );
+			sprintf_s( cbuf, sizeof( cbuf ), "%5.1f", run ? f.current * epsmodel::FC_O2_PER_AMP : 0.0 );
+			pMDU->mvprint( x, 7, cbuf );
+			sprintf_s( cbuf, sizeof( cbuf ), "%5.1f", run ? f.current * epsmodel::FC_H2_PER_AMP : 0.0 );
+			pMDU->mvprint( x, 8, cbuf );
+			const char* reac = pEps->ReacOpen( k ) ? "   OP" : "   CL";
+			pMDU->mvprint( x, 9, reac );
+			pMDU->mvprint( x, 10, reac );
+			const double stack = epsmodel::FcStackTemp( f );
+			sprintf_s( cbuf, sizeof( cbuf ), "%+5.0f", stack );
+			pMDU->mvprint( x, 12, cbuf );
+			// the exit and inlet of the coolant follow the warm-up of the stack between the ambient and the values of the displays of JSC
+			const double warm = (stack - epsmodel::FC_AMBIENT_F) / (epsmodel::FC_STACK_F - epsmodel::FC_AMBIENT_F);
+			sprintf_s( cbuf, sizeof( cbuf ), "%5.0f", epsmodel::FC_AMBIENT_F + ((epsmodel::FC_EXIT_F - epsmodel::FC_AMBIENT_F) * warm) );
+			pMDU->mvprint( x, 13, cbuf );
+			sprintf_s( cbuf, sizeof( cbuf ), "%5.0f", epsmodel::FC_AMBIENT_F + ((epsmodel::FC_COOLANT_IN_F - epsmodel::FC_AMBIENT_F) * warm) );
+			pMDU->mvprint( x, 14, cbuf );
+			const bool pump = run && pEps->CoolantPumpOk( k );
+			sprintf_s( cbuf, sizeof( cbuf ), "%5.0f", pump ? epsmodel::FC_COOLANT_P : 0.0 );
+			pMDU->mvprint( x, 15, cbuf, (run && !pump) ? dps::DEUATT_OVERBRIGHT : 0 );
+			sprintf_s( cbuf, sizeof( cbuf ), "%5.1f", pump ? 0.4 : 0.0 );// [E] the status voltage of the pump (0.4 in the displays of JSC)
+			pMDU->mvprint( x, 17, cbuf );
+			pMDU->mvprint( x, 18, epsmodel::FcReady( f ) ? "  RDY" : "     " );
+		}
+		return;
+	}
+
+	void SMDisplays::OnPaint_SM_DISP78( vc::MDU* pMDU ) const
+	{
+		// layout of the SM SYS SUMM 1 of USA007587; the left part (smoke detectors, cabin, avionics) is not simulated yet
+		PrintCommonHeader( " SM SYS SUMM 1", pMDU );
+
+		const eps::PowerSystem* pEps = STS()->GetPowerSystem();
+		const epsmodel::Eps& m = pEps->Model();
+		pMDU->mvprint( 21, 3, "DC VOLTS" );
+		pMDU->mvprint( 33, 3, "1/A  2/B  3/C" );
+		pMDU->mvprint( 21, 4, "FC" );
+		pMDU->mvprint( 21, 5, "MAIN" );
+		pMDU->mvprint( 21, 6, "ESS" );
+		pMDU->mvprint( 33, 7, " AB   BC   CA" );// [E] the columns of the control buses follow their names
+		pMDU->mvprint( 21, 8, "CNTL 1" );
+		pMDU->mvprint( 27, 9, "2" );
+		pMDU->mvprint( 27, 10, "3" );
+		pMDU->mvprint( 21, 11, "AC" );
+		pMDU->mvprint( 25, 12, "VOLT A" );
+		pMDU->mvprint( 31, 13, "B" );
+		pMDU->mvprint( 31, 14, "C" );
+		pMDU->mvprint( 21, 15, "AMPS A" );
+		pMDU->mvprint( 31, 16, "B" );
+		pMDU->mvprint( 31, 17, "C" );
+		pMDU->mvprint( 21, 19, "FUEL CELL" );
+		pMDU->mvprint( 21, 20, "AMPS" );
+		pMDU->mvprint( 21, 21, "REAC VLV" );
+		pMDU->mvprint( 21, 22, "STACK T" );
+		pMDU->mvprint( 21, 23, "EXIT T" );
+		pMDU->mvprint( 21, 24, "COOL P" );
+		pMDU->mvprint( 1, 22, "TOTAL AMPS" );
+		pMDU->mvprint( 1, 23, "KW" );
+
+		char cbuf[32];
+		// a star before a value: the bus is below the minimum voltage of the equipment
+		auto volts = [&]( unsigned short x, unsigned short y, double v )
+		{
+			sprintf_s( cbuf, sizeof( cbuf ), "%4.1f", v );
+			pMDU->mvprint( x, y, cbuf );
+			if (v < epsmodel::BUS_MIN_V) pMDU->mvprint( x - 1, y, "*" );
+		};
+		double totalAmps = 0.0;
+		for (int k = 0; k < 3; k++)
+		{
+			const epsmodel::FuelCell& f = m.fc[k];
+			const unsigned short x = static_cast<unsigned short>(34 + (k * 5));
+			volts( x, 4, f.on ? f.voltage : 0.0 );
+			volts( x, 5, m.volt[epsmodel::N_MNA + k] );
+			volts( x, 6, m.volt[epsmodel::N_ESS1BC + k] );
+			// control buses: from the two main buses of their name through RPCs and diodes (JSC); the drop of the diode and the RPC is estimated [E]
+			const double mnA = m.volt[epsmodel::N_MNA], mnB = m.volt[epsmodel::N_MNB], mnC = m.volt[epsmodel::N_MNC];
+			double cn = (k == 0) ? ((mnA > mnB) ? mnA : mnB) : ((k == 1) ? ((mnB > mnC) ? mnB : mnC) : ((mnC > mnA) ? mnC : mnA));
+			cn -= 1.1;
+			if (cn < 0.0) cn = 0.0;
+			for (int r = 0; r < 3; r++) volts( x, static_cast<unsigned short>(8 + r), cn );
+			for (int p = 0; p < 3; p++)
+			{
+				const epsmodel::Inverter& iv = m.inv[(3 * k) + p];
+				sprintf_s( cbuf, sizeof( cbuf ), "%4.0f", iv.acOn ? iv.vOut : 0.0 );
+				pMDU->mvprint( x, static_cast<unsigned short>(12 + p), cbuf );
+				sprintf_s( cbuf, sizeof( cbuf ), "%4.1f", iv.acOn ? iv.iOut : 0.0 );
+				pMDU->mvprint( x, static_cast<unsigned short>(15 + p), cbuf );
+			}
+			const double amps = f.on ? f.current : 0.0;
+			totalAmps += amps;
+			sprintf_s( cbuf, sizeof( cbuf ), "%4.0f", amps );
+			pMDU->mvprint( x, 20, cbuf );
+			pMDU->mvprint( x, 21, pEps->ReacOpen( k ) ? "  OP" : "  CL" );
+			const double stack = epsmodel::FcStackTemp( f );
+			sprintf_s( cbuf, sizeof( cbuf ), "%+4.0f", stack );
+			pMDU->mvprint( x - 1, 22, cbuf );
+			const double warm = (stack - epsmodel::FC_AMBIENT_F) / (epsmodel::FC_STACK_F - epsmodel::FC_AMBIENT_F);
+			sprintf_s( cbuf, sizeof( cbuf ), "%4.0f", epsmodel::FC_AMBIENT_F + ((epsmodel::FC_EXIT_F - epsmodel::FC_AMBIENT_F) * warm) );
+			pMDU->mvprint( x, 23, cbuf );
+			sprintf_s( cbuf, sizeof( cbuf ), "%4.0f", (f.on && pEps->CoolantPumpOk( k )) ? epsmodel::FC_COOLANT_P : 0.0 );
+			pMDU->mvprint( x, 24, cbuf );
+		}
+		sprintf_s( cbuf, sizeof( cbuf ), "%4.0f", totalAmps );
+		pMDU->mvprint( 12, 22, cbuf );
+		sprintf_s( cbuf, sizeof( cbuf ), "%4.0f", m.GeneratedPower() * 1.0e-3 );
+		pMDU->mvprint( 12, 23, cbuf );
 		return;
 	}
 
@@ -1083,8 +1264,21 @@ namespace dps
 		pMDU->Line( 130, 56, 130, 210 );
 		pMDU->Line( 420, 56, 420, 210 );
 
-		// dynamic parts
-		// TODO
+		// dynamic parts: the Ku antenna (the S band and the TDRS data are not simulated yet)
+		char cbuf[32];
+		pMDU->mvprint( 3, rngMin ? 7 : 6, "*" );
+		pMDU->mvprint( 42, ptgOvrd ? 15 : (ptgInh ? 14 : 13), "*" );
+		if (dipKuDesValid.IsSet())
+		{
+			sprintf_s( cbuf, sizeof( cbuf ), "%7.1f", dipKuCmdEl.GetVoltage() );
+			pMDU->mvprint( 7, 10, cbuf );
+			sprintf_s( cbuf, sizeof( cbuf ), "%7.1f", dipKuCmdAz.GetVoltage() );
+			pMDU->mvprint( 7, 12, cbuf );
+		}
+		sprintf_s( cbuf, sizeof( cbuf ), "%7.1f", dipKuActEl.GetVoltage() );
+		pMDU->mvprint( 7, 11, cbuf );
+		sprintf_s( cbuf, sizeof( cbuf ), "%7.1f", dipKuActAz.GetVoltage() );
+		pMDU->mvprint( 7, 13, cbuf );
 		return;
 	}
 

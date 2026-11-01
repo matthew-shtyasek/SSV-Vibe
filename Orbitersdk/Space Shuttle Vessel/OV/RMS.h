@@ -87,6 +87,8 @@ Date         Developer
 
 #include "RMSReaction.h"
 #include "PDRSProtocol.h"
+#include "RMSMotors.h"
+#include "RMSDynamics.h"
 #include "MassProps.h"
 #include "MPM.h"
 #include <vector>
@@ -142,6 +144,12 @@ public:
 
 	/** @return true if the arm is selected and has power */
 	bool IsPowered( void ) const {return Powered();}
+
+	/** @return true if the arm is powered from the backup only (RMS POWER in BACKUP) */
+	bool IsBackupPower( void ) const {return PowerBackup.IsSet() && !PowerPrimary.IsSet();}
+
+	/** Electrical power of the motors of the joints [W] for the electrical power system: the work that each joint does (see RMSMotors.h). */
+	double GetMotorPower( void ) const {return epsMotorW;}
 
 	/**
 	 * Data entered in the PDRS CONTROL display (SPEC 94).
@@ -229,6 +237,9 @@ private:
 	void Rotate(const VECTOR3 &dAngles, VECTOR3& newPos, VECTOR3& newDir, VECTOR3& newRot); // angles in radians
 	bool MoveEE(const VECTOR3 &newPos, const VECTOR3 &newDir, const VECTOR3 &newRot, double simdt);
 	void SetJointAngle(RMS_JOINT joint, double angle); //angle in degrees
+	void MoveJoint( RMS_JOINT joint, double target );// the motion of a commanded joint with the inertia (RMSDynamics.h); target in degrees
+	void FailJoint( int joint, int fault, int dir );
+	void CoastJoints( double simdt );// the joints that were not commanded: the rate falls with the torque of the motor or of the brake
 	/**
 	 * Converts vector from Orbitersim frame to RMS frame
 	 * Does not rotate vector to correct for RMS rollout angle
@@ -441,6 +452,33 @@ private:
 	bool enterLatch, rateHoldLatch;
 	int hwMode;// position of the MODE switch
 	// pose of the payload in the end effector (kept when the payload is attached, so it does not jump to the nominal pose)
+	double epsMotorW;
+	double epsRate[6], epsAccel[6];// [rad/s], [rad/s^2] filtered
+	double epsPrevJoint[6];
+	double jointRate[6];// [deg/s] actual rate of the joints
+	double jointModel[6];// [deg/s] rate of the healthy servo (the expected rate of the check)
+	int jointFault[6];// rmsdyn::JointFault
+	int jointFaultDir[6];
+	double envAcc[6];// [s] of the rate envelope check
+	double jointInertia[6];// [kg m^2] beyond each joint
+	bool jointDriven[6];// commanded in this step
+	double dynDt;// [s] step of the motion
+	bool brakesHold;// the brakes (switch, no power or auto brakes) hold the joints
+	bool backupPower;// RMS POWER in BACKUP: the backup drive amplifier drives the joint motors without the servo power amplifiers, the tachometers and the GPC
+	// jettison of the arm (PDRS Overview Workbook 3: four separation points, the shoulder and the three retention supports; the wire bundles are cut by pyro guillotines first)
+	DiscInPort pyroJett[5], pyroGuil[5];// PYRO PORT RMS ARM, SHLDR, LATCHES FWD, MID, AFT of panel A14: lever in JETT and in GUILLOTINE
+	bool bundleCut[4];// shoulder, FWD, MID, AFT
+	bool severed[4];
+	bool jettisoned;
+	bool jettMeshHidden;
+	bool pyroPort;// the arm is the port one: panel A14 acts on it
+	DiscInPort pyroDeadface;// RMS LATCHES switch in DEADFACE
+	bool PyroPowered( void ) const;
+	void UpdateJettison( void );
+	void JettisonArm( void );
+	bool MrlDeadface( void ) const override {return pyroDeadface.IsSet();}
+	bool autoBrake;// the auto brakes were set by the MCIU (consistency check, AUTO BRAKE CK of SPEC 94): the BRAKES switch has to be cycled ON and OFF
+	bool epsPrevValid;
 	bool capOffsetValid;
 	VECTOR3 capPos, capDir, capRot;// in the frame of the end effector (dir, rot, dir x rot)
 	void ApplyAttachmentParams( void );

@@ -100,6 +100,9 @@ class ActiveLatchGroup : public LatchSystem
 
 		void CreateAttachment( void ) override;
 
+		/** Motors of the latches of the payload PL SEL 1 to 3 (index 0 to 2) that run now, by motor (for the electrical power system): [0, 1] each, the sum of the latches. */
+		void AddMotorsRunning( double motors[3][2] ) const;
+
 	protected:
 		void OnAttach( void ) override;
 		void OnDetach( void ) override;
@@ -127,6 +130,7 @@ class ActiveLatchGroup : public LatchSystem
 
 		bool LatchInstalled[12];
 		double LatchState[12];// 0 = closed; 1 = open
+		double epsMotor[12][2];// motors that run (the latch moved in this step)
 		unsigned short PL_Sys[12];
 		unsigned short PL_Latch[12];
 		DiscOutPort LAT_A[12];

@@ -65,8 +65,18 @@ Date         Developer
 
 namespace vc
 {
+	class StandardCurvedMechMeter;
+	class F9Selector;
+
 	class PanelF9:public AtlantisPanel
 	{
+		private:
+			StandardCurvedMechMeter* pACVoltsMeter;
+			StandardCurvedMechMeter* pDCVoltsMeter;
+			StandardCurvedMechMeter* pDCAmpsMeter;
+			F9Selector* pACSelect;// AC1 to AC3, phases A, B, C
+			F9Selector* pDCSelect;// signal strength, ESS 1BC, 2CA, 3AB, main A, B, C, fuel cell 1, 2, 3
+
 		public:
 			explicit PanelF9( Atlantis* _sts );
 			virtual ~PanelF9();

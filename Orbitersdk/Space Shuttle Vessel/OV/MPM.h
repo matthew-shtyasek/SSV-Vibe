@@ -126,7 +126,15 @@ class MPM : public LatchSystem, public MPM_Base
 
 		bool SetDoubleAttach( VESSEL* vessel, bool attached );
 
+		/** Motors of the deploy/stow drive that run now [0, 2] (for the electrical power system). */
+		double GetMpmMotorsRunning( void ) const {return epsMpm;}
+		/** Motors of the retention latches of the arm that run now [0, 2]: 0 = FWD, 1 = MID, 2 = AFT. */
+		double GetMrlMotorsRunning( int latch ) const {return epsMrl[latch];}
+
 	protected:
+		/** The electronics of the retention latches have no power (RMS LATCHES switch in DEADFACE): the motors and the indications are out. */
+		virtual bool MrlDeadface( void ) const {return false;}
+
 		/**
 		 * Called to signal Manipulator Restraint Latches have latched.
 		 */
@@ -159,6 +167,9 @@ class MPM : public LatchSystem, public MPM_Base
 
 		double Rollout;// 0 = stowed; 1 = deployed
 		double MRL[3];// [0 = FWD; 1 = MID; 2 = AFT] 0 = latched; 1 = released
+
+		double epsMpm;
+		double epsMrl[3];
 
 		/**
 		* Checks if all latches are open enough for payload release, i.e., >= 50%.

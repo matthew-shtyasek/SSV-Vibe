@@ -127,6 +127,11 @@ namespace disp
 		inline constexpr uint32_t HYD_PUMP_LOW = 133;// + system (0-2)
 		inline constexpr uint32_t HYD_WSB = 200;// + 16 * system (0-2) + the parameter (see HydModel.h)
 		inline constexpr uint32_t RCS_JET = 1000;// + 16 * jet + the parameter (see RCSJets.h)
+		inline constexpr uint32_t EPS_FC = 2000;// + 16 * fuel cell (0-2) + the parameter (see EPSModel.h)
+		inline constexpr uint32_t EPS_LINK = 2100;// + the branch of the network (see EPSModel.h)
+		inline constexpr uint32_t EPS_INV = 2200;// + 16 * inverter (0-8) + the parameter (see EPSModel.h)
+		inline constexpr uint32_t EPS_ACBUS = 2400;// + 16 * AC bus (0-2) + the parameter (see EPSModel.h)
+		inline constexpr uint32_t EPS_LOAD = 2500;// + 4 * load + the parameter (see EPSModel.h)
 	}
 
 	/** Seed for a vehicle from its name (the same vehicle gets the same seed when it has none saved). */

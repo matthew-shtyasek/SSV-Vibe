@@ -1,3 +1,4 @@
+// Settings MFD: pages SETTINGS, REALISM and CONTROLLERS, the editing of the values and their saving to Settings.cfg (see SettingsModel.h).
 #include "SettingsMFD.h"
 #include "Atlantis.h"
 #include "SSVOptions.h"

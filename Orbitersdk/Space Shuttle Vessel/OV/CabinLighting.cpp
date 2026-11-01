@@ -1,3 +1,4 @@
+// Cabin lighting: reads the switches and the DIM/BRT knobs from the discrete bundles and sets the lights and the dimming of the panel materials (see CabinLighting.h).
 #include "CabinLighting.h"
 #include "vc/DimmerKnob.h"
 #include "Atlantis.h"
@@ -108,6 +109,13 @@ void CabinLighting::ShiftCG( const VECTOR3& shift )
 	return;
 }
 
+double CabinLighting::GetMeanFloodLevel( void ) const
+{
+	double sum = 0.0;
+	for (int i = 0; i < FLOOD_COUNT; i++) sum += level[i];
+	return sum / FLOOD_COUNT;
+}
+
 double CabinLighting::GetFloodLevel( int flood ) const
 {
 	if ((flood < 0) || (flood >= FLOOD_COUNT)) return 0.0;
@@ -142,6 +150,13 @@ void CabinLighting::OnPostStep( double simt, double simdt, double mjd )
 		const double middeck = lightmath::MiddeckLevel( STS()->GetOptions()->MiddeckLights() );
 		target[FLOOD_MID_FWD] = middeck;
 		target[FLOOD_MID_AFT] = middeck;
+
+		// no AC power, no light: the lamps and the panel lights are AC loads shared by the three AC buses (the emergency lighting below does not use them)
+		for (int i = 0; i < FLOOD_COUNT; i++) target[i] *= powerFactor;
+		for (int i = 1; i < cabinlight::PNL_COUNT; i++) panelScale[i] *= powerFactor;
+		meanPanel = 0.0;
+		for (int i = 1; i < cabinlight::PNL_COUNT; i++) meanPanel += panelScale[i];
+		meanPanel /= (cabinlight::PNL_COUNT - 1);
 
 		// the emergency lighting puts its fixtures at full bright: left glareshield, orbit station and one floodlight of the middeck
 		const bool emergency = sw[SW_EMERGENCY].IsSet();

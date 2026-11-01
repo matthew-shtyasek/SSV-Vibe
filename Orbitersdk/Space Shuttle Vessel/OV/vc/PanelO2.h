@@ -91,7 +91,6 @@ namespace vc
 
 			DiscInPort pFuelCellStackTemp1;
 			DiscInPort pFuelCellStackTemp3;
-			DiscOutPort pFuelCellStackTempMeterInput;
 
 		public:
 			explicit PanelO2( Atlantis* _sts );

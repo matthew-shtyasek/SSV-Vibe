@@ -1,3 +1,4 @@
+// PDRS software of the SM GPC: exchanges the frame of words with the arm (PDRSProtocol.h) and runs the rate commands of PDRSLogic.h.
 #include "PDRS_SOP.h"
 #include "../../SimpleGPCSystem.h"
 #include "../../../Atlantis.h"

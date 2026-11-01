@@ -257,6 +257,20 @@ class SSVOptions
 			return ((i >= 0) && (i < settings::HYD_FAILURE_RATE_COUNT)) ? settings::HYD_FAILURE_RATES[i] : 0.0;
 		}
 
+		/** @return kind of the error of the target vector that the ground uploads: 0 none, 1 late years, 2 early years (RelNavFilter.h) */
+		int RelNavTargetError( void ) const
+		{
+			const int i = static_cast<int>(values[settings::REL_NAV_TARGET_ERROR] + 0.5);
+			return ((i >= 0) && (i < settings::REL_ERROR_COUNT)) ? i : 0;
+		}
+
+		/** @return rate of the random failures of each joint of the arm [1/hour of motion], 0 if off */
+		double RMSRandomFailureRate( void ) const
+		{
+			const int i = static_cast<int>(values[settings::RMS_RANDOM_FAILURES] + 0.5);
+			return ((i >= 0) && (i < settings::HYD_FAILURE_RATE_COUNT)) ? settings::HYD_FAILURE_RATES[i] : 0.0;
+		}
+
 		/** @return rate of the random fire of each APU [1/hour of running in the air], 0 if off */
 		double APURandomFireRate( void ) const
 		{
@@ -286,6 +300,19 @@ class SSVOptions
 		bool RCSNoise( void ) const
 		{
 			return values[settings::RCS_NOISE] != 0.0;
+		}
+
+		/** @return true if the parts of the electrical power system have tolerances (fixed for the vehicle) */
+		bool EPSTolerances( void ) const
+		{
+			return values[settings::EPS_TOLERANCES] != 0.0;
+		}
+
+		/** @return rate of the random failures of each running fuel cell [1/hour], 0 if off */
+		double EPSRandomFailureRate( void ) const
+		{
+			const int i = static_cast<int>(values[settings::EPS_RANDOM_FAILURES] + 0.5);
+			return ((i >= 0) && (i < settings::HYD_FAILURE_RATE_COUNT)) ? settings::HYD_FAILURE_RATES[i] : 0.0;
 		}
 
 		/** @return scale of all the dispersions (tolerances and noise), 1 = the estimated real values */

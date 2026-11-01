@@ -87,6 +87,14 @@ namespace comm
 			DiscInPort pRadarOutput_High;
 			//DiscOutPort pScanWarnTB;
 			DiscOutPort pTrackTB;
+			// data of the radar for the GNC (through the MDM in the real vehicle): valid (angle tracking), range [ft], range rate [ft/s], azimuth and elevation of the target [deg]
+			DiscOutPort GncValid, GncRange, GncRate, GncAz, GncEl;
+			// designation of the antenna by the GPC (SM antenna management): elevation and azimuth [deg] and valid; actual angles for the display (bundle KU_GNC2)
+			DiscInPort GncDesEl, GncDesAz, GncDesValid;
+			DiscOutPort GncActEl, GncActAz;
+			DiscInPort GncRngMin;// SPEC 201 RDR RNG MIN (item 17): the range search of the GPC mode is limited to 2400 ft (USA007587 2.4)
+			bool Detected( void );// the radar detects the target (with the limit of the range search)
+			bool gncValid;
 			DiscOutPort pSearchTB;
 
 			DiscInPort pPower_Off;

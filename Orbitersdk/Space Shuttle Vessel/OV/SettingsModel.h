@@ -37,7 +37,7 @@ namespace settings
 	enum Kind {KIND_BOOL = 0, KIND_INT, KIND_FLOAT, KIND_CHOICE};
 
 	// the first three groups are on the page SETTINGS, the others on the page REALISM (failures, tolerances, noise, mass effects)
-	enum Group {GROUP_FLIGHT = 0, GROUP_RMS, GROUP_CABIN, GROUP_MASS, GROUP_HYD, GROUP_RCS, GROUP_COUNT};
+	enum Group {GROUP_FLIGHT = 0, GROUP_RMS, GROUP_CABIN, GROUP_MASS, GROUP_HYD, GROUP_RCS, GROUP_EPS, GROUP_COUNT};
 	inline constexpr int FIRST_REALISM_GROUP = GROUP_MASS;
 	inline bool IsRealismGroup( int group ) { return group >= FIRST_REALISM_GROUP; }
 
@@ -62,6 +62,10 @@ namespace settings
 	inline constexpr int FREE_MOVE_KEY_COUNT = sizeof( FREE_MOVE_KEYS ) / sizeof( FREE_MOVE_KEYS[0] );
 
 	/** Random failures of the water spray boilers: names of the choices and the rate of each [1/hour per boiler]. */
+	/** Error of the vector of the target that the ground uploads (REL NAV): none (the truth), late years (GPS and relay satellites), early years (stations); see RelNavFilter.h. */
+	inline constexpr const char* const REL_ERROR_NAMES[] = {"None", "Late years", "Early years"};
+	inline constexpr int REL_ERROR_COUNT = sizeof( REL_ERROR_NAMES ) / sizeof( REL_ERROR_NAMES[0] );
+
 	inline constexpr const char* const HYD_FAILURE_RATE_NAMES[] = {"Off", "1 in 20 h", "1 in 5 h", "1 in 1 h"};
 	inline constexpr double HYD_FAILURE_RATES[] = {0.0, 0.05, 0.2, 1.0};
 	inline constexpr int HYD_FAILURE_RATE_COUNT = sizeof( HYD_FAILURE_RATES ) / sizeof( HYD_FAILURE_RATES[0] );
@@ -87,8 +91,10 @@ namespace settings
 		EIU_DATA_RECORDER,
 		RCS_RAILS_ABOVE,
 		FLIGHT_DATA_LOG,
+		REL_NAV_TARGET_ERROR,
 		RMS_PAYLOAD_MASS_EFFECT,
 		RMS_VIA_GPC,
+		RMS_RANDOM_FAILURES,
 		CABIN_LIGHTING,
 		KNOB_TOP_OFFSET,
 		KNOB_TOP_TRAVEL,
@@ -117,6 +123,8 @@ namespace settings
 		RCS_TOLERANCES,
 		RCS_NOISE,
 		TOLERANCE_SCALE,
+		EPS_TOLERANCES,
+		EPS_RANDOM_FAILURES,
 		COUNT
 	};
 
@@ -131,8 +139,10 @@ namespace settings
 		{"EIUDataRecorder", "EIU data recorder", "Writes the data of the engine interface units to files (for debugging)", KIND_BOOL, 0.0, 0.0, 1.0, 1.0, true, GROUP_FLIGHT},
 		{"RCSRailsAbove", "DAP on rails from", "From this time acceleration the DAP holds the attitude without the jets (mean propellant use subtracted)", KIND_CHOICE, 2.0, 0.0, RCS_RAILS_COUNT - 1, 1.0, false, GROUP_FLIGHT, RCS_RAILS_NAMES},
 		{"FlightDataLog", "Flight data log (debug)", "Saves data of the DAP and of the hydraulics (APU, surfaces, brakes) to the folder SSV_FlightLogs", KIND_BOOL, 1.0, 0.0, 1.0, 1.0, false, GROUP_FLIGHT},
+		{"RelNavTargetError", "Error of the target vector", "Target vector from the ground has an error (none, late or early years); radar, star tracker, COAS refine it", KIND_CHOICE, 1.0, 0.0, REL_ERROR_COUNT - 1, 1.0, false, GROUP_FLIGHT, REL_ERROR_NAMES},
 		{"RMSPayloadMassEffect", "Payload slows the arm", "The rates of the arm decrease with the mass of the payload that it holds", KIND_BOOL, 0.0, 0.0, 1.0, 1.0, false, GROUP_RMS},
 		{"RMSViaGPC", "RMS control via GPC", "Modes of the arm run in the GPC software (SM OPS 2); without it only DIRECT and BACKUP work", KIND_BOOL, 1.0, 0.0, 1.0, 1.0, false, GROUP_RMS},
+		{"RMSRandomFailures", "Random joint failures", "A moving joint can run away or lose its tachometer or motor (to train); rate per joint, per hour of motion", KIND_CHOICE, 0.0, 0.0, HYD_FAILURE_RATE_COUNT - 1, 1.0, false, GROUP_RMS, HYD_FAILURE_RATE_NAMES},
 		{"CabinLighting", "Cabin lighting", "Floodlights and panel lighting follow the switches and knobs (needs the local lights of Orbiter)", KIND_BOOL, 1.0, 0.0, 1.0, 1.0, false, GROUP_CABIN},
 		{"KnobTopOffset", "Knobs O6/O8: pointer offset", "Pointer of the mesh at rest from the middle of the travel, deg (CCW +); live", KIND_FLOAT, 0.0, -360.0, 360.0, 5.0, false, GROUP_CABIN},
 		{"KnobTopTravel", "Knobs O6/O8: travel", "Rotation between DIM/OFF and BRT, deg; live", KIND_FLOAT, 300.0, 90.0, 360.0, 5.0, false, GROUP_CABIN},
@@ -161,6 +171,8 @@ namespace settings
 		{"RCSTolerances", "Tolerances of the jets", "Each RCS jet differs a little (thrust, Isp, delays, angles, offsets); fixed, saved with it", KIND_BOOL, 0.0, 0.0, 1.0, 1.0, false, GROUP_RCS},
 		{"RCSNoise", "Noise of each firing", "RCS: thrust, Isp and delay vary a little at each firing (not the installation)", KIND_BOOL, 0.0, 0.0, 1.0, 1.0, false, GROUP_RCS},
 		{"ToleranceScale", "Scale of the dispersions", "Multiplies the tolerances and the noise of all the systems (1.0 = estimated real values)", KIND_FLOAT, 1.0, 0.0, 3.0, 0.1, false, GROUP_RCS},
+		{"EPSTolerances", "Power system tolerances", "Fuel cells, cables, loads and AC sensors differ a little (in the manual ranges); saved with it", KIND_BOOL, 0.0, 0.0, 1.0, 1.0, false, GROUP_EPS},
+		{"EPSRandomFailures", "Random cell failures", "A running fuel cell can lose its H2 or coolant pump (to train); rate per cell, per hour of running", KIND_CHOICE, 0.0, 0.0, HYD_FAILURE_RATE_COUNT - 1, 1.0, false, GROUP_EPS, HYD_FAILURE_RATE_NAMES},
 	};
 	static_assert( (sizeof( ITEMS ) / sizeof( ITEMS[0] )) == COUNT, "the table of the options and its indices" );
 
@@ -174,6 +186,7 @@ namespace settings
 			case GROUP_MASS: return "MASS";
 			case GROUP_HYD: return "HYD";
 			case GROUP_RCS: return "RCS";
+			case GROUP_EPS: return "EPS";
 		}
 		return "";
 	}

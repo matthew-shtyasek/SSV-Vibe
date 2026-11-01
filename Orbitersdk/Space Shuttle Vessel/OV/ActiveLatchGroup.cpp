@@ -66,6 +66,7 @@ ActiveLatchGroup::ActiveLatchGroup( AtlantisSubsystemDirector *_director, const 
 	{
 		LatchInstalled[i] = false;
 		LatchState[i] = 1.0;
+		epsMotor[i][0] = epsMotor[i][1] = 0.0;
 	}
 
 	attachpos = ACTIVE_CL_FWD_POS;// default
@@ -342,7 +343,10 @@ void ActiveLatchGroup::OnPreStep( double simt, double simdt, double mjd )
 	{
 		if (LatchInstalled[i])
 		{
+			const double oldLatch = LatchState[i];
 			LatchState[i] = range( 0.0, LatchState[i] + (simdt * PL_LATCH_RATE * (MOTOR_1_PWR[i].GetVoltage() + MOTOR_2_PWR[i].GetVoltage())), 1.0 );
+			epsMotor[i][0] = (LatchState[i] != oldLatch) ? static_cast<double>(MOTOR_1_PWR[i].GetVoltage()) : 0.0;
+			epsMotor[i][1] = (LatchState[i] != oldLatch) ? static_cast<double>(MOTOR_2_PWR[i].GetVoltage()) : 0.0;
 
 			// animation
 			STS()->SetAnimation( animActiveLatch[i], LatchState[i] );
@@ -750,4 +754,13 @@ void ActiveLatchGroup::LoadPayload( void )
 
 	CreateAttachment();// need to call this again to update positions
 	return;
+}
+
+void ActiveLatchGroup::AddMotorsRunning( double motors[3][2] ) const
+{
+	for (unsigned short i = 0; i < 12; i++)
+	{
+		if (!LatchInstalled[i] || (PL_Sys[i] < 1) || (PL_Sys[i] > 3)) continue;
+		for (int m = 0; m < 2; m++) motors[PL_Sys[i] - 1][m] += epsMotor[i][m];
+	}
 }

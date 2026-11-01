@@ -192,6 +192,12 @@ typedef struct
 
 
 class AtlantisSubsystemDirector;
+namespace eps
+{
+	class PowerSystem;
+	class PRSD;
+}
+class CabinLighting;
 class MPM_Base;
 class RMS;
 class HandControllers;
@@ -868,6 +874,8 @@ class Atlantis: public VESSEL4
 		disp::Mode GetHydraulicDispersion( void ) const;
 		/** @return the dispersions (tolerances, noise, scale) of the RCS */
 		disp::Mode GetRCSDispersion( void ) const;
+		/** Tolerances of the parts of the electrical power system (option EPSTolerances, scale of the dispersions). */
+		disp::Mode GetEPSDispersion( void ) const;
 		HandControllers* GetHandControllers( void ) const { return pHC; }
 
 
@@ -968,9 +976,12 @@ class Atlantis: public VESSEL4
 		flightlog::Writer* HydLog( void );
 		/** @return file of the log of the rotation (angular rate at the changes of the c.g. and of the inertia, see FlightLog.h), NULL if the option FlightDataLog is off */
 		flightlog::Writer* RotLog( void );
+		/** @return file of the log of the electrical power system (buses, fuel cells, AC, loads, events), NULL if the option FlightDataLog is off */
+		flightlog::Writer* EpsLog( void );
 	private:
 		flightlog::Writer hydLogFile;
 		flightlog::Writer rotLogFile;
+		flightlog::Writer epsLogFile;
 		double rotLogTime = -1.0e9;// [s] simulated time of the last ROT line
 		VECTOR3 rotLogRates = {0.0, 0.0, 0.0};// [rad/s] angular rate of the last ROT line
 		int rcsFeed[rcsjets::COUNT];// source of the propellant of every jet (rcsvalves::Source), set by the valves of the panels O7 and O8
@@ -979,11 +990,23 @@ class Atlantis: public VESSEL4
 		bool omsRcsAlarm[2] = {false, false};
 		void ApplyRCSFeed( int jet );// the thruster draws from its source
 		class RCSFeed* pRCSFeed = NULL;
+		eps::PowerSystem* pPowerSystem = NULL;
+		eps::PRSD* pPRSD = NULL;
+		CabinLighting* pCabinLighting = NULL;
 	public:
 		/** The valves say where the propellant of a jet comes from (rcsvalves::Source). No source: the jet does not work. */
 		void SetRCSJetFeed( int jet, int source );
 		int GetRCSJetFeed( int jet ) const {return ((jet >= 0) && (jet < rcsjets::COUNT)) ? rcsFeed[jet] : -1;}
 		class RCSFeed* GetRCSFeed( void ) const {return pRCSFeed;}
+
+		/** Motors of the payload retention latches that run now, by payload (PL SEL 1 to 3) and motor, for the electrical power system. */
+		void GetPayloadLatchMotors( double motors[3][2] ) const;
+		/** Payloads that are in the bay (attached to the orbiter and not held by the arm), for the electrical power system. */
+		int GetPayloadsInBay( void ) const;
+		/** The electrical power system (voltages of the buses, power of the loads). */
+		eps::PowerSystem* GetPowerSystem( void ) const {return pPowerSystem;}
+		eps::PRSD* GetPRSD( void ) const {return pPRSD;}
+		CabinLighting* GetCabinLighting( void ) const {return pCabinLighting;}
 		/** @return propellant that the aft RCS took from an OMS pod (0 = left, 1 = right) through the interconnect [kg] */
 		double GetOMSRCSUsed( int pod ) const {return ((pod >= 0) && (pod < 2)) ? omsRcsUsed[pod] : 0.0;}
 		/** @return propellant resource: 0 = left OMS, 1 = right OMS, 2 = forward RCS, 3 = aft left RCS, 4 = aft right RCS (for the displays) */

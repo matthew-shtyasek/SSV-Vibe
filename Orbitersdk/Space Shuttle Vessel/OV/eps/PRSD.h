@@ -165,6 +165,11 @@ namespace eps
 
 			double Use( double flow, int source ) override;
 
+			/** The fuel cells take their reactants from the tanks [kg]. */
+			void ConsumeReactants( double o2kg, double h2kg );
+			/** Both reactants are in the tanks. */
+			bool HasReactants( void ) const;
+
 			void GetPLBInfo( unsigned short& PLID, bool& Reversed, unsigned short& pallet ) const;
 	};
 

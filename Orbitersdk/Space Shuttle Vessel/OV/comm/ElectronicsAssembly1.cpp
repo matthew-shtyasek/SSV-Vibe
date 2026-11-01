@@ -103,6 +103,19 @@ namespace comm
 
 		pBundle = BundleManager()->CreateBundle( "A2_SWITCHES_DATA", 16 );
 		pRange.Connect( pBundle, 3 );
+		DiscreteBundle* pGnc = BundleManager()->CreateBundle( "KU_GNC", 8 );
+		GncValid.Connect( pGnc, 0 );
+		GncRange.Connect( pGnc, 1 );
+		GncRate.Connect( pGnc, 2 );
+		GncAz.Connect( pGnc, 3 );
+		GncEl.Connect( pGnc, 4 );
+		GncDesEl.Connect( pGnc, 5 );
+		GncDesAz.Connect( pGnc, 6 );
+		GncDesValid.Connect( pGnc, 7 );
+		pGnc = BundleManager()->CreateBundle( "KU_GNC2", 8 );
+		GncActEl.Connect( pGnc, 0 );
+		GncActAz.Connect( pGnc, 1 );
+		GncRngMin.Connect( pGnc, 2 );
 		pRangeRate.Connect( pBundle, 4 );
 		pElevation.Connect( pBundle, 5 );
 		pAzimuth.Connect( pBundle, 6 );
@@ -195,11 +208,13 @@ namespace comm
 
 			pTrackTB.ResetLine();
 			pSearchTB.ResetLine();
+			GncValid.ResetLine();
 			return;
 		}
 
 		double range = 0;
 		double range_rate = 0;
+		gncValid = false;
 
 		this->simt = simt;
 		dt = simdt;
@@ -291,10 +306,19 @@ namespace comm
 						}
 						else if (GPC)
 						{
-							// gpc
-							Procedure_Point();
-							Procedure_Scan();
-							Procedure_Track();
+							// gpc: the antenna points to the designated angles, searches around them (the spiral starts at the designated point) and tracks the target (USA007587 2.4)
+							if (!target && !scan)
+							{
+								if (Detected()) target = true;
+								else if (!GncDesValid.IsSet()) Procedure_Scan();// no designation: the search starts where the antenna is
+								else
+								{
+									Procedure_Point();
+									if (ZONEO) Procedure_Scan();
+								}
+							}
+							else if (scan) Procedure_Scan();
+							if (target) Procedure_Track();
 						}
 						else if (AUTO)
 						{
@@ -312,6 +336,8 @@ namespace comm
 
 						range = Range_EA2.GetVoltage();
 						range_rate = RangeRate_EA2.GetVoltage();
+						// the angle data go to the navigation only in the automatic tracking of the target (GPC mode tracks by itself after the acquisition)
+						gncValid = target && (GPC || AUTO);
 					}
 				}
 			}
@@ -338,6 +364,18 @@ namespace comm
 		lastsimt = simt;
 
 		PanelOutput( range, range_rate );
+
+		if (gncValid)
+		{
+			GncValid.SetLine();
+			GncRange.SetLine( (float)range );
+			GncRate.SetLine( (float)range_rate );
+			GncAz.SetLine( (float)TGTaz_EA2.GetVoltage() );
+			GncEl.SetLine( (float)TGTel_EA2.GetVoltage() );
+		}
+		else GncValid.ResetLine();
+		GncActEl.SetLine( (float)cur_el );
+		GncActAz.SetLine( (float)cur_az );
 
 		// output to DA
 		GimbalLockMotors.SetLine( (float)GimbalLockMotorsPower * (int)GimbalLockMotorsENA );
@@ -554,8 +592,22 @@ namespace comm
 		return;
 	}
 
+	bool ElectronicsAssembly1::Detected( void )
+	{
+		if (!Detect_EA2) return false;
+		// RDR RNG MIN: the range search in the GPC mode is limited to 2400 ft
+		if (GPC && GncRngMin.IsSet() && (Range_EA2.GetVoltage() > 2400.0)) return false;
+		return true;
+	}
+
 	void ElectronicsAssembly1::Procedure_Point( void )
 	{
+		// the antenna goes to the angles that the GPC designates (from the vectors of the orbiter and of the target)
+		if (!GncDesValid.IsSet()) return;
+		double des_alpha;
+		double des_beta;
+		ShuttleToGimbal( GncDesEl.GetVoltage(), GncDesAz.GetVoltage(), des_alpha, des_beta );
+		PositionLoop( des_alpha, des_beta, true );
 		return;
 	}
 
@@ -603,7 +655,7 @@ namespace comm
 
 		if (scan)
 		{
-			if (Detect_EA2)
+			if (Detected())
 			{
 				target = true;
 				scan = false;
@@ -666,7 +718,7 @@ namespace comm
 
 	void ElectronicsAssembly1::Procedure_Track( void )
 	{
-		if (!Detect_EA2)
+		if (!Detected())
 		{
 			target = false;
 		}

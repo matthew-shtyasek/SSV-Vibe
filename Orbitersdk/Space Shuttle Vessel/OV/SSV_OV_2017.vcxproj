@@ -281,6 +281,7 @@
     <ClCompile Include="dps\Software\GNC\TrimStationSelect.cpp" />
     <ClCompile Include="dps\Software\GNC\VentCntlSeq.cpp" />
     <ClCompile Include="DragChute.cpp" />
+    <ClCompile Include="eps\PowerSystem.cpp" />
     <ClCompile Include="eps\PRSD.cpp" />
     <ClCompile Include="eva_docking\IntAirlock.cpp" />
     <ClCompile Include="eva_docking\TunnelAdapterAssembly.cpp" />
@@ -371,6 +372,7 @@
     <ClCompile Include="vc\PanelA2.cpp" />
     <ClCompile Include="vc\PanelA3.cpp" />
     <ClCompile Include="vc\PanelA4.cpp" />
+    <ClCompile Include="vc\PanelA14.cpp" />
     <ClCompile Include="vc\PanelA6U.cpp" />
     <ClCompile Include="vc\PanelA7A3_ISS.cpp" />
     <ClCompile Include="vc\PanelA7A3_SPDS.cpp" />
@@ -422,6 +424,7 @@
     <ClCompile Include="mps\SSME.cpp" />
     <ClCompile Include="vc\RotarySwitchPotentiometer.cpp" />
     <ClCompile Include="vc\DimmerKnob.cpp" />
+    <ClCompile Include="vc\F9Selector.cpp" />
     <ClCompile Include="CabinLighting.cpp" />
     <ClCompile Include="SettingsMFD.cpp" />
     <ClCompile Include="vc\PushWheel.cpp" />
@@ -564,7 +567,10 @@
     <ClInclude Include="dps\Software\GNC\TrimStationSelect.h" />
     <ClInclude Include="dps\Software\GNC\VentCntlSeq.h" />
     <ClInclude Include="DragChute.h" />
+    <ClInclude Include="eps\PowerSystem.h" />
     <ClInclude Include="eps\PRSD.h" />
+    <ClInclude Include="EPSModel.h" />
+    <ClInclude Include="EPSLines.h" />
     <ClInclude Include="eva_docking\IntAirlock.h" />
     <ClInclude Include="eva_docking\TunnelAdapterAssembly.h" />
     <ClInclude Include="FMC1.h" />
@@ -590,6 +596,7 @@
     <ClInclude Include="meshres_vc_a2.h" />
     <ClInclude Include="meshres_vc_a3.h" />
     <ClInclude Include="meshres_vc_a4.h" />
+    <ClInclude Include="meshres_vc_a14.h" />
     <ClInclude Include="meshres_vc_a6u.h" />
     <ClInclude Include="meshres_vc_a7u.h" />
     <ClInclude Include="meshres_vc_a8a1.h" />
@@ -722,6 +729,7 @@
     <ClInclude Include="vc\PanelA2.h" />
     <ClInclude Include="vc\PanelA3.h" />
     <ClInclude Include="vc\PanelA4.h" />
+    <ClInclude Include="vc\PanelA14.h" />
     <ClInclude Include="vc\PanelA6U.h" />
     <ClInclude Include="vc\PanelA7A3_ISS.h" />
     <ClInclude Include="vc\PanelA7A3_SPDS.h" />
@@ -775,6 +783,7 @@
     <ClInclude Include="mps\SSME.h" />
     <ClInclude Include="vc\RotarySwitchPotentiometer.h" />
     <ClInclude Include="vc\DimmerKnob.h" />
+    <ClInclude Include="vc\F9Selector.h" />
     <ClInclude Include="CabinLighting.h" />
     <ClInclude Include="SettingsMFD.h" />
     <ClInclude Include="SettingsModel.h" />

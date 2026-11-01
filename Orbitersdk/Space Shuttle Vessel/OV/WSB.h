@@ -107,6 +107,8 @@ public:
 	double GetHydraulicQuantity( void ) const {return hydmodel::Quantity( th );}// share of the reservoir (the volume at the ambient temperature and the expansion)
 	bool BearingsSeized( void ) const {return th.seized;}
 	bool CirculationPumpRunning( void ) const {return th.circ;}
+	/** The main bus of the circulation pump has power (the pump does not run without it); set by the electrical power system. */
+	void SetCirculationPower( bool powered, double factor = 1.0 ) {circPower = powered; circFactor = factor;}
 	bool VentFrozen( void ) const {return th.ventIce;}
 
 	/** @return true if the failure is active */
@@ -143,6 +145,8 @@ private:
 
 	// bundle HYD_CIRCn: 0 HYD CIRC PUMP in ON (in), 1 in GPC (in), 2 the pump runs (out)
 	DiscInPort CircOn, CircGpc;
+	bool circPower = true;
+	double circFactor = 1.0;
 	DiscOutPort CircRunning;
 };
 

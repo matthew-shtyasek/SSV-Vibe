@@ -1,0 +1,998 @@
+/****************************************************************************
+  This file is part of Space Shuttle Vessel
+
+  Electrical power system (EPS): the network of the DC buses with the three fuel cells, the loads, the protection devices, the inverters
+  and the sensors of the AC buses (no Orbiter calls, so it can be tested alone)
+
+  Data of the Shuttle Flight Operations Manual, JSC-12770 Vol. 2 (Electrical Power Systems, 1984; "JSC" below), see EPS_PARAMS.md:
+  - each fuel cell feeds a main bus (MNA, MNB, MNC); the buses can be tied; the fuel cells are dioded, so they share the load by their own
+    voltage-current curves; the essential buses (ESS1BC, ESS2CA, ESS3AB) have each its fuel cell and the two other main buses as sources
+  - the fuel cell: 36.5 V with no load, 27.5 to 32.5 V from 2 to 12 kW (curve of the figure 2-14), 7 kW continuous, 10 kW one hour,
+    12 kW 15 minutes, the reactants are used in proportion to the current, the voltage falls between the purges (0.5 V = a purge is needed)
+  - the buses: 24 V is the minimum for the equipment, MAIN BUS UNDERVOLTS at 26.4 V, SM ALERT at 27.0 V or less
+  - the remote power controllers (RPC, 3 to 20 A) limit the current to 150% for 2 to 3 s and then trip, the fuses open on the overcurrent
+  - nine inverters (one for each phase of the AC buses, 750 VA, 117 +3 -1 V, efficiency 76.5%); the AC bus sensor trips an inverter on
+    overvoltage (123 to 127 V for 50 to 90 ms) or overload (14.5 A for 10 to 20 s, or 17.3 to 21.1 A for 4 to 6 s), and alarms the
+    undervoltage (102 to 108 V for 6.5 to 8.5 s)
+  Not published (estimates, marked [E]): the resistance of the cables and contactors, the power of every load, the behaviour of the
+  electronics at low voltage, the no-load power of the inverters, the voltage at which an inverter drops out. Every value that has a
+  range in the manual is a tolerance of the vehicle, taken inside the range from the seed; the others are given a spread.
+
+
+  Space Shuttle Vessel is free software; you can redistribute it and/or
+  modify it under the terms of the GNU General Public License as published by
+  the Free Software Foundation; either version 2 of the License, or
+  (at your option) any later version.
+
+  Space Shuttle Vessel is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+  GNU General Public License for more details.
+
+  You should have received a copy of the GNU General Public License
+  along with Space Shuttle Vessel; if not, write to the Free Software
+  Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+
+  See https://www.gnu.org/licenses/old-licenses/gpl-2.0.en.html or
+  file SSV-LICENSE.txt for more details.
+
+  **************************************************************************/
+#ifndef _EPSMODEL_H_
+#define _EPSMODEL_H_
+
+
+#include <cmath>
+#include <cstdint>
+#include "Dispersion.h"
+
+
+namespace epsmodel
+{
+	// ---- fuel cell: U(I) = OCV + offset - degradation - TAFEL * ln(1 + I / I0) - R * I, fitted to the figure 2-14 of JSC (max error 0.08 V)
+	inline constexpr double FC_OCV = 36.5;// [V] no load
+	inline constexpr double FC_TAFEL = 1.014;// [V]
+	inline constexpr double FC_I0 = 0.9;// [A]
+	inline constexpr double FC_R = 0.00382;// [ohm] internal
+	inline constexpr double FC_MAX_CURRENT = 800.0;// [A] [E] the cell collapses above (the curve of JSC ends at 750 A)
+	inline constexpr double FC_START_CURRENT = 200.0;// [A] [E] available at the start (6 kW internal load of the start-up), it grows to the maximum
+	inline constexpr double FC_START_TIME = 1500.0;// [s] "maximum time to obtain full capability: 25 minutes" (JSC 2.4.8)
+	inline constexpr double FC_NOMINAL_MAX_I = 350.0;// [A] about 10 kW: the dual gas regulator can freeze above (JSC 2.4.5)
+	inline constexpr double FC_O2_PER_AMP = 0.0216;// [lb/hr/A] from the table of JSC 2.4.2 (7 kW: 5.026 lb/hr at 234 A)
+	inline constexpr double FC_H2_PER_AMP = 0.00272;// [lb/hr/A] (7 kW: 0.6335 lb/hr)
+	inline constexpr double FC_DEG_PER_AH = 0.00096;// [V/Ah] [E] 1.2 V in 8 hours of the load of STS-1 (JSC 2.3.3: 29.71 V to 28.5 V)
+	inline constexpr double FC_DEG_MAX = 3.0;// [V]
+	inline constexpr int FC_FAULT_NONE = 0;
+	inline constexpr int FC_FAULT_H2PUMP = 1;// the H2 pump/water separator failed: the cell floods, "it has to be shut down in 7 minutes" (JSC 2.4.10; STS-2)
+	inline constexpr int FC_FAULT_COOLANT = 2;// the coolant pump failed: "the cell exceeds its design temperature in 6 minutes" (JSC 2.4.10)
+	inline constexpr double FC_H2PUMP_DEAD_TIME = 420.0;// [s]
+	inline constexpr double FC_COOLANT_DEAD_TIME = 360.0;// [s]
+	inline constexpr double FC_AMBIENT_F = 70.0;// [F] [E] a cell that is not running reads this
+	inline constexpr double FC_STACK_F = 204.0;// [F] stack out temperature of a running cell (the displays of JSC: +202 to +206)
+	inline constexpr double FC_STACK_TAU = 580.0;// [s] [E] warm-up, so that 187 F comes after about 20 minutes (JSC: not longer than 25 minutes)
+	inline constexpr double FC_READY_STACK_F = 187.0;// [F] READY FOR LOAD: stack out above this and the 30 s timer done (JSC 2.4.8)
+	inline constexpr double FC_READY_TIMER = 30.0;// [s]
+	inline constexpr double FC_EXIT_F = 150.0;// [F] coolant exit of a warm cell (displays of JSC)
+	inline constexpr double FC_COOLANT_IN_F = 73.0;// [F] coolant inlet (displays of JSC)
+	inline constexpr double FC_COOLANT_P = 61.0;// [psid] coolant pump (displays of JSC)
+	inline constexpr double FC_COOLANT_HEAT_F = 60.0;// [F] [E] the stack heats up by this much in the dead time of a lost coolant pump
+	inline constexpr double FC_PURGE_ALERT = 0.5;// [V] a purge is needed when the voltage is this much below the predicted
+
+	// ---- the network
+	enum Node {N_FC1 = 0, N_FC2, N_FC3, N_MNA, N_MNB, N_MNC, N_ESS1BC, N_ESS2CA, N_ESS3AB, NODE_COUNT};
+	enum BranchId
+	{
+		BR_FC_MAIN = 0,// + fuel cell (0-2): the switch FC/MAIN BUS (contactor and cable), the fuel cell terminal to its main bus
+		BR_TIE_AB = 3, BR_TIE_BC = 4, BR_TIE_CA = 5,// the contactors of the bus ties
+		BR_ESS_FC = 6,// + fuel cell (0-2): the fuel cell to its essential bus (ESS BUS SOURCE FC)
+		BR_ESS_MN = 9,// + 2 * essential bus + 0/1: the main buses to the essential bus through RPC and diodes (ESS1BC: MNB, MNC; ESS2CA: MNC, MNA; ESS3AB: MNA, MNB)
+		BRANCH_COUNT = 15
+	};
+
+	inline constexpr double R_FC_MAIN = 0.0013;// [ohm] [E] about 0.3 V of drop at 230 A (the difference between the fuel cell and the bus in the displays of JSC)
+	inline constexpr double R_TIE = 0.0015;// [ohm] [E]
+	inline constexpr double R_ESS_FC = 0.005;// [ohm] [E]
+	inline constexpr double R_ESS_MN = 0.02;// [ohm] [E] RPC on resistance
+	inline constexpr double VF_ESS_MN = 0.7;// [V] [E] diode
+	inline constexpr double GMIN = 1.0e-4;// [S] leakage and monitoring of every bus (0.1 W at 30 V): a bus that nothing drives falls to zero, one that only diodes feed follows the highest source
+	inline constexpr double J_REG = 1.0e-2;// [S] added to the diagonal of the Jacobian: a bus with no conductance does not jump in one step
+	inline constexpr double DIODE_SOFT = 0.003;// [V] the diode turns on smoothly (softplus): the iteration needs a slope; the leakage of a bus that only diodes feed shows as an offset of about 15 mV
+
+	inline constexpr int MAX_LOADS = 192;
+	inline constexpr int MAX_SUBSTEPS = 40;// events inside one step: the rest of the step is taken in one piece after them
+	inline constexpr double MIN_SUBSTEP = 1.0e-6;// [s]
+	inline constexpr int INVERTER_COUNT = 9;// inverter = 3 * bus + phase
+	inline constexpr int AC_BUS_COUNT = 3;
+
+	// limits of the manual (JSC 3.3.1.1 and 3.5.1)
+	inline constexpr double BUS_MIN_V = 24.0;// minimum voltage of the equipment
+	inline constexpr double BUS_UNDERVOLT_CW = 26.4;
+	inline constexpr double BUS_SM_ALERT = 27.0;
+	inline constexpr double ESS_SM_ALERT = 25.0;
+
+	// protection: above the pick-up the heat of the device grows with (I / rated)^2 - PICKUP^2 and the device trips at 1; the RPC trips in 2.5 s at 150%
+	inline constexpr double PICKUP = 1.1;// [E] a device never trips below 110% of its rating
+	inline constexpr double RPC_LIMIT = 1.5;
+	inline constexpr double RPC_TRIP_TIME = 2.5;// [s] 2 to 3 s (JSC 3.5.3)
+	inline constexpr double RPC_TAU = RPC_TRIP_TIME * (RPC_LIMIT * RPC_LIMIT - PICKUP * PICKUP);// [s]
+	inline constexpr double FUSE_TAU = 6.0;// [s] [E] a fuse opens in 2.2 s at 200%
+	inline constexpr double V_MAX = 45.0;// [V] no source gives more: the iteration does not look above (a constant power load on a dead bus has a false root at high voltage)
+	inline constexpr double PROTECTOR_COOL = 0.05;// [1/s] [E] the heat of the device goes away when the current is below the rating
+
+	// feeders and starting currents [E]
+	inline constexpr double PROTECT_MARGIN = 1.4;// the protection device of a load is the next standard size above this multiple of its design current
+	inline constexpr double PROTECT_SIZES[] = {1.0, 2.0, 3.0, 5.0, 7.5, 10.0, 15.0, 20.0, 25.0, 35.0, 50.0, 75.0, 100.0, 150.0};// [A] (fuses of 1, 2, 3, 7.5, 50 A and the breakers of the IOA analyses)
+	inline constexpr double MOTOR_INRUSH_K = 4.0;// the starting current of a motor over its steady one
+	inline constexpr double MOTOR_INRUSH_TAU = 0.3;// [s]
+	inline constexpr double FEED_DROP_V = 0.4;// [V] drop of the cable, connectors and contacts of the feeder of a load at its design current
+	inline constexpr double FEED_DESIGN_V = 28.0;// [V]
+	inline constexpr double INRUSH_SUBSTEP = 0.05;// [s] while a starting current decays the step of the solution is not longer
+	inline constexpr double INRUSH_END = 5.0;// the starting current counts until this many time constants
+
+	// electronics at low voltage [E]
+	inline constexpr double LOAD_HOLD = 0.05;// [s] the capacitors keep the load for this time below the minimum voltage
+	inline constexpr double LOAD_RESTART_DELAY = 1.0;// [s] the load comes back after this time above the restart voltage
+	inline constexpr double LOAD_RESTART_MARGIN = 1.5;// [V] above the minimum voltage
+
+	// inverters
+	inline constexpr double INV_VOUT = 118.0;// [V] 117 +3 -1: the middle of the range
+	inline constexpr double INV_EFF = 0.8803;// share of the output power that comes back as input power: the loss is NO_LOAD + (1 / EFF - 1) * P; with INV_NO_LOAD it gives 76.4% at the full load (JSC: 76.5%)
+	inline constexpr double INV_VA = 750.0;
+	inline constexpr double INV_NO_LOAD = 117.0;// [W] from the curve of the design (figure 2.1-2 of NTRS 19760025144: 54% at 200 W, 82% from 1400 W)
+	inline constexpr double INV_REG_MIN = 24.0;// [V] [E] regulation of the output holds above this input voltage; below, the output falls with it
+	inline constexpr double INV_DROP_V = 18.0;// [V] [E] the inverter drops out below this input voltage
+	inline constexpr double INV_AMPS_CONT = 6.41;// [A] 100% (JSC 3.3.2.1); 9.62 A 150% 30 minutes; 12.8 A 200% 2 minutes
+	inline constexpr double AC_OVER_V = 125.0, AC_OVER_V_SPREAD = 2.0;// [V] 123 to 127
+	inline constexpr double AC_OVER_T = 0.070, AC_OVER_T_SPREAD = 0.020;// [s] 50 to 90 ms
+	inline constexpr double AC_UNDER_V = 105.0, AC_UNDER_V_SPREAD = 3.0;// [V] 102 to 108
+	inline constexpr double AC_UNDER_T = 7.5, AC_UNDER_T_SPREAD = 1.0;// [s] 6.5 to 8.5
+	inline constexpr double AC_OVL1_I = 14.5;// [A]
+	inline constexpr double AC_OVL1_T = 15.0, AC_OVL1_T_SPREAD = 5.0;// [s] 10 to 20
+	inline constexpr double AC_OVL2_I = 19.2, AC_OVL2_I_SPREAD = 1.9;// [A] 17.3 to 21.1
+	inline constexpr double AC_OVL2_T = 5.0, AC_OVL2_T_SPREAD = 1.0;// [s] 4 to 6
+
+	// dispersions (1 sigma): where JSC gives a range, the value is taken around its middle with the half of the range at 3 sigma (the SPREAD constants above),
+	// the others are estimates [E]
+	inline constexpr double SIGMA_FC_V = 0.17;// [V] fuel cell to fuel cell variation 0.5 V (JSC 2.3.3)
+	inline constexpr double SIGMA_FC_DEG = 0.15;// relative
+	inline constexpr double SIGMA_R = 0.10;// relative; cables and contactors [E]
+	inline constexpr double SIGMA_LOAD = 0.03;// relative; power of each load [E]
+	inline constexpr double SIGMA_TAU = 0.06;// relative; the time of the protection devices (2 to 3 s for the RPC: 0.17 s of 2.5 s)
+	inline constexpr double SIGMA_VMIN = 0.3;// [V] voltage where the electronics drop out [E]
+	inline constexpr double SIGMA_INV_V = 2.0 / 3.0;// [V] 117 +3 -1 around 118
+	inline constexpr double SIGMA_INV_EFF = 0.01;// relative [E]
+	inline constexpr double SIGMA_INV_NOLOAD = 0.2;// relative [E]
+	enum FcParam {TOL_FC_V = 0, TOL_FC_DEG};
+	enum InvParam {TOL_INV_V = 0, TOL_INV_EFF, TOL_INV_NOLOAD};
+	enum AcParam {TOL_AC_OVER_V = 0, TOL_AC_OVER_T, TOL_AC_UNDER_V, TOL_AC_UNDER_T, TOL_AC_OVL1_T, TOL_AC_OVL2_I, TOL_AC_OVL2_T};
+	enum LoadParam {TOL_LOAD_POWER = 0, TOL_LOAD_TAU, TOL_LOAD_VMIN};
+
+	enum AcSensorMode {AC_AUTO_TRIP = 0, AC_MONITOR, AC_OFF};
+
+	struct FuelCell
+	{
+		bool on;// started and running
+		double runTime;// [s] since the start
+		double offset;// [V] tolerance of the stack
+		double degRate;// [V/Ah] degradation with the use since the last purge
+		double ampHours;// [Ah] since the last purge
+		double current;// [A] result of the last step
+		double voltage;// [V] at the terminals, result of the last step
+		double o2Used, h2Used, waterMade;// [lb]
+		int fault;// FC_FAULT_*
+		double faultTime;// [s] since the failure (the cell was running)
+	};
+
+	inline double Degradation( const FuelCell& fc )
+	{
+		const double d = fc.degRate * fc.ampHours;
+		return (d > FC_DEG_MAX) ? FC_DEG_MAX : d;
+	}
+
+	/** Stack out temperature [F]: first order warm-up of a running cell; a lost coolant pump heats it linearly in the dead time. */
+	inline double FcStackTemp( const FuelCell& fc )
+	{
+		if (!fc.on) return FC_AMBIENT_F;
+		double t = FC_STACK_F - ((FC_STACK_F - FC_AMBIENT_F) * exp( -fc.runTime / FC_STACK_TAU ));
+		if (fc.fault == FC_FAULT_COOLANT) t += FC_COOLANT_HEAT_F * (fc.faultTime / FC_COOLANT_DEAD_TIME);
+		return t;
+	}
+
+	/** The READY FOR LOAD talkback: the timer of 30 s done and the stack out temperature above 187 F. */
+	inline bool FcReady( const FuelCell& fc )
+	{
+		return fc.on && (fc.runTime >= FC_READY_TIMER) && (FcStackTemp( fc ) >= FC_READY_STACK_F);
+	}
+
+	/** Voltage at the terminals for a current [V]. */
+	inline double FcVoltage( const FuelCell& fc, double i )
+	{
+		return FC_OCV + fc.offset - Degradation( fc ) - (FC_TAFEL * log( 1.0 + (i / FC_I0) )) - (FC_R * i);
+	}
+
+	/** Largest current the cell gives now [A]: grows from the start-up value to the maximum in the start time. */
+	inline double FcCap( const FuelCell& fc )
+	{
+		const double f = (fc.runTime >= FC_START_TIME) ? 1.0 : (fc.runTime / FC_START_TIME);
+		double cap = FC_START_CURRENT + ((FC_MAX_CURRENT - FC_START_CURRENT) * f);
+		if (fc.fault == FC_FAULT_H2PUMP)
+		{
+			// flooding: the cell gives less and less (the others take the load), nothing at the end of its time
+			const double left = 1.0 - (fc.faultTime / FC_H2PUMP_DEAD_TIME);
+			cap *= (left > 0.0) ? left : 0.0;
+		}
+		return cap;
+	}
+
+	/** Current that the cell gives at a terminal voltage (the diode: never negative). */
+	inline double FcCurrent( const FuelCell& fc, double v )
+	{
+		if (!fc.on) return 0.0;
+		if (v >= FcVoltage( fc, 0.0 )) return 0.0;
+		const double cap = FcCap( fc );
+		if (FcVoltage( fc, cap ) >= v) return cap;
+		double lo = 0.0, hi = cap;
+		for (int k = 0; k < 48; k++)
+		{
+			const double mid = 0.5 * (lo + hi);
+			if (FcVoltage( fc, mid ) > v) lo = mid; else hi = mid;
+		}
+		return 0.5 * (lo + hi);
+	}
+
+	/** Slope of the current of the cell against the terminal voltage [S] (for the iteration: the slope at no load is kept where the diode blocks). */
+	inline double FcSlope( const FuelCell& fc, double v )
+	{
+		if (!fc.on) return 0.0;
+		const double i = FcCurrent( fc, v );
+		if (i >= FcCap( fc )) return 0.0;
+		return 1.0 / ((FC_TAFEL / (i + FC_I0)) + FC_R);
+	}
+
+	/** Power of a cell at a current [W]. */
+	inline double FcPower( const FuelCell& fc, double i )
+	{
+		return FcVoltage( fc, i ) * i;
+	}
+
+	/** The voltage is this much below the one of a cell just purged: a purge is needed (the measure of JSC 2.3.3). */
+	inline bool FcNeedsPurge( const FuelCell& fc )
+	{
+		return Degradation( fc ) >= FC_PURGE_ALERT;
+	}
+
+	struct Branch
+	{
+		int a, b;// from, to
+		double r;// nominal [ohm]
+		double tol;// factor of the resistance (tolerance and wear)
+		bool closed;
+		bool diode;// the current goes only from a to b, above vf
+		double vf;
+		double current;// result of the last step, from a to b [A]
+	};
+
+	struct Load
+	{
+		bool used;
+		int node;
+		double power;// [W] nominal
+		double tolPower;// factor
+		double vMin;// [V] below it the load is resistive (brownout), and drops out after the hold time
+		double tolVMin;// [V]
+		bool on;// switch or circuit breaker closed
+		bool dropped;// the electronics dropped out for low voltage
+		double underTime, restartTime;// [s]
+		double rated;// [A] the protection device; 0 = none
+		double tau, tolTau;// [s]
+		double heat;// [0, 1] of the protection device
+		bool tripped;
+		double shortR;// [ohm] fault: the load has a short (0 = no)
+		double current;// [A] result of the last step
+		double rFeed;// [ohm] feeder of the load (0 = the load sits on the bus)
+		double inrushK, inrushTau;// the current at the start of a load is this multiple of the steady one and decays with this time constant [s] (1 = none)
+		double onTime;// [s] since the load was switched on
+		bool wasOn;
+	};
+
+	struct Inverter
+	{
+		int bus, phase;
+		int load;// index of the load of its DC input
+		bool pwrOn;// INV PWR
+		bool acOn;// INV/AC BUS: the output is connected to the phase bus
+		bool latched;// tripped out by the sensor of the AC bus
+		double vSet;// [V]
+		double eff;
+		double noLoad;// [W]
+		double loadVA, pf;// of the phase bus
+		double vOut;// [V]
+		double iOut;// [A]
+		double overAcc, underAcc, ovl1Acc, ovl2Acc;// [s] of the sensor
+	};
+
+	struct AcBus
+	{
+		int mode;// AC_AUTO_TRIP, AC_MONITOR, AC_OFF
+		double overV, overT, underV, underT, ovl1I, ovl1T, ovl2I, ovl2T;
+		bool voltageAlarm, overloadAlarm;
+	};
+
+	class Eps
+	{
+	public:
+		FuelCell fc[3];
+		Branch br[BRANCH_COUNT];
+		Load load[MAX_LOADS];
+		Inverter inv[INVERTER_COUNT];
+		AcBus ac[AC_BUS_COUNT];
+		double volt[NODE_COUNT];// [V] result of the last step
+		bool converged;
+
+		Eps()
+		{
+			for (int k = 0; k < 3; k++)
+			{
+				FuelCell& f = fc[k];
+				f.on = false;
+				f.runTime = 0.0;
+				f.offset = 0.0;
+				f.degRate = FC_DEG_PER_AH;
+				f.ampHours = 0.0;
+				f.current = 0.0;
+				f.voltage = 0.0;
+				f.o2Used = f.h2Used = f.waterMade = 0.0;
+				f.fault = FC_FAULT_NONE;
+				f.faultTime = 0.0;
+			}
+			for (int k = 0; k < BRANCH_COUNT; k++)
+			{
+				br[k].tol = 1.0;
+				br[k].closed = false;
+				br[k].diode = false;
+				br[k].vf = 0.0;
+				br[k].current = 0.0;
+			}
+			for (int k = 0; k < 3; k++)
+			{
+				SetBranch( BR_FC_MAIN + k, N_FC1 + k, N_MNA + k, R_FC_MAIN, false, 0.0 );
+				SetBranch( BR_ESS_FC + k, N_FC1 + k, N_ESS1BC + k, R_ESS_FC, true, 0.0 );
+			}
+			SetBranch( BR_TIE_AB, N_MNA, N_MNB, R_TIE, false, 0.0 );
+			SetBranch( BR_TIE_BC, N_MNB, N_MNC, R_TIE, false, 0.0 );
+			SetBranch( BR_TIE_CA, N_MNC, N_MNA, R_TIE, false, 0.0 );
+			// ESS1BC from MNB and MNC, ESS2CA from MNC and MNA, ESS3AB from MNA and MNB
+			static const int SRC[3][2] = {{N_MNB, N_MNC}, {N_MNC, N_MNA}, {N_MNA, N_MNB}};
+			for (int e = 0; e < 3; e++)
+				for (int s = 0; s < 2; s++)
+					SetBranch( BR_ESS_MN + (2 * e) + s, SRC[e][s], N_ESS1BC + e, R_ESS_MN, true, VF_ESS_MN );
+			for (int k = 0; k < MAX_LOADS; k++) load[k].used = false;
+			loadCount = 0;
+			for (int k = 0; k < INVERTER_COUNT; k++)
+			{
+				Inverter& iv = inv[k];
+				iv.bus = k / 3;
+				iv.phase = k % 3;
+				iv.pwrOn = iv.acOn = iv.latched = false;
+				iv.vSet = INV_VOUT;
+				iv.eff = INV_EFF;
+				iv.noLoad = INV_NO_LOAD;
+				iv.loadVA = 0.0;
+				iv.pf = 0.9;
+				iv.vOut = iv.iOut = 0.0;
+				iv.overAcc = iv.underAcc = iv.ovl1Acc = iv.ovl2Acc = 0.0;
+				iv.load = AddLoad( N_MNA + iv.bus, 0.0, 0.0, INV_DROP_V );
+				load[iv.load].on = false;
+			}
+			for (int b = 0; b < AC_BUS_COUNT; b++) SetAcDefaults( ac[b] );
+			for (int n = 0; n < NODE_COUNT; n++) volt[n] = 0.0;
+			converged = true;
+		}
+
+		/** Adds a load to a bus or to an essential bus; returns its index (-1 if there is no room). */
+		int AddLoad( int node, double power, double rated = 0.0, double vMin = BUS_MIN_V, double tau = RPC_TAU )
+		{
+			if (loadCount >= MAX_LOADS) return -1;
+			Load& l = load[loadCount];
+			l.used = true;
+			l.node = node;
+			l.power = power;
+			l.tolPower = 1.0;
+			l.vMin = vMin;
+			l.tolVMin = 0.0;
+			l.on = true;
+			l.dropped = false;
+			l.underTime = l.restartTime = 0.0;
+			l.rated = rated;
+			l.tau = tau;
+			l.tolTau = 1.0;
+			l.heat = 0.0;
+			l.tripped = false;
+			l.shortR = 0.0;
+			l.current = 0.0;
+			l.rFeed = 0.0;
+			l.inrushK = 1.0;
+			l.inrushTau = 0.3;
+			l.onTime = 1.0e9;
+			l.wasOn = true;
+			return loadCount++;
+		}
+
+		int LoadCount( void ) const {return loadCount;}
+
+		/** A started, warm and connected vehicle: the cells on and ready, the switches FC/MAIN BUS closed, the ties open, the essential buses sourced. */
+		void StartNominal( void )
+		{
+			for (int k = 0; k < 3; k++)
+			{
+				fc[k].on = true;
+				fc[k].runTime = FC_START_TIME;
+				br[BR_FC_MAIN + k].closed = true;
+				br[BR_ESS_FC + k].closed = true;
+			}
+			for (int k = 0; k < 6; k++) br[BR_ESS_MN + k].closed = true;
+			for (int n = 0; n < NODE_COUNT; n++) volt[n] = 30.0;
+			Settle( 20 );
+		}
+
+		/** Sets the tolerances of the parts of this vehicle from its seed (all nominal when they are off); call after the loads are added. */
+		void ApplyTolerances( uint64_t seed, const disp::Mode& mode )
+		{
+			const bool on = mode.tolerances;
+			const double sc = mode.scale;
+			for (int k = 0; k < 3; k++)
+			{
+				const uint32_t base = disp::id::EPS_FC + (16u * static_cast<uint32_t>(k));
+				fc[k].offset = on ? disp::Abs( 0.0, SIGMA_FC_V, disp::Fixed( seed, base + TOL_FC_V ), sc ) : 0.0;
+				fc[k].degRate = on ? disp::Rel( FC_DEG_PER_AH, SIGMA_FC_DEG, disp::Fixed( seed, base + TOL_FC_DEG ), sc ) : FC_DEG_PER_AH;
+			}
+			for (int k = 0; k < BRANCH_COUNT; k++)
+				br[k].tol = on ? disp::Rel( 1.0, SIGMA_R, disp::Fixed( seed, disp::id::EPS_LINK + static_cast<uint32_t>(k) ), sc ) : 1.0;
+			for (int k = 0; k < loadCount; k++)
+			{
+				Load& l = load[k];
+				const uint32_t base = disp::id::EPS_LOAD + (4u * static_cast<uint32_t>(k));
+				l.tolPower = on ? disp::Rel( 1.0, SIGMA_LOAD, disp::Fixed( seed, base + TOL_LOAD_POWER ), sc ) : 1.0;
+				l.tolTau = on ? disp::Rel( 1.0, SIGMA_TAU, disp::Fixed( seed, base + TOL_LOAD_TAU ), sc ) : 1.0;
+				l.tolVMin = on ? disp::Abs( 0.0, SIGMA_VMIN, disp::Fixed( seed, base + TOL_LOAD_VMIN ), sc ) : 0.0;
+			}
+			for (int k = 0; k < INVERTER_COUNT; k++)
+			{
+				Inverter& iv = inv[k];
+				const uint32_t base = disp::id::EPS_INV + (16u * static_cast<uint32_t>(k));
+				iv.vSet = on ? disp::Abs( INV_VOUT, SIGMA_INV_V, disp::Fixed( seed, base + TOL_INV_V ), sc ) : INV_VOUT;
+				iv.eff = on ? disp::Rel( INV_EFF, SIGMA_INV_EFF, disp::Fixed( seed, base + TOL_INV_EFF ), sc ) : INV_EFF;
+				iv.noLoad = on ? disp::Rel( INV_NO_LOAD, SIGMA_INV_NOLOAD, disp::Fixed( seed, base + TOL_INV_NOLOAD ), sc ) : INV_NO_LOAD;
+			}
+			for (int b = 0; b < AC_BUS_COUNT; b++)
+			{
+				AcBus& a = ac[b];
+				SetAcDefaults( a );
+				if (!on) continue;
+				const uint32_t base = disp::id::EPS_ACBUS + (16u * static_cast<uint32_t>(b));
+				// the ranges of the manual, taken from limit to limit at 3 sigma
+				a.overV = disp::Abs( AC_OVER_V, AC_OVER_V_SPREAD / 3.0, disp::Fixed( seed, base + TOL_AC_OVER_V ), sc );
+				a.overT = disp::Abs( AC_OVER_T, AC_OVER_T_SPREAD / 3.0, disp::Fixed( seed, base + TOL_AC_OVER_T ), sc );
+				a.underV = disp::Abs( AC_UNDER_V, AC_UNDER_V_SPREAD / 3.0, disp::Fixed( seed, base + TOL_AC_UNDER_V ), sc );
+				a.underT = disp::Abs( AC_UNDER_T, AC_UNDER_T_SPREAD / 3.0, disp::Fixed( seed, base + TOL_AC_UNDER_T ), sc );
+				a.ovl1T = disp::Abs( AC_OVL1_T, AC_OVL1_T_SPREAD / 3.0, disp::Fixed( seed, base + TOL_AC_OVL1_T ), sc );
+				a.ovl2I = disp::Abs( AC_OVL2_I, AC_OVL2_I_SPREAD / 3.0, disp::Fixed( seed, base + TOL_AC_OVL2_I ), sc );
+				a.ovl2T = disp::Abs( AC_OVL2_T, AC_OVL2_T_SPREAD / 3.0, disp::Fixed( seed, base + TOL_AC_OVL2_T ), sc );
+			}
+		}
+
+		/** Purge of a fuel cell: the contaminants go out, the voltage of the stack comes back. */
+		void Purge( int cell )
+		{
+			fc[cell].ampHours = 0.0;
+		}
+
+		/** Cycling the AC BUS SNSR switch to OFF and back: the tripped inverters of the bus can be connected again, the alarms go out. */
+		void ResetAcSensor( int bus )
+		{
+			for (int p = 0; p < 3; p++)
+			{
+				Inverter& iv = inv[(3 * bus) + p];
+				iv.latched = false;
+				iv.overAcc = iv.underAcc = iv.ovl1Acc = iv.ovl2Acc = 0.0;
+			}
+			ac[bus].voltageAlarm = ac[bus].overloadAlarm = false;
+		}
+
+		/** Power of the load of a phase bus [VA] with its power factor (single-phase loads and the share of the three-phase ones). */
+		void SetAcLoad( int bus, int phase, double va, double pf = 0.9 )
+		{
+			Inverter& iv = inv[(3 * bus) + phase];
+			iv.loadVA = va;
+			iv.pf = pf;
+		}
+
+		/** Resets the protection device of a load (switch cycled). */
+		void ResetLoad( int k )
+		{
+			load[k].tripped = false;
+			load[k].heat = 0.0;
+		}
+
+		/**
+		 * One step of any length (the time acceleration makes it long): the network is quasi static, so the cost does not depend on dt, but the events
+		 * (a device that trips, the electronics that drop out, the timers of the AC sensors) are found and the step is cut at each of them,
+		 * so a fault that the real device clears in a millisecond does not make the whole step sag.
+		 */
+		void Step( double dt )
+		{
+			double left = dt;
+			for (int n = 0; (n < MAX_SUBSTEPS) && (left > 1.0e-9); n++)
+			{
+				UpdateInverters();
+				converged = Solve();
+				const double h = NextEvent( left );
+				Update( h );
+				left -= h;
+			}
+			if (left > 1.0e-9)
+			{
+				UpdateInverters();
+				converged = Solve();
+				Update( left );
+			}
+		}
+
+		/** Runs steps of 0.1 s with nothing changing (to settle the dynamics of the electronics after a change). */
+		void Settle( int steps )
+		{
+			for (int k = 0; k < steps; k++) Step( 0.1 );
+		}
+
+		// ---- results
+		double BusVoltage( int node ) const {return volt[node];}
+		double TerminalVoltage( int k ) const {return LoadTerminal( load[k], volt[load[k].node] );}// of the electronics of a load, after its feeder
+		double InrushMultiple( int k ) const {return InrushFactor( load[k] );}
+		double FuelCellCurrent( int k ) const {return fc[k].current;}
+		/** Power drawn by all the loads and the inverters [W]. */
+		double LoadPower( void ) const
+		{
+			double p = 0.0;
+			for (int k = 0; k < loadCount; k++) p += load[k].current * volt[load[k].node];
+			for (int n = 0; n < NODE_COUNT; n++) p += GMIN * volt[n] * volt[n];// the leakage of the buses
+			return p;
+		}
+		/** Power lost in the feeders of the loads [W] (the current squared by the resistance of each). */
+		double FeederLoss( void ) const
+		{
+			double p = 0.0;
+			for (int k = 0; k < loadCount; k++) p += load[k].current * load[k].current * load[k].rFeed;
+			return p;
+		}
+		/** Power lost in the connections of the network: fuel cells to buses, ties, essential buses [W] (cables and contactors, and the drop of the diodes). */
+		double BranchLoss( void ) const
+		{
+			double p = 0.0;
+			for (int k = 0; k < BRANCH_COUNT; k++)
+			{
+				if (!br[k].closed) continue;
+				p += br[k].current * br[k].current * br[k].r * br[k].tol;
+				if (br[k].diode) p += fabs( br[k].current ) * br[k].vf;
+			}
+			return p;
+		}
+		/** Power generated by the fuel cells [W]. */
+		double GeneratedPower( void ) const
+		{
+			double p = 0.0;
+			for (int k = 0; k < 3; k++) p += fc[k].current * fc[k].voltage;
+			return p;
+		}
+		/** Number of phases of an AC bus that have power (3: all, 2: the three-phase loads work on two phases (JSC 3.3.2.1), less: they do not). */
+		int LivePhases( int bus ) const
+		{
+			int n = 0;
+			for (int p = 0; p < 3; p++)
+				if (inv[(3 * bus) + p].acOn && (inv[(3 * bus) + p].vOut > 100.0)) n++;
+			return n;
+		}
+		/** Alarms of the buses (C/W and SM ALERT of JSC 3.3.1.1). */
+		bool MainBusUndervolts( void ) const {return (volt[N_MNA] < BUS_UNDERVOLT_CW) || (volt[N_MNB] < BUS_UNDERVOLT_CW) || (volt[N_MNC] < BUS_UNDERVOLT_CW);}
+		bool SmAlertVoltage( void ) const
+		{
+			return (volt[N_MNA] <= BUS_SM_ALERT) || (volt[N_MNB] <= BUS_SM_ALERT) || (volt[N_MNC] <= BUS_SM_ALERT)
+				|| (volt[N_ESS1BC] < ESS_SM_ALERT) || (volt[N_ESS2CA] < ESS_SM_ALERT) || (volt[N_ESS3AB] < ESS_SM_ALERT);
+		}
+
+	private:
+		int loadCount;
+
+		void SetBranch( int k, int a, int b, double r, bool diode, double vf )
+		{
+			br[k].a = a;
+			br[k].b = b;
+			br[k].r = r;
+			br[k].diode = diode;
+			br[k].vf = vf;
+		}
+
+		static void SetAcDefaults( AcBus& a )
+		{
+			a.mode = AC_AUTO_TRIP;
+			a.overV = AC_OVER_V;
+			a.overT = AC_OVER_T;
+			a.underV = AC_UNDER_V;
+			a.underT = AC_UNDER_T;
+			a.ovl1I = AC_OVL1_I;
+			a.ovl1T = AC_OVL1_T;
+			a.ovl2I = AC_OVL2_I;
+			a.ovl2T = AC_OVL2_T;
+			a.voltageAlarm = a.overloadAlarm = false;
+		}
+
+		static double BranchCurrent( const Branch& b, double va, double vb )
+		{
+			if (!b.closed) return 0.0;
+			const double r = b.r * b.tol;
+			if (!b.diode) return (va - vb) / r;
+			const double d = va - vb - b.vf;
+			const double x = d / DIODE_SOFT;
+			return (x > 30.0) ? (d / r) : (DIODE_SOFT / r * log1p( exp( x ) ));
+		}
+
+		/** Multiple of the steady current that a load draws just after its start (a motor): 1 + (K - 1) exp(-t / tau). */
+		static double InrushFactor( const Load& l )
+		{
+			if (l.inrushK <= 1.0) return 1.0;
+			return 1.0 + ((l.inrushK - 1.0) * exp( -l.onTime / l.inrushTau ));
+		}
+
+		/** Current of the electronics of a load (without a short) at the voltage of its bus: constant power above its minimum voltage, resistive below
+		 *  (a brownout); the feeder sits between the bus and the load, so the constant power load sees the voltage after its drop (the root of
+		 *  v_t = v - R p / v_t). */
+		static double LoadBase( const Load& l, double v )
+		{
+			if (!l.used || !l.on || l.tripped || l.dropped) return 0.0;
+			const double vm = l.vMin + l.tolVMin;
+			const double p = l.power * l.tolPower * InrushFactor( l );
+			const double r = l.rFeed;
+			if (r <= 0.0) return (v >= vm) ? (p / v) : (p * v / (vm * vm));
+			const double d = (v * v) - (4.0 * r * p);
+			const double ic = (d > 0.0) ? ((v - sqrt( d )) / (2.0 * r)) : (v / (2.0 * r));// no root: the voltage collapses, the current is the largest the feeder carries
+			if ((v - (r * ic)) >= vm) return ic;
+			return p * v / ((vm * vm) + (r * p));
+		}
+
+		/** Voltage at the terminals of the electronics of a load (after the feeder). */
+		static double LoadTerminal( const Load& l, double v )
+		{
+			return v - (l.rFeed * LoadBase( l, v ));
+		}
+
+		/** Current that a load draws at the voltage of its bus. */
+		static double LoadCurrent( const Load& l, double v )
+		{
+			if (!l.used || !l.on || l.tripped) return 0.0;
+			double i = LoadBase( l, v );
+			if (l.shortR > 0.0) i += v / (l.shortR + l.rFeed);
+			return i;
+		}
+
+		/** Slope of the current of a load for the Jacobian: the secant (positive) above the minimum voltage, where a constant power load has a negative one. */
+		static double LoadSlope( const Load& l, double v )
+		{
+			if (!l.used || !l.on || l.tripped) return 0.0;
+			double s = 0.0;
+			if (!l.dropped)
+			{
+				const double vm = l.vMin + l.tolVMin;
+				const double p = l.power * l.tolPower * InrushFactor( l );
+				if (l.rFeed > 0.0) s = LoadBase( l, v ) / ((v > 1.0) ? v : 1.0);
+				else s = (v >= vm) ? (p / (v * v)) : (p / (vm * vm));
+			}
+			if (l.shortR > 0.0) s += 1.0 / (l.shortR + l.rFeed);
+			return s;
+		}
+
+		/** Sum of the currents out of each node; withDevices false leaves out the fuel cells and the loads (their slopes are given in the Jacobian apart). */
+		void Residual( const double* v, double* f, bool withDevices = true ) const
+		{
+			for (int n = 0; n < NODE_COUNT; n++) f[n] = GMIN * v[n];
+			for (int k = 0; k < BRANCH_COUNT; k++)
+			{
+				const double i = BranchCurrent( br[k], v[br[k].a], v[br[k].b] );
+				f[br[k].a] += i;
+				f[br[k].b] -= i;
+			}
+			if (!withDevices) return;
+			for (int k = 0; k < 3; k++) f[N_FC1 + k] -= FcCurrent( fc[k], v[N_FC1 + k] );
+			for (int k = 0; k < loadCount; k++) f[load[k].node] += LoadCurrent( load[k], v[load[k].node] );
+		}
+
+		static double Norm( const double* f )
+		{
+			double m = 0.0;
+			for (int n = 0; n < NODE_COUNT; n++) m = (fabs( f[n] ) > m) ? fabs( f[n] ) : m;
+			return m;
+		}
+
+		/** Gauss elimination with partial pivoting; false if the matrix is singular. */
+		static bool LinearSolve( double a[NODE_COUNT][NODE_COUNT], double* x )
+		{
+			for (int c = 0; c < NODE_COUNT; c++)
+			{
+				int p = c;
+				for (int r = c + 1; r < NODE_COUNT; r++)
+					if (fabs( a[r][c] ) > fabs( a[p][c] )) p = r;
+				if (fabs( a[p][c] ) < 1.0e-14) return false;
+				if (p != c)
+				{
+					for (int k = 0; k < NODE_COUNT; k++)
+					{
+						const double t = a[c][k];
+						a[c][k] = a[p][k];
+						a[p][k] = t;
+					}
+					const double t = x[c];
+					x[c] = x[p];
+					x[p] = t;
+				}
+				for (int r = c + 1; r < NODE_COUNT; r++)
+				{
+					const double m = a[r][c] / a[c][c];
+					if (m == 0.0) continue;
+					for (int k = c; k < NODE_COUNT; k++) a[r][k] -= m * a[c][k];
+					x[r] -= m * x[c];
+				}
+			}
+			for (int r = NODE_COUNT - 1; r >= 0; r--)
+			{
+				double s = x[r];
+				for (int k = r + 1; k < NODE_COUNT; k++) s -= a[r][k] * x[k];
+				x[r] = s / a[r][r];
+			}
+			return true;
+		}
+
+		/** Newton iteration from the voltages in v (secant Jacobian of the loads, full step first and then halves); returns the largest residual [A]. */
+		double Newton( double* v ) const
+		{
+			double f[NODE_COUNT], f0[NODE_COUNT], f2[NODE_COUNT], J[NODE_COUNT][NODE_COUNT], dx[NODE_COUNT], vt[NODE_COUNT];
+			for (int n = 0; n < NODE_COUNT; n++) v[n] = (v[n] > V_MAX) ? V_MAX : ((v[n] < 0.0) ? 0.0 : v[n]);
+			Residual( v, f );
+			double norm = Norm( f );
+			for (int it = 0; it < 100; it++)
+			{
+				if (norm < 1.0e-7) break;
+				Residual( v, f0, false );
+				for (int j = 0; j < NODE_COUNT; j++)
+				{
+					const double h = 1.0e-5;
+					const double keep = v[j];
+					v[j] = keep + h;
+					Residual( v, f2, false );
+					v[j] = keep;
+					for (int i = 0; i < NODE_COUNT; i++) J[i][j] = (f2[i] - f0[i]) / h;
+				}
+				for (int k = 0; k < 3; k++) J[N_FC1 + k][N_FC1 + k] += FcSlope( fc[k], v[N_FC1 + k] );
+				for (int k = 0; k < loadCount; k++) J[load[k].node][load[k].node] += LoadSlope( load[k], v[load[k].node] );
+				for (int n = 0; n < NODE_COUNT; n++) J[n][n] += J_REG;
+				for (int i = 0; i < NODE_COUNT; i++) dx[i] = -f[i];
+				if (!LinearSolve( J, dx )) break;
+				// the full step first (a bus with no source goes to zero in one step: a constant power load has a residual that grows on the way)
+				double step = 1.0;
+				bool better = false;
+				for (int ls = 0; ls < 10; ls++)
+				{
+					for (int i = 0; i < NODE_COUNT; i++)
+					{
+						vt[i] = v[i] + (step * dx[i]);
+						if (vt[i] < 0.0) vt[i] = 0.0;
+						if (vt[i] > V_MAX) vt[i] = V_MAX;
+					}
+					Residual( vt, f2 );
+					if (Norm( f2 ) < norm)
+					{
+						better = true;
+						break;
+					}
+					step *= 0.5;
+				}
+				if (!better) break;
+				for (int i = 0; i < NODE_COUNT; i++)
+				{
+					v[i] = vt[i];
+					f[i] = f2[i];
+				}
+				norm = Norm( f );
+			}
+			return norm;
+		}
+
+		/** Solves the node voltages: from the last solution first, then from other starts (after a switch or a fault the last one can be far); true if it converged. */
+		bool Solve( void )
+		{
+			static const double STARTS[] = {-1.0, 30.0, 0.0, 22.0, 36.0};// -1: the last solution
+			double best[NODE_COUNT];
+			double bestNorm = 1.0e30;
+			for (const double st : STARTS)
+			{
+				double v[NODE_COUNT];
+				for (int n = 0; n < NODE_COUNT; n++) v[n] = (st < 0.0) ? volt[n] : st;
+				const double norm = Newton( v );
+				if (norm < bestNorm)
+				{
+					bestNorm = norm;
+					for (int n = 0; n < NODE_COUNT; n++) best[n] = v[n];
+				}
+				if (bestNorm < 1.0e-4) break;
+			}
+			for (int n = 0; n < NODE_COUNT; n++) volt[n] = best[n];
+			return bestNorm < 1.0e-4;
+		}
+
+		/** Time to the next event with the state of the last solution [s], at most `left`: a protection device that trips, a load that drops out or comes back, a timer of an AC sensor. */
+		double NextEvent( double left ) const
+		{
+			double t = left;
+			for (int k = 0; k < loadCount; k++)
+			{
+				const Load& l = load[k];
+				if (!l.used || !l.on || l.tripped) continue;
+				const double v = volt[l.node];
+				if (l.rated > 0.0)
+				{
+					const double r = LoadCurrent( l, v ) / (l.rated * InrushFactor( l ));// the protection lets the starting current of a motor pass
+					if (r > PICKUP)
+					{
+						const double te = (1.0 - l.heat) * l.tau * l.tolTau / ((r * r) - (PICKUP * PICKUP));
+						if (te < t) t = te;
+					}
+				}
+				const double vm = l.vMin + l.tolVMin;
+				const double vt = LoadTerminal( l, v );
+				if ((l.inrushK > 1.0) && (l.onTime < (INRUSH_END * l.inrushTau)) && (INRUSH_SUBSTEP < t)) t = INRUSH_SUBSTEP;
+				if (!l.dropped)
+				{
+					if (vt < vm)
+					{
+						const double te = LOAD_HOLD - l.underTime;
+						if (te < t) t = te;
+					}
+				}
+				else if (vt >= (vm + LOAD_RESTART_MARGIN))
+				{
+					const double te = LOAD_RESTART_DELAY - l.restartTime;
+					if (te < t) t = te;
+				}
+			}
+			for (int k = 0; k < INVERTER_COUNT; k++)
+			{
+				const Inverter& iv = inv[k];
+				const AcBus& a = ac[iv.bus];
+				if (!iv.acOn || (iv.vOut <= 1.0) || (a.mode == AC_OFF)) continue;
+				if (iv.vOut > a.overV) t = fmin( t, a.overT - iv.overAcc );
+				if (iv.vOut < a.underV) t = fmin( t, a.underT - iv.underAcc );
+				if (iv.iOut > a.ovl1I) t = fmin( t, a.ovl1T - iv.ovl1Acc );
+				if (iv.iOut > a.ovl2I) t = fmin( t, a.ovl2T - iv.ovl2Acc );
+			}
+			return (t < MIN_SUBSTEP) ? ((left < MIN_SUBSTEP) ? left : MIN_SUBSTEP) : t;
+		}
+
+		/** The AC side: the output of each inverter from the voltage of its main bus, and its DC power from the load of its phase bus. */
+		void UpdateInverters( void )
+		{
+			for (int k = 0; k < INVERTER_COUNT; k++)
+			{
+				Inverter& iv = inv[k];
+				Load& l = load[iv.load];
+				const double vdc = volt[N_MNA + iv.bus];
+				l.on = iv.pwrOn;
+				double vout = 0.0;
+				if (iv.pwrOn && (vdc > INV_DROP_V)) vout = iv.vSet * ((vdc >= INV_REG_MIN) ? 1.0 : (vdc / INV_REG_MIN));
+				iv.vOut = vout;
+				const bool connected = iv.acOn && (vout > 1.0);
+				const double pAc = connected ? (iv.loadVA * iv.pf) : 0.0;
+				iv.iOut = connected ? (iv.loadVA / vout) : 0.0;
+				l.power = (pAc / iv.eff) + iv.noLoad;
+				l.tolPower = 1.0;
+			}
+		}
+
+		void Update( double dt )
+		{
+			// fuel cells
+			for (int k = 0; k < 3; k++)
+			{
+				FuelCell& f = fc[k];
+				f.voltage = volt[N_FC1 + k];
+				f.current = FcCurrent( f, f.voltage );
+				if (f.on) f.runTime += dt;
+				if (f.on && (f.fault != FC_FAULT_NONE)) f.faultTime += dt;
+				f.ampHours += f.current * dt / 3600.0;
+				f.o2Used += f.current * FC_O2_PER_AMP * dt / 3600.0;
+				f.h2Used += f.current * FC_H2_PER_AMP * dt / 3600.0;
+				f.waterMade += f.current * (FC_O2_PER_AMP + FC_H2_PER_AMP) * dt / 3600.0;
+			}
+			for (int k = 0; k < BRANCH_COUNT; k++) br[k].current = BranchCurrent( br[k], volt[br[k].a], volt[br[k].b] );
+			// loads: current, protection device, brownout of the electronics
+			for (int k = 0; k < loadCount; k++)
+			{
+				Load& l = load[k];
+				const double v = volt[l.node];
+				const bool active = l.on && (l.power > 0.0);// a motor that starts: the switch closes or its power rises from nothing
+				if (active && !l.wasOn) l.onTime = 0.0;
+				else if (l.onTime < 1.0e8) l.onTime += dt;
+				l.wasOn = active;
+				l.current = LoadCurrent( l, v );
+				const double vt = LoadTerminal( l, v );
+				if (l.rated > 0.0)
+				{
+					const double r = l.current / (l.rated * InrushFactor( l ));
+					if (r > PICKUP) l.heat += dt * ((r * r) - (PICKUP * PICKUP)) / (l.tau * l.tolTau);
+					else l.heat -= dt * PROTECTOR_COOL;
+					if (l.heat < 0.0) l.heat = 0.0;
+					if (l.heat >= 1.0) l.tripped = true;
+				}
+				if (l.on && !l.tripped)
+				{
+					const double vm = l.vMin + l.tolVMin;
+					if (!l.dropped)
+					{
+						if (vt < vm)
+						{
+							l.underTime += dt;
+							if (l.underTime >= LOAD_HOLD)
+							{
+								l.dropped = true;
+								l.restartTime = 0.0;
+							}
+						}
+						else
+						{
+							l.underTime = 0.0;
+						}
+					}
+					else
+					{
+						if (vt >= (vm + LOAD_RESTART_MARGIN))
+						{
+							l.restartTime += dt;
+							if (l.restartTime >= LOAD_RESTART_DELAY)
+							{
+								l.dropped = false;
+								l.underTime = 0.0;
+							}
+						}
+						else
+						{
+							l.restartTime = 0.0;
+						}
+					}
+				}
+			}
+			// sensors of the AC buses
+			for (int k = 0; k < INVERTER_COUNT; k++)
+			{
+				Inverter& iv = inv[k];
+				AcBus& a = ac[iv.bus];
+				if (!iv.acOn || (iv.vOut <= 1.0))
+				{
+					iv.overAcc = iv.underAcc = iv.ovl1Acc = iv.ovl2Acc = 0.0;
+					continue;
+				}
+				iv.overAcc = (iv.vOut > a.overV) ? (iv.overAcc + dt) : 0.0;
+				iv.underAcc = (iv.vOut < a.underV) ? (iv.underAcc + dt) : 0.0;
+				iv.ovl1Acc = (iv.iOut > a.ovl1I) ? (iv.ovl1Acc + dt) : 0.0;
+				iv.ovl2Acc = (iv.iOut > a.ovl2I) ? (iv.ovl2Acc + dt) : 0.0;
+				const bool over = iv.overAcc >= a.overT;
+				const bool ovl = (iv.ovl1Acc >= a.ovl1T) || (iv.ovl2Acc >= a.ovl2T);
+				if (a.mode == AC_OFF) continue;
+				if (over || (iv.underAcc >= a.underT)) a.voltageAlarm = true;
+				if (ovl) a.overloadAlarm = true;
+				if ((a.mode == AC_AUTO_TRIP) && (over || ovl))
+				{
+					iv.acOn = false;
+					iv.latched = true;
+				}
+			}
+		}
+	};
+}
+
+
+#endif// _EPSMODEL_H_

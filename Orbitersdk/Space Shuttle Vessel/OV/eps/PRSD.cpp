@@ -338,8 +338,46 @@ namespace eps
 		return;
 	}
 
+	void PRSD::ConsumeReactants( double o2kg, double h2kg )
+	{
+		auto take = []( vector<double>& m, double g )
+		{
+			double total = 0.0;
+			for (double x : m) total += x;
+			if ((g <= 0.0) || (total <= 0.0)) return;
+			const double f = (g >= total) ? 1.0 : (g / total);
+			for (double& x : m) x -= x * f;
+		};
+		take( O2mass, o2kg * 1000.0 );
+		take( H2mass, h2kg * 1000.0 );
+	}
+
+	bool PRSD::HasReactants( void ) const
+	{
+		double o2 = 0.0, h2 = 0.0;
+		for (double x : O2mass) o2 += x;
+		for (double x : H2mass) h2 += x;
+		return (o2 > 1.0) && (h2 > 1.0);
+	}
+
 	bool PRSD::OnParseLine( const char* line )
 	{
+		// the mass of the reactants in each tank [g]
+		const bool isO2 = !_strnicmp( line, "O2_MASS ", 8 ), isH2 = !_strnicmp( line, "H2_MASS ", 8 );
+		if (isO2 || isH2)
+		{
+			vector<double>& m = isO2 ? O2mass : H2mass;
+			const char* p = line + 8;
+			for (size_t i = 0; i < m.size(); i++)
+			{
+				char* end = NULL;
+				const double v = strtod( p, &end );
+				if (end == p) break;
+				p = end;
+				m[i] = (v < 0.0) ? 0.0 : v;
+			}
+			return true;
+		}
 		return vman.OnParseLine( line );
 		/*char cbuf[16];
 
@@ -383,6 +421,15 @@ namespace eps
 	void PRSD::OnSaveState( FILEHANDLE scn ) const
 	{
 		vman.OnSaveState( scn );
+
+		char buf[256];
+		for (int r = 0; r < 2; r++)
+		{
+			const vector<double>& m = (r == 0) ? O2mass : H2mass;
+			int n = 0;
+			for (size_t i = 0; (i < m.size()) && (n < static_cast<int>(sizeof( buf )) - 16); i++) n += sprintf_s( buf + n, sizeof( buf ) - n, "%.1f ", m[i] );
+			oapiWriteScenario_string( scn, (r == 0) ? "O2_MASS" : "H2_MASS", buf );
+		}
 
 		/*char cbuf[16];
 		char cbuf2[64];

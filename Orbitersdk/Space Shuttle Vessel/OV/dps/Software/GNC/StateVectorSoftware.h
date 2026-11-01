@@ -43,6 +43,8 @@ Date         Developer
 #define _STATEVECTORSOFTWARE_H_
 
 #include "../SimpleGPCSoftware.h"
+#include "../../../RelNavFilter.h"
+#include <discsignals.h>
 
 namespace dps
 {
@@ -85,6 +87,8 @@ public:
 
 	void GetCurrentStateVectorsM50(VECTOR3& pos, VECTOR3& vel) const;
 	VECTOR3 GetPositionAtT0() const;
+	/** A mark of the COAS (ATT REF pushbutton): the crew keeps the target on the reticle; the line of sight of the COAS is a measurement of the filter (item 14 of REL NAV). */
+	void COASMark( void );
 
 	//OPS2
 	void ONORBIT_PREDICT(VECTOR3 R_PRED_INIT, VECTOR3 V_PRED_INIT, double T_PRED_INIT, double T_PRED_FINAL, int GMOP, int GMDP, bool DMP, bool VMP, int ATMP, double PRED_STEP, VECTOR3 &R_PRED_FINAL, VECTOR3 &V_PRED_FINAL) const;
@@ -114,6 +118,16 @@ private:
 	//REL NAV
 	void REL_EXEC();
 	void REL_MO_PAR();
+	void RELNAV_FILTER();
+	void KU_DESIGNATE();
+	//Rendezvous navigation filter (RelNavFilter.h)
+	void InitTargetFilter();
+	void PushFilterToPropagated();
+	void OrbiterStateSI( relnav::State& s ) const;
+	VECTOR3 LocalToM50( const VECTOR3& local ) const;
+	bool TargetLosLocal( VECTOR3& los, double& range ) const;
+	void ApplyAngles( int sensor, const VECTOR3& los50, double sigma, bool forced );
+	int OverrideOf( int row ) const {return ovrd[row];}
 
 	//OPS3
 	void CENTRAL(VECTOR3 R, VECTOR3 &ACCEL, double &R_INV) const;
@@ -126,6 +140,24 @@ private:
 	double T_RESET;
 	VECTOR3 R_TV_RESET, V_TV_RESET;
 	bool FILT_UPDATE;
+	//Target vector: update of the propagated vector by the filter
+	bool TV_FILT_UPDATE;
+	relnav::Filter flt;
+	relnav::Noise noise;
+	double curSimt;
+	double lastFltT;
+	double lastStT;// [s] last measurement of the star tracker
+	double lastUpdatePos, lastUpdateVel;// [m], [m/s] size of the last correction of the filter
+	bool measEna, kuEna, stEna, rrEna, coasEna, fltUpdateAuto;// MEAS (3), KU ANT (2), S TRK (12), RR (13), COAS (14), FLTR UPDATE (15) of the display
+	int ovrd[4];// edit override of the rows RNG/R-dot (17-19), V/EL/Y (20-22), H/AZ/X (23-25), GPS (42-44): 0 AUT, 1 INH, 2 FOR
+	struct SensorStat {double resid, ratio; int acc, rej;};
+	SensorStat stat[4];// RNG, R-dot, V/EL/Y, H/AZ/X
+	double rrRange, rrRate, rrEl, rrAz;// last radar data (m, m/s, deg)
+	bool rrData;
+	double coasX, coasY;// [deg] last mark of the COAS
+	discsignals::DiscOutPort dopKuDesEl, dopKuDesAz, dopKuDesValid;
+	discsignals::DiscInPort dipPtgInh, dipPtgOvrd;// SPEC 201 GPC PTG INH and OVRD (the enable follows the item 2 of the REL NAV display)
+	discsignals::DiscInPort dipKuValid, dipKuRange, dipKuRate, dipKuAz, dipKuEl, dipZStDoorOpen;
 
 	//Liftoff state vector in M50 coordinate for OPS 1 PEG-4
 	VECTOR3 R_M50_AT_LIFTOFF;

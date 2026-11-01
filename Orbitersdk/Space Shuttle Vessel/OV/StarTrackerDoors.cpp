@@ -27,6 +27,7 @@ StarTrackerDoors::~StarTrackerDoors( void )
 
 void StarTrackerDoors::Realize( void )
 {
+	ZDoorOpen.Connect( BundleManager()->CreateBundle( "ST_DOORS_STATE", 4 ), 0 );
 	DiscreteBundle* pBundle = BundleManager()->CreateBundle( "STAR_TRACKER_DOORS_FMC", 16 );
 	STAR_TRACKER_Y_DOOR_CLS_1.Connect( pBundle, 0 );
 	STAR_TRACKER_Y_DOOR_CLS_2.Connect( pBundle, 1 );
@@ -110,6 +111,8 @@ void StarTrackerDoors::DefineAnimations( void )
 
 void StarTrackerDoors::SetIndications( void )
 {
+	if (Zpos == 1.0) ZDoorOpen.SetLine();
+	else ZDoorOpen.ResetLine();
 	if (Zpos == 0.0)// CL
 	{
 		STAR_TRACKER_Z_DOOR_CLS_1.SetLine();

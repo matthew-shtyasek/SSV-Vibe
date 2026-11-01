@@ -20,6 +20,7 @@ Date         Developer
 #include "CircuitBreaker.h"
 #include "../Atlantis.h"
 #include "../ParameterValues.h"
+#include "../EPSLines.h"
 #include "vc_defs.h"
 #include "../meshres_vc_r1.h"
 
@@ -927,6 +928,70 @@ namespace vc
 		pH2TK1HeatersB->ConnectPort( 2, pBundle, 0 );
 		pH2TK2HeatersB->ConnectPort( 2, pBundle, 1 );
 		pH2TK3HeatersB->ConnectPort( 2, pBundle, 2 );
+
+		// the switches and talkbacks of the electrical power system (eps::PowerSystem)
+		using namespace epslines;
+		DiscreteBundle* swb[SW_BUNDLES];
+		DiscreteBundle* tbb[TB_BUNDLES];
+		for (int b = 0; b < SW_BUNDLES; b++)
+		{
+			char name[32];
+			sprintf_s( name, sizeof( name ), "%s%d", SW_BUNDLE_NAME, b );
+			swb[b] = STS()->BundleManager()->CreateBundle( name, LINES_PER_BUNDLE );
+		}
+		for (int b = 0; b < TB_BUNDLES; b++)
+		{
+			char name[32];
+			sprintf_s( name, sizeof( name ), "%s%d", TB_BUNDLE_NAME, b );
+			tbb[b] = STS()->BundleManager()->CreateBundle( name, LINES_PER_BUNDLE );
+		}
+		// momentary switches: down (position 0) and up (position 2) each have a line
+		auto pulse3 = [&]( StdSwitch3* s, int lineDown, int lineUp )
+		{
+			s->ConnectPort( 0, swb[BundleOf( lineDown )], LineOf( lineDown ) );
+			s->ConnectPort( 2, swb[BundleOf( lineUp )], LineOf( lineUp ) );
+		};
+		auto pulseL = [&]( LockableLever3* s, int lineDown, int lineUp )
+		{
+			s->ConnectPort( 0, swb[BundleOf( lineDown )], LineOf( lineDown ) );
+			s->ConnectPort( 2, swb[BundleOf( lineUp )], LineOf( lineUp ) );
+		};
+		LockableLever3* fcBus[3] = {pFCMainBusA, pFCMainBusB, pFCMainBusC};
+		StdSwitch3* tie[3] = {pMNBusTieA, pMNBusTieB, pMNBusTieC};
+		StdSwitch3* invPwr[3] = {pInvPwr1, pInvPwr2, pInvPwr3};
+		StdSwitch3* invAc[3] = {pInvACBus1, pInvACBus2, pInvACBus3};
+		StdSwitch3* snsr[3] = {pACBusSnsr1, pACBusSnsr2, pACBusSnsr3};
+		StdSwitch2* essFc[3] = {pEssBusSourceFC1, pEssBusSourceFC2, pEssBusSourceFC3};
+		StdSwitch2* essMn[3] = {pEssBusSourceMNBC, pEssBusSourceMNCA, pEssBusSourceMNAB};
+		LockableLever3* cell[3] = {pFuelCell1, pFuelCell2, pFuelCell3};
+		CircuitBreaker* acContr[9] = {pAC_CONTR_AC1_A, pAC_CONTR_AC1_B, pAC_CONTR_AC1_C, pAC_CONTR_AC2_A, pAC_CONTR_AC2_B, pAC_CONTR_AC2_C, pAC_CONTR_AC3_A, pAC_CONTR_AC3_B, pAC_CONTR_AC3_C};
+		StandardTalkback2* tbFcBus[3] = {pFCMainBusATB, pFCMainBusBTB, pFCMainBusCTB};
+		StandardTalkback2* tbTie[3] = {pMNBusTieATB, pMNBusTieBTB, pMNBusTieCTB};
+		StandardTalkback2* tbInvPwr[3] = {pInvPwr1TB, pInvPwr2TB, pInvPwr3TB};
+		StandardTalkback2* tbInvAc[3] = {pInvACBus1TB, pInvACBus2TB, pInvACBus3TB};
+		StandardTalkback2* tbReady[3] = {pFuelCellReadyForLoad1, pFuelCellReadyForLoad2, pFuelCellReadyForLoad3};
+		StandardTalkback2* tbCoolant[3] = {pFuelCellCoolantPumpdP1, pFuelCellCoolantPumpdP2, pFuelCellCoolantPumpdP3};
+		for (int k = 0; k < 3; k++)
+		{
+			pulseL( fcBus[k], SW_FCBUS_OFF + k, SW_FCBUS_ON + k );
+			pulse3( tie[k], SW_TIE_OFF + k, SW_TIE_ON + k );
+			pulse3( invPwr[k], SW_INVPWR_OFF + k, SW_INVPWR_ON + k );
+			pulse3( invAc[k], SW_INVAC_OFF + k, SW_INVAC_ON + k );
+			snsr[k]->ConnectPort( 0, swb[BundleOf( SW_SNSR_MONITOR + k )], LineOf( SW_SNSR_MONITOR + k ) );
+			snsr[k]->ConnectPort( 1, swb[BundleOf( SW_SNSR_OFF + k )], LineOf( SW_SNSR_OFF + k ) );
+			snsr[k]->ConnectPort( 2, swb[BundleOf( SW_SNSR_AUTO + k )], LineOf( SW_SNSR_AUTO + k ) );
+			essFc[k]->ConnectPort( 1, swb[BundleOf( SW_ESS_FC + k )], LineOf( SW_ESS_FC + k ) );
+			essMn[k]->ConnectPort( 1, swb[BundleOf( SW_ESS_MN + k )], LineOf( SW_ESS_MN + k ) );
+			pulseL( cell[k], SW_FC_STOP + k, SW_FC_START + k );
+
+			tbFcBus[k]->SetInput( tbb[BundleOf( TBL_FCBUS + k )], LineOf( TBL_FCBUS + k ), TB_ON );
+			tbTie[k]->SetInput( tbb[BundleOf( TBL_TIE + k )], LineOf( TBL_TIE + k ), TB_ON );
+			tbInvPwr[k]->SetInput( tbb[BundleOf( TBL_INVPWR_OFF + k )], LineOf( TBL_INVPWR_OFF + k ), TB_OFF );
+			tbInvAc[k]->SetInput( tbb[BundleOf( TBL_INVAC + k )], LineOf( TBL_INVAC + k ), TB_ON );
+			tbReady[k]->SetInput( tbb[BundleOf( TBL_READY + k )], LineOf( TBL_READY + k ), TB_GRAY );
+			tbCoolant[k]->SetInput( tbb[BundleOf( TBL_COOLANT + k )], LineOf( TBL_COOLANT + k ), TB_GRAY );
+		}
+		for (int k = 0; k < 9; k++) acContr[k]->Connect( swb[BundleOf( CB_AC_CONTR + k )], LineOf( CB_AC_CONTR + k ) );
 
 		AtlantisPanel::Realize();
 		return;

@@ -1,3 +1,4 @@
+// Propellant valves of the OMS and RCS: valve motors and talkbacks of the panels O7 and O8, and the source of the propellant of every jet (see RCSValves.h).
 #include "RCSFeed.h"
 #include "Atlantis.h"
 #include <cstdio>
@@ -41,6 +42,14 @@ void RCSFeed::Realize()
 			tbOpen[sw].Connect( pTbBundle, LineOpen( sw ) );
 		}
 	}
+}
+
+int RCSFeed::MovingValves( int bus ) const
+{
+	int n = 0;
+	for (int sw = bus; sw < SW_COUNT; sw += 3)
+		if (HasValve( sw ) && (valve[sw] > 0.001) && (valve[sw] < 0.999)) n++;
+	return n;
 }
 
 int RCSFeed::GetSwitchPosition( int sw ) const

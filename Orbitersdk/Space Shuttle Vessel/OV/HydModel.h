@@ -147,6 +147,7 @@ namespace hydmodel
 		double env = AMBIENT;// [F] temperature of the surroundings of the lines
 		bool heater = false;// the heaters of the lines and of the vent are on
 		bool circOn = false;// HYD CIRC PUMP switch in ON
+		double circFactor = 1.0;// [0, 1] speed of the pump with the voltage of its bus (the flow, and so the heat that it carries, follow it)
 		bool circGpc = false;// HYD CIRC PUMP switch in GPC
 		bool circAllowed = true;// no other pump is running in GPC (the software starts only one at a time)
 		double circMaxRun = CIRC_MAX_RUN;// [s] longest run in GPC
@@ -371,7 +372,7 @@ namespace hydmodel
 		{
 			// a pump that runs takes the heat of the Freon loops
 			const double target = s.circ ? CIRC_FREON_TEMP : in.env;
-			s.hyd += (target - s.hyd) * (dt / (s.circ ? CIRC_HEAT_TAU : HYD_STOPPED_TAU));
+			s.hyd += (target - s.hyd) * (dt / (s.circ ? (CIRC_HEAT_TAU / ((in.circFactor > 0.05) ? in.circFactor : 0.05)) : HYD_STOPPED_TAU));
 			s.oil += (in.env - s.oil) * (dt / OIL_STOPPED_TAU);
 		}
 
