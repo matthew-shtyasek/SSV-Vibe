@@ -93,23 +93,26 @@ namespace vc
 		DefineMesh( MESHNAME_PANELO7 );
 
 		for (int i = 0; i < SW_COUNT; i++) pRCSSwitch[i] = NULL;
+		pMasterXfeed = NULL;
 		for (int i = 0; i < SWITCH_COUNT; i++)
 		{
+			if (SWITCHES[i].sw == SW_MASTER_XFEED)
+			{
+				// a lever that is pulled and moved to the sides: the end that the mouse reaches by moving to the right is position 0 (see LockableLever)
+				pMasterXfeed = new LockableLever3( _sts, SWITCHES[i].name );
+				Add( pMasterXfeed );
+				pMasterXfeed->SetOrientation( true );
+				pMasterXfeed->SetLabel( 0, "FEED FROM RIGHT" );
+				pMasterXfeed->SetLabel( 1, "OFF" );
+				pMasterXfeed->SetLabel( 2, "FEED FROM LEFT" );
+				continue;
+			}
 			StdSwitch3* p = new StdSwitch3( _sts, SWITCHES[i].name );
 			Add( p );
 			pRCSSwitch[SWITCHES[i].sw] = p;
-			if (SWITCHES[i].sw == SW_MASTER_XFEED)
-			{
-				p->SetLabel( 0, "FEED FROM LEFT" );
-				p->SetLabel( 1, "OFF" );
-				p->SetLabel( 2, "FEED FROM RIGHT" );
-			}
-			else
-			{
-				p->SetLabel( 0, "CLOSE" );
-				p->SetLabel( 1, "GPC" );
-				p->SetLabel( 2, "OPEN" );
-			}
+			p->SetLabel( 0, "CLOSE" );
+			p->SetLabel( 1, "GPC" );
+			p->SetLabel( 2, "OPEN" );
 		}
 		for (int i = 0; i < SW_COUNT; i++) pRCSTalkback[i] = NULL;
 		for (int i = 0; i < TALKBACK_COUNT; i++)
@@ -129,18 +132,30 @@ namespace vc
 		AddAIDToMouseEventList( AID_O7 );
 
 		const VECTOR3 switch_rot = _V( 1, 0, 0 );
-		const VECTOR3 master_rot = _V( 0.0, 0.9718, 0.2357 );// the master crossfeed switches to the sides
+		// the axis of the master crossfeed lies in the plane of the panel (along the panel, from the front to the back): the lever tilts to the sides like a toggle,
+		// to the right in position 0 (the cross product of this axis with the normal of the panel (0, 0.9718, 0.2357) points to the left)
+		const VECTOR3 master_rot = _V( 0.0, -0.2357, 0.9718 );
+		const VECTOR3 master_pull = _V( 0.0, -0.9718, -0.2357 );// out of the panel, to the crew
 		for (int i = 0; i < SWITCH_COUNT; i++)
 		{
 			const SwitchDef& d = SWITCHES[i];
-			StdSwitch3* p = pRCSSwitch[d.sw];
-			p->SetInitialAnimState( 0.5f );
-			p->DefineGroup( d.group );
-			p->SetReference( _V( d.x, d.y + 0.0128, d.z + 0.0031 ), (d.sw == SW_MASTER_XFEED) ? master_rot : switch_rot );
 			const double u = (d.x - Q_X0) / (Q_X1 - Q_X0);
 			const double v = ((d.z - Q_Z0) / (Q_Z1 - Q_Z0)) + 0.003;
 			const double du = 0.0125 / (Q_X1 - Q_X0);
 			const double dv = 0.0141 / (Q_Z1 - Q_Z0);
+			if (d.sw == SW_MASTER_XFEED)
+			{
+				pMasterXfeed->SetInitialAnimState( 0.5f );
+				pMasterXfeed->DefineGroup( d.group );
+				pMasterXfeed->SetReference( _V( d.x, d.y + 0.0128, d.z + 0.0031 ), master_rot );
+				pMasterXfeed->SetPullDirection( master_pull );
+				pMasterXfeed->SetMouseRegion( AID_O7, static_cast<float>(u - du), static_cast<float>(v - dv), static_cast<float>(u + du), static_cast<float>(v + dv) );
+				continue;
+			}
+			StdSwitch3* p = pRCSSwitch[d.sw];
+			p->SetInitialAnimState( 0.5f );
+			p->DefineGroup( d.group );
+			p->SetReference( _V( d.x, d.y + 0.0128, d.z + 0.0031 ), switch_rot );
 			p->SetMouseRegion( AID_O7, static_cast<float>(u - du), static_cast<float>(v - dv), static_cast<float>(u + du), static_cast<float>(v + dv) );
 		}
 		for (int i = 0; i < TALKBACK_COUNT; i++) pRCSTalkback[TALKBACKS[i].sw]->DefineMeshGroup( GetVCMeshIndex(), TALKBACKS[i].group );
@@ -173,6 +188,13 @@ namespace vc
 		for (int i = 0; i < SWITCH_COUNT; i++)
 		{
 			const int sw = SWITCHES[i].sw;
+			if (sw == SW_MASTER_XFEED)
+			{
+				// position 2 (the lever to the left) feeds from the left: the line that the model reads as "close"
+				pMasterXfeed->ConnectPort( 2, bundle[BundleOf( sw )], LineClose( sw ) );
+				pMasterXfeed->ConnectPort( 0, bundle[BundleOf( sw )], LineOpen( sw ) );
+				continue;
+			}
 			pRCSSwitch[sw]->ConnectPort( 0, bundle[BundleOf( sw )], LineClose( sw ) );
 			pRCSSwitch[sw]->ConnectPort( 2, bundle[BundleOf( sw )], LineOpen( sw ) );
 		}

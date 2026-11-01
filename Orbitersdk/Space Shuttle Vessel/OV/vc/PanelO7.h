@@ -67,13 +67,15 @@ Date         Developer
 namespace vc
 {
 	class StdSwitch3;
+	class LockableLever3;
 	class StandardTalkback3;
 
 	class PanelO7:public AtlantisPanel
 	{
 		private:
 			StandardTalkback3* pRCSTalkback[rcsvalves::SW_COUNT];// OP/CL of the valves (NULL where the panel has none)
-			StdSwitch3* pRCSSwitch[rcsvalves::SW_COUNT];// the switches of the aft RCS (valves, crossfeed), indexed like the model
+			StdSwitch3* pRCSSwitch[rcsvalves::SW_COUNT];// the switches of the aft RCS (valves, crossfeed), indexed like the model (NULL for the master crossfeed)
+			LockableLever3* pMasterXfeed;// MASTER RCS CROSSFEED: a lever that is pulled and moved to the left or to the right
 
 		public:
 			explicit PanelO7( Atlantis* _sts );
