@@ -101,6 +101,7 @@ namespace eps
 		// the log
 		double logTime, logLoadTime;
 		bool prevTripped[epsmodel::MAX_LOADS], prevDropped[epsmodel::MAX_LOADS];
+		bool prevReac[3];// the reactant valves at the last step (log)
 		bool prevFcOn[3], prevAcOn[epsmodel::INVERTER_COUNT], prevLatched[epsmodel::INVERTER_COUNT];
 		bool prevUndervolts, prevSmAlert, prevAcVoltage[3], prevAcOverload[3];
 		bool prevBr[epsmodel::BRANCH_COUNT];

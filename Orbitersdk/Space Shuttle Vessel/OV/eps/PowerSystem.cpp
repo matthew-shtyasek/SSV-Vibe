@@ -86,6 +86,7 @@ namespace eps
 			reacClosedTime[k] = pumpLostTime[k] = 0.0;
 			prevO2[k] = prevH2[k] = 0.0;
 			prevFcOn[k] = true;
+			prevReac[k] = true;
 			prevAcVoltage[k] = prevAcOverload[k] = false;
 		}
 		for (int k = 0; k < MAX_LOADS; k++) prevTripped[k] = prevDropped[k] = false;
@@ -382,12 +383,23 @@ namespace eps
 					Event( simt, "FC%d START", k + 1 );
 				}
 				else if (!f.on) Event( simt, "FC%d START refused: %s", k + 1, tanks ? "a reactant valve is closed" : "the tanks of the PRSD are empty" );
+				else Event( simt, "FC%d START: the cell already runs", k + 1 );
 			}
-			if (Edge( SW_FC_STOP + k ) && f.on)
+			if (Edge( SW_FC_STOP + k ))
 			{
-				f.on = false;
-				f.runTime = 0.0;
-				Event( simt, "FC%d STOP", k + 1 );
+				if (f.on)
+				{
+					f.on = false;
+					f.runTime = 0.0;
+					Event( simt, "FC%d STOP", k + 1 );
+				}
+				else Event( simt, "FC%d STOP: the cell is not running", k + 1 );
+			}
+			// the reactant valves (FUEL CELL REAC switches): only a change is written, to tell them from the START/STOP lever in the log
+			if (reacO2[k].IsSet() != prevReac[k])
+			{
+				prevReac[k] = reacO2[k].IsSet();
+				Event( simt, "FUEL CELL %d REAC %s", k + 1, prevReac[k] ? "OPEN" : "CLOSED" );
 			}
 			if (!f.on)
 			{
