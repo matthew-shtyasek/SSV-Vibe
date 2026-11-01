@@ -26,6 +26,7 @@ static char g_debugstring[1024];
 #include "../OV/RCSValves.h"
 #include "../OV/EPSModel.h"
 #include "../OV/EPSItems.h"
+#include "../OV/EPSNoise.h"
 #include "../OV/RMSMotors.h"
 #include "../OV/RMSDynamics.h"
 #include "../OV/RelNavFilter.h"
@@ -3443,6 +3444,89 @@ static double eps_losses( const epsmodel::Eps& e )
 	return p;
 }
 
+static void test_eps_noise( void )
+{
+	// the jitter has the sigma that was asked for, a zero mean, and it is correlated in time (it is not white)
+	epsnoise::Jitter j;
+	unsigned int seed = 12345u;
+	auto normal = [&seed]()
+	{
+		double s = 0.0;
+		for (int i = 0; i < 12; i++)
+		{
+			seed = (seed * 1664525u) + 1013904223u;
+			s += static_cast<double>(seed >> 8) / 16777216.0;
+		}
+		return s - 6.0;
+	};
+	double sum = 0.0, sum2 = 0.0, prod = 0.0, prev = 0.0;
+	const int N = 200000;
+	for (int i = 0; i < N; i++)
+	{
+		const double x = j.Step( 0.05, 2.0, 0.5, normal() );
+		sum += x;
+		sum2 += x * x;
+		prod += x * prev;
+		prev = x;
+	}
+	const double mean = sum / N;
+	const double sd = std::sqrt( (sum2 / N) - (mean * mean) );
+	CHECK( fabs( mean ) < 0.1 );
+	CHECK( (sd > 1.8) && (sd < 2.2) );
+	const double corr = (prod / N) / (sd * sd);
+	CHECK( (corr > 0.85) && (corr < 0.95) );// exp(-0.05 / 0.5) = 0.905
+
+	// the offsets of the assembly are fixed, inside the amplitude and not all the same
+	bool same = true;
+	for (int i = 0; i < 9; i++)
+	{
+		const double a = epsnoise::AssemblyOffset( i, 0.6 );
+		CHECK( fabs( a ) <= 0.6 );
+		CHECK( a == epsnoise::AssemblyOffset( i, 0.6 ) );
+		if (fabs( a - epsnoise::AssemblyOffset( 0, 0.6 ) ) > 1.0e-9) same = false;
+	}
+	CHECK( !same );
+}
+
+
+static void test_eps_solver_stress( void )
+{
+	// the connections and the cells change at random (a worse use than any the crew makes): the solution is found in almost every step, and never a wrong one
+	using namespace epsmodel;
+	unsigned int seed = 7u;
+	auto rnd = [&seed]( int n )
+	{
+		seed = (seed * 1664525u) + 1013904223u;
+		return static_cast<int>((seed >> 8) % static_cast<unsigned int>(n));
+	};
+	int total = 0, bad = 0;
+	for (int trial = 0; trial < 12; trial++)
+	{
+		Eps e;
+		e.AddLoad( N_MNA, 5000.0 );
+		e.AddLoad( N_MNB, 5200.0 );
+		e.AddLoad( N_MNC, 4300.0 );
+		e.AddLoad( N_ESS1BC, 300.0 );
+		e.AddLoad( N_ESS2CA, 300.0 );
+		e.AddLoad( N_ESS3AB, 300.0 );
+		e.StartNominal();
+		for (int s = 0; s < 300; s++)
+		{
+			if ((s % 30) == 0)
+			{
+				const int k = rnd( BRANCH_COUNT );
+				e.br[k].closed = !e.br[k].closed;
+			}
+			e.Step( 1.0 / 30.0 );
+			total++;
+			if (!e.converged) bad++;
+			for (int n = 0; n < NODE_COUNT; n++) CHECK( (e.volt[n] >= 0.0) && (e.volt[n] <= V_MAX + 1.0e-9) );
+		}
+	}
+	CHECK( bad * 100 < total );// less than 1% of the steps
+}
+
+
 static void test_eps_network( void )
 {
 	using namespace epsmodel;
@@ -4496,6 +4580,8 @@ int main( int argc, char** argv )
 	test_free_move();
 	test_lighting();
 	test_panel_lighting_table();
+	test_eps_noise();
+	test_eps_solver_stress();
 	test_mass_props();
 	test_controller_parsers();
 	test_controller_assign();

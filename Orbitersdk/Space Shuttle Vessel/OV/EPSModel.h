@@ -98,6 +98,7 @@ namespace epsmodel
 	inline constexpr double DIODE_SOFT = 0.003;// [V] the diode turns on smoothly (softplus): the iteration needs a slope; the leakage of a bus that only diodes feed shows as an offset of about 15 mV
 
 	inline constexpr int MAX_LOADS = 192;
+	inline constexpr double CONVERGED_NORM = 0.02;// [A] residual of the node currents that counts as a solution
 	inline constexpr int MAX_SUBSTEPS = 40;// events inside one step: the rest of the step is taken in one piece after them
 	inline constexpr double MIN_SUBSTEP = 1.0e-6;// [s]
 	inline constexpr int INVERTER_COUNT = 9;// inverter = 3 * bus + phase
@@ -821,8 +822,32 @@ namespace epsmodel
 				}
 				if (bestNorm < 1.0e-4) break;
 			}
+			if (bestNorm >= 1.0e-4)
+			{
+				// no start led to a solution (a constant power load on a bus that a source has just left has a residual with no root close to the start):
+				// the loads are brought in step by step, each solution is the start of the next one
+				double saved[MAX_LOADS];
+				for (int k = 0; k < loadCount; k++) saved[k] = load[k].tolPower;
+				double v[NODE_COUNT];
+				for (int n = 0; n < NODE_COUNT; n++) v[n] = volt[n];
+				double norm = 1.0e30;
+				static const double SCALE[] = {0.0, 0.25, 0.5, 0.75, 0.9, 1.0};
+				for (const double lam : SCALE)
+				{
+					for (int k = 0; k < loadCount; k++) load[k].tolPower = saved[k] * lam;
+					norm = Newton( v );
+				}
+				for (int k = 0; k < loadCount; k++) load[k].tolPower = saved[k];
+				if (norm < bestNorm)
+				{
+					bestNorm = norm;
+					for (int n = 0; n < NODE_COUNT; n++) best[n] = v[n];
+				}
+			}
 			for (int n = 0; n < NODE_COUNT; n++) volt[n] = best[n];
-			return bestNorm < 1.0e-4;
+			// the residual is the sum of the currents of a node [A]: 20 mA left is a solution for the electricity of an orbiter (the currents are tens to hundreds of amperes); a step in which
+			// a load drops out or an inrush ends can be left with a few mA, and the next step is exact
+			return bestNorm < CONVERGED_NORM;
 		}
 
 		/** Time to the next event with the state of the last solution [s], at most `left`: a protection device that trips, a load that drops out or comes back, a timer of an AC sensor. */

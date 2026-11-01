@@ -30,6 +30,7 @@
 #include "../AtlantisSubsystem.h"
 #include "../EPSModel.h"
 #include "../EPSLines.h"
+#include "../EPSNoise.h"
 #include <DiscInPort.h>
 #include <DiscOutPort.h>
 #include <string>
@@ -97,6 +98,7 @@ namespace eps
 		double tolScale;
 		uint64_t tolSeed;
 		double lightFactor;// share of the lighting that has AC power
+		epsnoise::Jitter jFcV[3], jFcI[3], jBus[3], jEss[3], jAc[9];// jitter of the meters of the panel F9 (the needles are never perfectly still)
 
 		// the log
 		double logTime, logLoadTime;

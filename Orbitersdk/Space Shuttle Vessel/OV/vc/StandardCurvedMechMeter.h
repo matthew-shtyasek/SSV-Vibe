@@ -70,6 +70,7 @@ namespace vc
 	{
 		protected:
 			MGROUP_ROTATE* needle_rot;
+			double needleVel;// speed of the needle [1/s of the whole scale] (the needle has inertia, see OnPostStep)
 		public:
 			StandardCurvedMechMeter( Atlantis* _sts, const string& _ident );
 			virtual ~StandardCurvedMechMeter();

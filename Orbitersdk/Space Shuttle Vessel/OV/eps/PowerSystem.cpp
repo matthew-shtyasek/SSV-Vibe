@@ -560,6 +560,14 @@ namespace eps
 		if ((prsd != NULL) && ((o2 > 0.0) || (h2 > 0.0))) prsd->ConsumeReactants( o2 * loads::LB2KG, h2 * loads::LB2KG );
 	}
 
+	static double Normal( void )
+	{
+		// mean 0, sigma 1 (the sum of twelve uniform numbers)
+		double s = -6.0;
+		for (int i = 0; i < 12; i++) s += oapiRand();
+		return s;
+	}
+
 	void PowerSystem::PublishMeters( void )
 	{
 		// the dials of the panel F9: AC 90 to 130 V, DC 20 to 45 V, amps 0 to 500 A
@@ -569,15 +577,32 @@ namespace eps
 		for (int l = 0; l < 10; l++)
 			if (meterSel2[l].IsSet()) i2 = l;
 		const Inverter& iv = model.inv[i1];// AC1 phases A, B, C, AC2, AC3: the order of the inverters
-		const double vac = iv.acOn ? iv.vOut : 0.0;
+
+		// jitter [E]: the cells (the current more when it is higher), the buses that follow the cells, the inverters, each with its own part; the differences of the
+		// assembly of every inverter are fixed. Only the meters have it, the model and the displays do not
+		double dt = oapiGetSysStep();
+		if (dt > 0.1) dt = 0.1;
+		if (dt > 0.0)
+		{
+			for (int k = 0; k < 3; k++)
+			{
+				jFcV[k].Step( dt, 0.06, 0.6, Normal() );
+				jFcI[k].Step( dt, (0.01 * model.fc[k].current) + 0.5, 0.6, Normal() );
+				jBus[k].Step( dt, 0.03, 0.5, Normal() );
+				jEss[k].Step( dt, 0.04, 0.5, Normal() );
+			}
+			for (int k = 0; k < 9; k++) jAc[k].Step( dt, 0.15, 0.5, Normal() );
+		}
+		const double vac = iv.acOn ? (iv.vOut + jAc[i1].x + epsnoise::AssemblyOffset( i1, 0.5 ) + (0.1 * jBus[i1 / 3].x)) : 0.0;
 		double vdc = 0.0, amps = 0.0;
-		if ((i2 >= 1) && (i2 <= 3)) vdc = model.volt[N_ESS1BC + (i2 - 1)];
-		else if ((i2 >= 4) && (i2 <= 6)) vdc = model.volt[N_MNA + (i2 - 4)];
+		if ((i2 >= 1) && (i2 <= 3)) vdc = model.volt[N_ESS1BC + (i2 - 1)] + jEss[i2 - 1].x + (0.4 * (jFcV[0].x + jFcV[1].x + jFcV[2].x) / 3.0);
+		else if ((i2 >= 4) && (i2 <= 6)) vdc = model.volt[N_MNA + (i2 - 4)] + jBus[i2 - 4].x + (0.8 * jFcV[i2 - 4].x);
 		else if (i2 >= 7)
 		{
 			const FuelCell& f = model.fc[i2 - 7];
-			vdc = f.on ? f.voltage : 0.0;
-			amps = f.on ? f.current : 0.0;
+			vdc = f.on ? (f.voltage + jFcV[i2 - 7].x) : 0.0;
+			amps = f.on ? (f.current + jFcI[i2 - 7].x) : 0.0;
+			if (amps < 0.0) amps = 0.0;
 		}
 		auto clamp5 = []( double x ) { return static_cast<float>((x < 0.0) ? 0.0 : ((x > 5.0) ? 5.0 : x)); };
 		meterOut[0].SetLine( clamp5( (vac - 90.0) / 40.0 * 5.0 ) );
