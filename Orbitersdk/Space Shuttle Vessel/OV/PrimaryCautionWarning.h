@@ -39,6 +39,7 @@ class PrimaryCautionWarning:public AtlantisSubsystem
 {
 	private:
 		DiscInPort ParameterData[128];
+		DiscInPort GpcFail;// a diagonal light of the GPC STATUS matrix is lit (GPC_HW_FAIL, driven by the hardware of the GPCs): the light GPC of the matrix lights (hardwired)
 		DiscOutPort AnnunciatorLightSignals[40];
 		DiscOutPort MatrixLightSignals[120];
 		DiscOutPort ST[8];

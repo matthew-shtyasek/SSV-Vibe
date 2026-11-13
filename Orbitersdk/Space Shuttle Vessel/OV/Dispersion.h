@@ -132,6 +132,7 @@ namespace disp
 		inline constexpr uint32_t EPS_INV = 2200;// + 16 * inverter (0-8) + the parameter (see EPSModel.h)
 		inline constexpr uint32_t EPS_ACBUS = 2400;// + 16 * AC bus (0-2) + the parameter (see EPSModel.h)
 		inline constexpr uint32_t EPS_LOAD = 2500;// + 4 * load + the parameter (see EPSModel.h)
+		inline constexpr uint32_t GPC_OVERLAY = 3000;// + 2 * the number of the OPS transition (the time of the load of an overlay)
 	}
 
 	/** Seed for a vehicle from its name (the same vehicle gets the same seed when it has none saved). */

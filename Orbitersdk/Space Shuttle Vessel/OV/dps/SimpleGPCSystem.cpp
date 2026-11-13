@@ -59,6 +59,7 @@ Date         Developer
 #include <cassert>
 #include "SimpleGPCSystem.h"
 #include "GPCHardware.h"
+#include "../Dispersion.h"
 #include "../AtlantisSubsystemDirector.h"
 #include "Software/SimpleGPCSoftware.h"
 #include "SimpleShuttleBus.h"
@@ -349,7 +350,7 @@ bool SimpleGPCSystem::SetMajorModeKB( unsigned short newMM, unsigned short crt )
 {
 	if (!Alive()) return false;
 	// the item 11 of SPEC 1 (GPC over the launch data bus) needs another GPC that has the overlay: there is none, the request is rejected (DPS Dictionary, SPEC 1 (4))
-	if (!IsValidMajorModeTransition( newMM ) || (NeedsOverlay( newMM ) && (overlaySource == 11)))
+	if (!IsValidMajorModeTransition( newMM ) || (NeedsOverlay( newMM ) && (overlaySource == 11)) || (overlayTarget != 0))
 	{
 		// set illegal entry
 		unsigned int illegalentryfault = ReadCOMPOOL_IS( SCP_ILLEGAL_ENTRY_FAULT );
@@ -359,14 +360,50 @@ bool SimpleGPCSystem::SetMajorModeKB( unsigned short newMM, unsigned short crt )
 	}
 
 	// the overlay comes from the MMU; if no MMU answers the computer does not process it and is forced to OPS 0 (DPS Workbook, 3.2.14)
-	if (NeedsOverlay( newMM ) && !LoadOverlayFromMMU())
+	if (NeedsOverlay( newMM ))
 	{
+		bool retried = false;
+		if (!LoadOverlayFromMMU( retried ))
+		{
+			WriteCOMPOOL_IS( SCP_NEW_MM, 0 );
+			return true;
+		}
+		// the overlay takes its time: the computer is in OPS 0 (GPC MEMORY) until it is loaded
+		overlayTarget = newMM;
+		overlayTime = OverlayLoadTime( retried );
+		overlayCount++;
 		WriteCOMPOOL_IS( SCP_NEW_MM, 0 );
 		return true;
 	}
 
 	WriteCOMPOOL_IS( SCP_NEW_MM, newMM );
 	return true;
+}
+
+bool SimpleGPCSystem::HasSolidStateMMUs( void ) const
+{
+	constexpr double MJD_OF_1970 = 40587.0;
+	constexpr double DAYS_PER_YEAR = 365.2425;
+	return (1970.0 + ((simMjd - MJD_OF_1970) / DAYS_PER_YEAR)) >= FIRST_SSMM_YEAR;
+}
+
+double SimpleGPCSystem::OverlayLoadTime( bool retried ) const
+{
+	const double z = disp::Fixed( STS()->GetToleranceSeed(), disp::id::GPC_OVERLAY + (2 * overlayCount) + (GNC ? 0 : 1) );
+	return OverlayLoadTimeFor( HasSolidStateMMUs(), retried, z );
+}
+
+double SimpleGPCSystem::OverlayLoadTimeFor( bool ssmm, bool retried, double z )
+{
+	const double mean = ssmm ? SSMM_LOAD_MEAN_S : TAPE_LOAD_MEAN_S;
+	const double sigma = ssmm ? SSMM_LOAD_SIGMA_S : TAPE_LOAD_SIGMA_S;
+	const double lo = ssmm ? SSMM_LOAD_MIN_S : TAPE_LOAD_MIN_S;
+	const double hi = ssmm ? SSMM_LOAD_MAX_S : TAPE_LOAD_MAX_S;
+	double t = mean + (sigma * z);
+	if (t < lo) t = lo;
+	if (t > hi) t = hi;
+	if (retried && !ssmm) t += RETRY_ON_THE_OTHER_MMU_S;
+	return t;
 }
 
 bool SimpleGPCSystem::NeedsOverlay( unsigned short newMM ) const
@@ -384,8 +421,9 @@ bool SimpleGPCSystem::MMUAvailable( int mmu ) const
 	return pHW->MMUReady( mmu ) && (iplSourceMasked || !pHW->IPLSourceSelects( mmu ));
 }
 
-bool SimpleGPCSystem::LoadOverlayFromMMU( void )
+bool SimpleGPCSystem::LoadOverlayFromMMU( bool& retried )
 {
+	retried = false;
 	const unsigned int function = GNC ? MMU_FUNCTION_GNC : MMU_FUNCTION_SM;
 	const unsigned short assigned = mmuAssign[function];
 	if (MMUAvailable( assigned )) return true;
@@ -400,6 +438,7 @@ bool SimpleGPCSystem::LoadOverlayFromMMU( void )
 		return false;
 	}
 	mmuAssign[function] = other;// reassigned automatically, the display of the items 1 to 8 shows it
+	retried = true;
 	return true;
 }
 
@@ -802,17 +841,27 @@ void SimpleGPCSystem::OnPreStep(double simt, double simdt, double mjd)
 
 	if (pHW != NULL)
 	{
-		const int other = GNC ? 2 : 1;
 		if (!hwSynced)
 		{
 			hwRestarts = pHW->RestartCount( GetPhysicalID() );
-			partnerFails = pHW->FailCount( other );
+			for (int u = 1; u <= 4; u++) failsSeen[u - 1] = pHW->FailCount( u );
 			hwSynced = true;
 		}
 		if (pHW->RestartCount( GetPhysicalID() ) != hwRestarts) RestartInOPS0();
 	}
 	if (!Alive()) return;// no power, HALT, STBY or no software: nothing is processed, nothing is output (the discrete outputs and the MDMs keep what they had)
 	VoteOnPartner();
+	simMjd = mjd;
+	if (overlayTarget != 0)
+	{
+		overlayTime -= simdt;
+		if (overlayTime <= 0.0)
+		{
+			WriteCOMPOOL_IS( SCP_NEW_MM, overlayTarget );
+			overlayTarget = 0;
+			overlayTime = 0.0;
+		}
+	}
 
 	// if major mode changed sometime in the last timestep, update major mode
 	if (ReadCOMPOOL_IS( SCP_NEW_MM ) != static_cast<unsigned short>(-1))
@@ -826,6 +875,8 @@ void SimpleGPCSystem::OnPreStep(double simt, double simdt, double mjd)
 
 		// the initialization of GNC OPS 1 sets the mask of the IPL source discretes (DPS Dictionary, SPEC 1 (10))
 		if (GNC && ((ReadCOMPOOL_IS( SCP_NEW_MM ) / 100) == 1)) iplSourceMasked = true;
+		// the fail votes that a computer made are reset at the OPS transitions in which it takes part (DPS Workbook, 3.2.4.1)
+		if (((ReadCOMPOOL_IS( SCP_NEW_MM ) / 100) != (ReadCOMPOOL_IS( SCP_MM ) / 100)) && (pHW != NULL)) pHW->ResetVotes( GetPhysicalID() );
 
 		// reset commfault indications and counters on OPS change
 		if (((ReadCOMPOOL_IS( SCP_NEW_MM ) / 100) != (ReadCOMPOOL_IS( SCP_MM ) / 100)) && (ReadCOMPOOL_IS( SCP_MM ) != 0)) IORESET();
@@ -1327,6 +1378,16 @@ bool SimpleGPCSystem::OnReadState(FILEHANDLE scn)
 						if (sscanf_s( line, "%u %u %u %u", &a[0], &a[1], &a[2], &a[3] ) == MMU_FUNCTION_COUNT)
 							for (unsigned int f = 0; f < MMU_FUNCTION_COUNT; f++) SetMMUAssignment( f, static_cast<unsigned short>(a[f]) );
 					}
+					else if (!_strnicmp( pszKey, "OVERLAY_LOAD", 13 ))
+					{
+						unsigned int mm = 0;
+						double left = 0.0;
+						if ((sscanf_s( line, "%u %lf", &mm, &left ) == 2) && (mm != 0))
+						{
+							overlayTarget = static_cast<unsigned short>(mm);
+							overlayTime = left;
+						}
+					}
 					else if (!_strnicmp( pszKey, "UTIL_OVERLAY_SOURCE", 20 ))
 					{
 						unsigned int tmp = 0;
@@ -1631,6 +1692,12 @@ void SimpleGPCSystem::OnSaveState(FILEHANDLE scn) const
 			oapiWriteScenario_string( scn, "UTIL_MMU_ASSIGN", cbuf );
 		}
 		if (overlaySource != 9) oapiWriteScenario_int( scn, "UTIL_OVERLAY_SOURCE", overlaySource );
+		if (overlayTarget != 0)
+		{
+			char cbuf[48];
+			sprintf_s( cbuf, sizeof( cbuf ), "%u %.3f", overlayTarget, overlayTime );
+			oapiWriteScenario_string( scn, "OVERLAY_LOAD", cbuf );
+		}
 		if (!iplSourceMasked) oapiWriteScenario_int( scn, "UTIL_IPL_MASK", 0 );
 	}
 
@@ -1731,11 +1798,13 @@ void SimpleGPCSystem::RestartInOPS0( void )
 {
 	// the unit has started the processing again (DPS Workbook, 3.1.9: moded to RUN after an IPL, or after STBY or HALT, it is in OPS 0; the memory configuration that it holds is not processed until it is called)
 	hwRestarts = pHW->RestartCount( GetPhysicalID() );
-	partnerFails = pHW->FailCount( GNC ? 2 : 1 );// a computer that starts has no votes on the other
+	for (int u = 1; u <= 4; u++) failsSeen[u - 1] = pHW->FailCount( u );// a computer that starts has no votes
 	WriteCOMPOOL_IS( SCP_NEW_MM, 0 );
 	IORESET();
 	// DPS UTILITY is initialized: all the major functions on MMU 1, overlays from the GPC or the MMU, the IPL source discretes not masked (until GNC OPS 1)
 	for (unsigned short& mmu : mmuAssign) mmu = 1;
+	overlayTarget = 0;
+	overlayTime = 0.0;
 	overlaySource = 9;
 	iplSourceMasked = false;
 	// the port assignments are initialized to primary after an IPL (DPS Dictionary, SPEC 1 (7)): the strings that this computer commands
@@ -1750,10 +1819,18 @@ void SimpleGPCSystem::RestartInOPS0( void )
 void SimpleGPCSystem::VoteOnPartner( void )
 {
 	if (pHW == NULL) return;
-	const int other = GNC ? 2 : 1;
-	const unsigned int fails = pHW->FailCount( other );
-	if (fails == partnerFails) return;
-	partnerFails = fails;
+	for (int other = 1; other <= 4; other++)
+	{
+		if (other == GetPhysicalID()) continue;
+		const unsigned int fails = pHW->FailCount( other );
+		if (fails == failsSeen[other - 1]) continue;
+		failsSeen[other - 1] = fails;
+		AnnounceUnitVote( other );
+	}
+}
+
+void SimpleGPCSystem::AnnounceUnitVote( int other )
+{
 	// the fault message of a computer that is not in the set with the one that commands the CRT (DPS Workbook, 3.2.4: "GPC 2 * 1 3 4", the failed one, the class 2 mark, the computers that voted:
 	// the annunciation adds the mark and the number of this computer)
 	char msg[32];

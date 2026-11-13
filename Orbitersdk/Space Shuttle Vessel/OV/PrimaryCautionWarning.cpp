@@ -359,6 +359,9 @@ void PrimaryCautionWarning::Realize( void )
 	pBundle = BundleManager()->CreateBundle( "CW_ANNUNCIATOR_C", 16 );
 	for (int i = 32; i < 40; i++) AnnunciatorLightSignals[i].Connect( pBundle, i - 32 );
 
+	pBundle = BundleManager()->CreateBundle( "GPC_HW_FAIL", 16 );
+	GpcFail.Connect( pBundle, 0 );
+
 	// GPC data
 	pBundle = BundleManager()->CreateBundle( "GPC_CW_DATA", 16 );
 	ParameterData[96].Connect( pBundle, 0 );// DPS "RCS JET"
@@ -1098,6 +1101,10 @@ void PrimaryCautionWarning::OnPreStep( double simt, double simdt, double mjd )
 
 	// Backup C&W light
 	if (BackupCW_A || BackupCW_B) cwlight[7] = true;
+
+	// GPC light (a diagonal light of the CAM, panel O1: DPS Workbook, 3.2.4.1)
+	constexpr int GPC_LIGHT = 13;
+	if (GpcFail.IsSet()) cwlight[GPC_LIGHT] = true;
 
 	// remaining lights
 	if (PS_A)

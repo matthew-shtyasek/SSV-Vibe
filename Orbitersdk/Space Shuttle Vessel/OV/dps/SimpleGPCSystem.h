@@ -116,23 +116,30 @@ private:
 	GPCHardware* pHW = NULL;
 	bool hwSynced = false;
 	unsigned int hwRestarts = 0;// the restarts of the unit that this computer has taken into account
-	unsigned int partnerFails = 0;// the failures of the other computer that it has voted on
+	unsigned int failsSeen[4] = {0, 0, 0, 0};// the failures of each unit of the common set (1 to 4) that this computer has voted on
 
 	// DPS UTILITY (SPEC 1): the mass memories (MMU) that the major functions use, the source of the overlays of the OPS transitions, and the mask of the IPL source discretes
 	unsigned short mmuAssign[4] = {1, 1, 1, 1};// the MMU (1 or 2) of the GNC, SM and PL major functions and of OPS 0 (initialized to MMU 1)
 	unsigned short overlaySource = 9;// item 9 (GPC or MMU), 10 (MMU, forced) or 11 (GPC over the launch data bus); initialized to 9
 	bool iplSourceMasked = true;// the software ignores the IPL SOURCE switch for the loads that are not an IPL (initialized to unmasked after an IPL, masked by GNC OPS 1)
 
+	// the load of an overlay of an OPS transition: the computer is in OPS 0 (the page GPC MEMORY) until it is done
+	unsigned short overlayTarget = 0;// the major mode that is being loaded (0: none)
+	double overlayTime = 0.0;// [s] left
+	unsigned int overlayCount = 0;// the transitions that needed an overlay (the dispersion of their times)
+	double simMjd = 0.0;// the date of the simulation (the type of the MMUs of the vehicle depends on it)
+
 	/** @return true if the OPS transition (the keyboard) has to load an overlay: another OPS, but not OPS 0 and not GNC OPS 3 (the G3 archive is in the upper memory of the GPC) */
 	bool NeedsOverlay( unsigned short newMM ) const;
 	/** The load of an overlay from the MMU assigned to the major function; if it is not available (no power, or reserved for an IPL) the other one is tried and assigned (DPS Workbook, 3.2.14);
 	 * class 3 "OFF/BSY MMUx" for each MMU that is not available. @return false if neither is available */
-	bool LoadOverlayFromMMU( void );
+	bool LoadOverlayFromMMU( bool& retried );
 
 	/** The unit starts the processing in OPS 0 (after an IPL, or after STBY or HALT): the software begins again in OPS 0 with no commfaults, the ports of its strings are primary again. */
 	void RestartInOPS0( void );
-	/** The other computer has left the common set without an orderly STBY (power lost, RUN directly to HALT): this one votes it out: class 2 "GPC X * Y" and the master alarm. */
+	/** Another unit of the common set has left it without an orderly STBY (power lost, RUN directly to HALT): this computer votes it out: class 2 "GPC X * Y" and the master alarm. */
 	void VoteOnPartner( void );
+	void AnnounceUnitVote( int other );
 
 	std::vector<SimpleGPCSoftware*> vSoftware; // all software
 	std::vector<SimpleGPCSoftware*> vActiveSoftware; // software used in current major mode
@@ -176,6 +183,23 @@ public:
 
 	/** @return true if the computer processes software: its unit is powered, in RUN and under software control (no hardware: always) */
 	bool Alive( void ) const;
+
+	// The time of the load of an overlay (DPS Workbook USA005350, 3.1.8: an OPS transition may take as long as 70 s with tape MMUs; JSC-12770 4.2.9: less than 15 s without errors, up to 75 s with
+	// errors; DPS Workbook 2.4.1: with the SSMMs "a time comparable to that of expanding the redundant set", a few seconds [E]; the page GPC MEMORY is shown during the load). Each load has its
+	// own time within the limits, from the seed of the vehicle.
+	static constexpr double TAPE_LOAD_MEAN_S = 12.0, TAPE_LOAD_SIGMA_S = 1.5, TAPE_LOAD_MIN_S = 10.0, TAPE_LOAD_MAX_S = 14.5;// [E] inside the "less than 15 s"
+	static constexpr double SSMM_LOAD_MEAN_S = 4.5, SSMM_LOAD_SIGMA_S = 0.7, SSMM_LOAD_MIN_S = 3.0, SSMM_LOAD_MAX_S = 6.0;// [E]
+	static constexpr double RETRY_ON_THE_OTHER_MMU_S = 60.0;// [E] with tape MMUs the retry on the other MMU brings the transition to about 75 s (JSC-12770)
+	static constexpr double FIRST_SSMM_YEAR = 2000.0;// [E] the vehicles before it have tape MMUs (the flight data of the SSMM era: the Workbook gives only "if this vehicle is equipped with SSMMs")
+
+	/** @return true if the MMUs of the vehicle at the date of the simulation are solid state (SSMM), not tape */
+	bool HasSolidStateMMUs( void ) const;
+	/** @param retried the first MMU was not available and the load is retried on the other @return the time [s] of the load of the next overlay */
+	double OverlayLoadTime( bool retried ) const;
+	/** The time [s] of a load of an overlay for the type of the MMUs, with the retry on the other MMU, from a number z of a normal distribution (the limits of the type are kept). */
+	static double OverlayLoadTimeFor( bool solidState, bool retried, double z );
+	/** @return the time [s] that the load of the overlay that is going on still needs (0: none) */
+	double OverlayTimeLeft( void ) const { return (overlayTarget != 0) ? overlayTime : 0.0; }
 
 	static constexpr unsigned int MMU_FUNCTION_GNC = 0, MMU_FUNCTION_SM = 1, MMU_FUNCTION_PL = 2, MMU_FUNCTION_OPS0 = 3, MMU_FUNCTION_COUNT = 4;
 	/** DPS UTILITY items 1 to 8: the MMU (1 or 2) that a major function uses (MMU_FUNCTION_...). */

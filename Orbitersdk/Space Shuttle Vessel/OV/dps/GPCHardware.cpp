@@ -31,6 +31,13 @@ namespace dps
 			u.iplTb.Connect( pBundle, 8 );
 			u.sleepOut.Connect( pBundle, 9 );
 		}
+		// the CAM of the panel O1 (the annunciator driver bundles of the panel) and the light GPC of the panel F7 (through the C/W electronics)
+		DiscreteBundle* pCam = BundleManager()->CreateBundle( "ADU_A", 16 );
+		for (int i = 0; i < 16; i++) camLight[i].Connect( pCam, i );
+		pCam = BundleManager()->CreateBundle( "ADU_B", 16 );
+		for (int i = 16; i < CAM_LIGHTS; i++) camLight[i].Connect( pCam, i - 16 );
+		pCam = BundleManager()->CreateBundle( "GPC_HW_FAIL", 16 );
+		gpcLamp.Connect( pCam, 0 );
 		DiscreteBundle* pBundle = BundleManager()->CreateBundle( "O6_IPL", 16 );
 		iplSource[0].Connect( pBundle, 0 );
 		iplSource[1].Connect( pBundle, 1 );
@@ -189,6 +196,73 @@ namespace dps
 		else u.sleepOut.ResetLine();
 	}
 
+	bool GPCHardware::Voted( int voter, int target ) const
+	{
+		return (voter >= 1) && (voter <= PASS_UNITS) && (target >= 1) && (target <= PASS_UNITS) && vote[voter - 1][target - 1];
+	}
+
+	int GPCHardware::VotesAgainst( int target ) const
+	{
+		int n = 0;
+		for (int v = 1; v <= PASS_UNITS; v++)
+			if ((v != target) && Voted( v, target )) n++;
+		return n;
+	}
+
+	bool GPCHardware::DiagonalLit( int unitNo ) const
+	{
+		return Powered( unitNo ) && (unitNo >= 1) && (unitNo <= PASS_UNITS) && (VotesAgainst( unitNo ) >= 2);
+	}
+
+	void GPCHardware::ResetVotes( int voter )
+	{
+		if ((voter < 1) || (voter > PASS_UNITS)) return;
+		for (int t = 0; t < PASS_UNITS; t++) vote[voter - 1][t] = false;
+	}
+
+	void GPCHardware::UpdateVotes( void )
+	{
+		for (int u = 0; u < PASS_UNITS; u++)
+		{
+			// a unit that starts again has no votes and nobody has votes on it; a unit that left the set without the orderly STBY gets the votes of the units that are still in the set
+			if (unit[u].restarts != restartsSeen[u])
+			{
+				restartsSeen[u] = unit[u].restarts;
+				for (int v = 0; v < PASS_UNITS; v++)
+				{
+					vote[u][v] = false;
+					vote[v][u] = false;
+				}
+			}
+			if (unit[u].fails != failsSeen[u])
+			{
+				failsSeen[u] = unit[u].fails;
+				for (int v = 0; v < PASS_UNITS; v++)
+					if ((v != u) && unit[v].processing) vote[v][u] = true;
+			}
+		}
+		// the unit with two or more votes against it lights its own light and resets the votes that it had made (DPS Workbook, 3.2.4.1)
+		for (int u = 0; u < PASS_UNITS; u++)
+			if (DiagonalLit( u + 1 )) ResetVotes( u + 1 );
+		// the lights: the column of the unit that is voted against is driven by its hardware, the row by the hardware of the voter: a unit without power lights nothing
+		bool anyDiagonal = false;
+		for (int r = 0; r < UNIT_COUNT; r++)
+			for (int c = 0; c < UNIT_COUNT; c++)
+			{
+				bool on = false;
+				if ((r < PASS_UNITS) && (c < PASS_UNITS))
+				{
+					if (r == c) on = DiagonalLit( c + 1 );
+					else on = vote[r][c] && unit[r].powered && unit[c].powered;
+				}
+				if (on) camLight[(r * UNIT_COUNT) + c].SetLine();
+				else camLight[(r * UNIT_COUNT) + c].ResetLine();
+				if (on && (r == c)) anyDiagonal = true;
+			}
+		if (anyDiagonal) gpcLamp.SetLine();
+		else gpcLamp.ResetLine();
+	}
+
 	void GPCHardware::OnPreStep( double simt, double simdt, double mjd )
 	{
 		if (!initialized)
@@ -207,6 +281,11 @@ namespace dps
 				}
 				u.processing = HasPower( u ) && (u.phase == Phase::SOFTWARE) && (mode == Mode::RUN);
 				u.iplPrev = u.iplPb.IsSet();
+				if (g < PASS_UNITS)
+				{
+					failsSeen[g] = u.fails;
+					restartsSeen[g] = u.restarts;
+				}
 			}
 			initialized = true;
 		}
@@ -215,6 +294,7 @@ namespace dps
 			StepUnit( unit[g], simdt );
 			Publish( unit[g] );
 		}
+		UpdateVotes();
 	}
 
 	bool GPCHardware::Powered( int unitNo ) const
@@ -264,6 +344,15 @@ namespace dps
 	bool GPCHardware::OnParseLine( const char* line )
 	{
 		// UNITn memory phase timer haltTime handover powered
+		if (!_strnicmp( line, "VOTES", 5 ))
+		{
+			// the votes of the CAM as a mask: bit 4 * voter + target
+			unsigned int mask = 0;
+			if (sscanf_s( line + 5, "%u", &mask ) != 1) return false;
+			for (int v = 0; v < PASS_UNITS; v++)
+				for (int t = 0; t < PASS_UNITS; t++) vote[v][t] = ((mask >> ((4 * v) + t)) & 1u) != 0;
+			return true;
+		}
 		if (_strnicmp( line, "UNIT", 4 ) != 0) return false;
 		const int g = line[4] - '1';
 		if ((g < 0) || (g >= UNIT_COUNT)) return false;
@@ -284,6 +373,11 @@ namespace dps
 
 	void GPCHardware::OnSaveState( FILEHANDLE scn ) const
 	{
+		unsigned int mask = 0;
+		for (int v = 0; v < PASS_UNITS; v++)
+			for (int t = 0; t < PASS_UNITS; t++)
+				if (vote[v][t]) mask |= 1u << ((4 * v) + t);
+		if (mask != 0) oapiWriteScenario_int( scn, "VOTES", static_cast<int>(mask) );
 		for (int g = 0; g < UNIT_COUNT; g++)
 		{
 			if (!initialized && !restored[g]) continue;// before the first step the switches have not been read: nothing to say

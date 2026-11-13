@@ -2522,7 +2522,9 @@ static void test_gpc_ipl_from_the_mmu( void )
 	CHECK( s.gncGpc->Alive() );
 	CHECK( s.gncGpc->GetMajorMode() == 0 );
 	CHECK( s.gncGpc->SetMajorModeKB( 201, 1 ) );
-	s.Run( 1.0 );
+	s.Run( 0.5 );
+	CHECK( (s.gncGpc->GetMajorMode() == 0) && (s.gncGpc->OverlayTimeLeft() > 0.0) );// the overlay is loading
+	s.Run( s.gncGpc->OverlayTimeLeft() + 1.0 );
 	CHECK( s.gncGpc->GetMajorMode() == 201 );
 
 	// no MMU selected: the microcode locks the unit, the mode switch has no effect, the power cycle releases it
@@ -2657,7 +2659,7 @@ static void test_spec1_mmu_assignment_and_overlay_loads( void )
 	FcMainBus( s, 0, false );
 	CHECK( !g->MMUAvailable( 1 ) && g->MMUAvailable( 2 ) );
 	CHECK( g->SetMajorModeKB( 801, ANY_CRT ) );
-	s.Run( 1.0 );
+	s.Run( 1.0 + g->OverlayTimeLeft() );
 	CHECK( g->GetMajorMode() == 801 );
 	CHECK( g->GetMMUAssignment( dps::SimpleGPCSystem::MMU_FUNCTION_GNC ) == 2 );
 	CHECK( FaultLine( g ).find( "OFF/BSY MMU1" ) != std::string::npos );
@@ -2681,7 +2683,7 @@ static void test_spec1_mmu_assignment_and_overlay_loads( void )
 	CHECK( !g->SetMajorModeKB( 201, ANY_CRT ) );
 	g->ItemInput( 1, 9, "", ANY_CRT );
 	CHECK( g->SetMajorModeKB( 201, ANY_CRT ) );
-	s.Run( 1.0 );
+	s.Run( 1.0 + g->OverlayTimeLeft() );
 	CHECK( g->GetMajorMode() == 201 );
 
 	// the state is in the scenario (only when it is not the initial one), and after an IPL the page is initialized again
@@ -2701,6 +2703,110 @@ static void test_spec1_mmu_assignment_and_overlay_loads( void )
 	s.GpcSwitches( 1, true, Shuttle::GPC_MODE_RUN );
 	s.Run( 1.0 );
 	CHECK( (g->GetMajorMode() == 0) && (g->GetMMUAssignment( dps::SimpleGPCSystem::MMU_FUNCTION_GNC ) == 1) && (g->GetOverlaySource() == 9) && !g->IsIPLSourceMasked() );
+}
+
+// the fail votes: a PASS GPC that leaves the common set without the orderly STBY gets a vote from each GPC that is still in the set; the votes light the GPC STATUS matrix (CAM, panel O1: row the
+// voter, column the GPC that is voted out); two or more votes light the diagonal light of the GPC and the light GPC of the C/W matrix (panel F7); a GPC without power lights nothing; the votes
+// are forgotten when the GPC starts again (DPS Workbook, 3.2.4); the unit 5 is the BFS GPC and does not vote
+static void test_gpc_fail_votes_light_the_cam_and_the_gpc_lamp( void )
+{
+	Shuttle s;
+	PoweredVessel( s );
+	dps::GPCHardware* hw = s.gpcHardware();
+	auto cam = [&]( int row, int column ) {// 1 to 5
+		const int i = ((row - 1) * 5) + (column - 1);
+		return (i < 16) ? (s.Get( "ADU_A", static_cast<unsigned short>(i) ) > 2.5f) : (s.Get( "ADU_B", static_cast<unsigned short>(i - 16) ) > 2.5f);
+	};
+	auto lamp = [&]() { return s.Get( "CW_ANNUNCIATOR_A", 13 ) > 2.5f; };
+	for (int r = 1; r <= 5; r++)
+		for (int c = 1; c <= 5; c++) CHECK( !cam( r, c ) );
+	CHECK( !lamp() );
+
+	// the GPC 3 from RUN straight to HALT: the votes of the GPCs 1, 2 and 4, the diagonal light of the GPC 3 and the light GPC
+	s.GpcSwitches( 3, true, Shuttle::GPC_MODE_HALT );
+	s.Run( 1.0 );
+	CHECK( hw->VotesAgainst( 3 ) == 3 );
+	CHECK( hw->DiagonalLit( 3 ) );
+	CHECK( cam( 3, 3 ) && cam( 1, 3 ) && cam( 2, 3 ) && cam( 4, 3 ) );
+	CHECK( !cam( 3, 1 ) && !cam( 1, 2 ) && !cam( 4, 4 ) );
+	CHECK( lamp() );
+	CHECK( FaultLine( s.gncGpc ).find( "GPC 3" ) != std::string::npos );// the computers that run software say so (class 2)
+	CHECK( FaultLine( s.smGpc ).find( "GPC 3" ) != std::string::npos );
+	// a GPC that starts again (STBY, RUN) has no votes
+	s.GpcSwitches( 3, true, Shuttle::GPC_MODE_STBY );
+	s.Run( 1.0 );
+	s.GpcSwitches( 3, true, Shuttle::GPC_MODE_RUN );
+	s.Run( 1.0 );
+	CHECK( (hw->VotesAgainst( 3 ) == 0) && !cam( 3, 3 ) && !cam( 1, 3 ) && !lamp() );
+
+	// the orderly way (STBY, then HALT) gives no vote, and the BFS GPC does not take part
+	s.GpcSwitches( 4, true, Shuttle::GPC_MODE_STBY );
+	s.Run( 1.0 );
+	s.GpcSwitches( 4, true, Shuttle::GPC_MODE_HALT );
+	s.Run( 1.0 );
+	s.GpcSwitches( 5, true, Shuttle::GPC_MODE_HALT );
+	s.Run( 1.0 );
+	CHECK( (hw->VotesAgainst( 4 ) == 0) && !lamp() );
+	for (int c = 1; c <= 5; c++) CHECK( !cam( 5, c ) && !cam( c, 5 ) );
+
+	// a GPC without power lights nothing (its hardware drives its column), but the votes are made; the GPC lamp stays off
+	s.GpcSwitches( 2, false, Shuttle::GPC_MODE_RUN );
+	s.Run( 1.0 );
+	CHECK( hw->Voted( 1, 2 ) );
+	CHECK( !cam( 1, 2 ) && !cam( 2, 2 ) && !lamp() );
+	// the votes that a GPC made are forgotten at its OPS transition (the GNC computer, OPS 2 to 8)
+	s.gncGpc->SetMajorModeKB( 801, 1 );
+	s.Run( 1.0 );
+	CHECK( !hw->Voted( 1, 2 ) );
+}
+
+// the load of an overlay takes time (DPS Workbook 3.1.8: up to 70 s with tape MMUs; JSC-12770 4.2.9: less than 15 s without errors, up to 75 s with errors; the SSMMs a few seconds): the
+// computer is in OPS 0 (GPC MEMORY) during the load, refuses a second request, and the time has the dispersion of the seed; the transitions that do not need an overlay are at once
+static void test_overlay_load_takes_its_time( void )
+{
+	constexpr unsigned short ANY_CRT = 1;
+	// the times of the two types of MMU over the whole range of the dispersion
+	for (double z = -4.0; z <= 4.0; z += 0.5)
+	{
+		const double tape = dps::SimpleGPCSystem::OverlayLoadTimeFor( false, false, z );
+		const double ssmm = dps::SimpleGPCSystem::OverlayLoadTimeFor( true, false, z );
+		CHECK( (tape >= dps::SimpleGPCSystem::TAPE_LOAD_MIN_S) && (tape <= dps::SimpleGPCSystem::TAPE_LOAD_MAX_S) && (tape < 15.0) );// "less than 15 seconds" without errors
+		CHECK( (ssmm >= dps::SimpleGPCSystem::SSMM_LOAD_MIN_S) && (ssmm <= dps::SimpleGPCSystem::SSMM_LOAD_MAX_S) );
+		CHECK( dps::SimpleGPCSystem::OverlayLoadTimeFor( false, true, z ) <= 75.0 );// with errors: up to 75 s
+		CHECK( dps::SimpleGPCSystem::OverlayLoadTimeFor( false, true, z ) > 60.0 );
+		CHECK_NEAR( dps::SimpleGPCSystem::OverlayLoadTimeFor( true, true, z ), ssmm, 1.0e-9 );// the SSMM has no retry of the tape
+	}
+	CHECK( dps::SimpleGPCSystem::OverlayLoadTimeFor( false, false, -1.0 ) < dps::SimpleGPCSystem::OverlayLoadTimeFor( false, false, 1.0 ) );
+
+	Shuttle s;
+	PoweredVessel( s );
+	dps::SimpleGPCSystem* g = s.gncGpc;
+	CHECK( g->OverlayTimeLeft() == 0.0 );
+	// OPS 2 to GNC OPS 3 does not use the MMUs (the archive of the GPC): at once
+	CHECK( g->SetMajorModeKB( 301, ANY_CRT ) );
+	s.Run( 0.5 );
+	CHECK( (g->GetMajorMode() == 301) && (g->OverlayTimeLeft() == 0.0) );
+	// OPS 3 to OPS 2 needs the overlay: OPS 0 until it is loaded (the page GPC MEMORY), the time is within the limits of the type
+	CHECK( g->SetMajorModeKB( 201, ANY_CRT ) );
+	const double needed = g->OverlayTimeLeft();
+	const bool ssmm = g->HasSolidStateMMUs();
+	CHECK( ssmm ? ((needed >= dps::SimpleGPCSystem::SSMM_LOAD_MIN_S) && (needed <= dps::SimpleGPCSystem::SSMM_LOAD_MAX_S)) : ((needed >= dps::SimpleGPCSystem::TAPE_LOAD_MIN_S) && (needed <= dps::SimpleGPCSystem::TAPE_LOAD_MAX_S)) );
+	s.Run( 0.5 );
+	CHECK( g->GetMajorMode() == 0 );
+	CHECK( !g->SetMajorModeKB( 201, ANY_CRT ) );// the second request while it loads
+	s.Run( needed - 1.0 );
+	CHECK( g->GetMajorMode() == 0 );
+	s.Run( 2.0 );
+	CHECK( (g->GetMajorMode() == 201) && (g->OverlayTimeLeft() == 0.0) );
+	// the load that is going on is in the scenario
+	CHECK( g->SetMajorModeKB( 801, ANY_CRT ) );
+	s.Run( 0.5 );
+	const std::string saved = SaveScenario( s );
+	CHECK( saved.find( "OVERLAY_LOAD 801 " ) != std::string::npos );
+	Shuttle b;
+	b.AddVessel();
+	LoadScenario( b, saved );
+	CHECK( b.gncGpc->OverlayTimeLeft() > 0.0 );
 }
 
 // the displays of the cockpit are on the main buses of the schematic so that one lost bus leaves each crew position a display (the design of the redundancy)
@@ -6676,6 +6782,8 @@ static const TestCase TESTS[] = {
 		{"gpc_ipl_from_the_mmu", test_gpc_ipl_from_the_mmu},
 		{"gpc_mode_switch_sleep_and_output", test_gpc_mode_switch_sleep_and_output},
 		{"gpc_needs_the_essential_buses", test_gpc_needs_the_essential_buses},
+		{"gpc_fail_votes_light_the_cam_and_the_gpc_lamp", test_gpc_fail_votes_light_the_cam_and_the_gpc_lamp},
+		{"overlay_load_takes_its_time", test_overlay_load_takes_its_time},
 		{"spec1_mmu_assignment_and_overlay_loads", test_spec1_mmu_assignment_and_overlay_loads},
 		{"launch_record_for_the_fdo", test_launch_record_for_the_fdo},
 		{"pid_bumpless_gains_keep_the_integral_output", test_pid_bumpless_gains_keep_the_integral_output},

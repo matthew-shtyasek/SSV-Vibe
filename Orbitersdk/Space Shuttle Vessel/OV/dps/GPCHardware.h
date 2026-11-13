@@ -70,6 +70,14 @@ namespace dps
 			unsigned int RestartCount( int unit ) const;
 			/** @return how many times the unit has left its set without the orderly STBY (power lost, or RUN directly to HALT): the GPCs that remain vote it out */
 			unsigned int FailCount( int unit ) const;
+			/** @return true if the unit (1 to 4: the PASS GPCs of the common set; the unit 5 is the BFS GPC) voted against the target unit (1 to 4): a vote is made when a unit leaves the set without the orderly STBY */
+			bool Voted( int voter, int target ) const;
+			/** @return the number of units that voted against the unit (1 to 4) */
+			int VotesAgainst( int target ) const;
+			/** @return true if the unit lights its own light on the GPC STATUS matrix (CAM, panel O1): two or more votes against it, and it has power */
+			bool DiagonalLit( int unit ) const;
+			/** The unit forgets the votes that it made (at the OPS transitions of the GNC computers in which it takes part, DPS Workbook 3.2.4.1). */
+			void ResetVotes( int voter );
 			/** @param mmu 1 or 2 @return true if the MMU has its power (the main bus A for MMU 1, B for MMU 2) */
 			bool MMUReady( int mmu ) const;
 			/** @param mmu 1 or 2 @return true if the switch IPL SOURCE (panel O6) selects the MMU: it is reserved for an IPL */
@@ -94,7 +102,16 @@ namespace dps
 				unsigned int fails = 0;
 			};
 
+			static constexpr int PASS_UNITS = 4;// the units of the common set of PASS (the unit 5 runs the BFS and does not take part in the votes)
+			static constexpr int CAM_LIGHTS = 25;// the matrix of the panel O1: 5 rows (the voter) by 5 columns (the unit that is voted against), the diagonal is the self-fail light
+
 			Unit unit[UNIT_COUNT];
+			bool vote[PASS_UNITS][PASS_UNITS] = {};// [voter][target]
+			unsigned int failsSeen[PASS_UNITS] = {0, 0, 0, 0};
+			unsigned int restartsSeen[PASS_UNITS] = {0, 0, 0, 0};
+			DiscOutPort camLight[CAM_LIGHTS];// the lights of the CAM (ADU_A and ADU_B, read by the panel O1)
+			DiscOutPort gpcLamp;// the light GPC of the C/W matrix of the panel F7: any diagonal light of the CAM (GPC_HW_FAIL, read by the C/W electronics)
+			void UpdateVotes( void );
 			DiscInPort lost[6];// EPS_MAIN_LOST: main buses A, B, C and essential buses 1BC, 2CA, 3AB
 			DiscInPort iplSource[2];// IPL SOURCE: MMU 1, MMU 2
 			bool initialized = false;
