@@ -1,4 +1,5 @@
 *** Changes from SSV v1.16 (development version 1.17-dev) ***
+GPC: the first strike of the communication with an MDM is cleared by a good answer (SimpleFCOS_IO::MDMReturnWord): two single losses of the power of an MDM with a pause between no longer give a false I/O ERROR
 time of liftoff and name of the vessel for the Shuttle FDO MFD: written at the ignition of the boosters (T-0) to Config/MFD/ShuttleFDOMFD/<mission>.txt (LAUNCHDATE0-4 and SHUTTLE, the rest of the file stays) and to Config/SSV/LaunchTime.txt (OV/LaunchRecord.h, Atlantis::RecordLaunch)
 clocks of the displays and of the messages of the GPC: the GMT until the boosters are ignited, the MET after (MasterTimingUnit::IsMETCounting, Atlantis::GetGPCClock)
 electrical power system: the drop of a feeder at its design current is 1.4 V (0.4 V before): the line losses are 3.4 percent of the energy of the loads (1.4 percent before; the real ones are 5.4 percent with the AC cables that the model does not have)
