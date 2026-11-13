@@ -97,7 +97,7 @@ void SimpleGPCSoftware::PrintCommonHeader(const char* header, vc::MDU* pMDU) con
 		sprintf_s(cdispbuf, 4, "%03d", pMDU->GetIDP()->GetDisp());
 	}
 
-	STS()->GetGPCMET(1, usDay, usHour, usMinute, usSecond);
+	STS()->GetGPCClock(1, usDay, usHour, usMinute, usSecond);// the GMT until the liftoff, the MET after
 
 	//Todo: GPC count their own MET independent of the MTU
 	// TODO set digit following MM number, currently hardcoded to '1', to the number of the OPS display (ENTRY TRAJ X, or VERT SIT Y, etc...)

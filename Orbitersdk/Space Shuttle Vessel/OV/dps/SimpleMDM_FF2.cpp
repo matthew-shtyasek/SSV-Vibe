@@ -51,6 +51,7 @@ namespace dps
 		DiscreteBundle* pBundle = BundleManager()->CreateBundle( "MDM_Power", 16 );
 		Power1.Connect( pBundle, 1 );
 		Power2.Connect( pBundle, 1 );
+		ConnectSupply( 1, 2, -1, 60.0 );// the main buses that feed it (Systems Handbook Rev F, sheet 7 DPS PWR: RPCs of the forward and aft power controllers); 60 W: JSC-12561 item 07030200
 
 		pBundle = BundleManager()->CreateBundle( "RDRALTM", 16 );
 		dipIOM12[0][13].Connect( pBundle, 1 );// RADAR ALTM RH DISPLAY SEL NO. 1
@@ -252,7 +253,7 @@ namespace dps
 
 	void SimpleMDM_FF2::busCommand( const SIMPLEBUS_COMMAND_WORD& cw, SIMPLEBUS_COMMANDDATA_WORD* cdw )
 	{
-		if (!Power1.IsSet() && !Power2.IsSet()) return;
+		if (!Powered()) return;
 		ReadEna = false;
 		GetBus()->SendCommand( cw, cdw );
 		ReadEna = true;
@@ -261,7 +262,7 @@ namespace dps
 
 	void SimpleMDM_FF2::busRead( const SIMPLEBUS_COMMAND_WORD& cw, SIMPLEBUS_COMMANDDATA_WORD* cdw )
 	{
-		if (!Power1.IsSet() && !Power2.IsSet()) return;
+		if (!Powered()) return;
 		if (!ReadEna) return;
 		if (cw.MIAaddr != GetAddr()) return;
 
@@ -529,7 +530,7 @@ namespace dps
 
 	void SimpleMDM_FF2::OnPreStep( double simt, double simdt, double mjd )
 	{
-		if (!Power1.IsSet() && !Power2.IsSet())
+		if (!Powered())
 		{
 			if (powered)
 			{

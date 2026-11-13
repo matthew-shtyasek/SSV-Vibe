@@ -60,6 +60,12 @@ using namespace discsignals;
 namespace dps
 {
 
+/**
+ * [s] The first steps of a simulation: the readings of the vessel in them are not right in some versions of Orbiter, and the software that has a copy of the values from the scenario
+ * (the UPPs) uses the copy in the first step. A software that starts later in the flight (the entry, the TAEM, the approach and landing) reads the vessel from its first step.
+ */
+inline constexpr double SIM_START_WINDOW_S = 1.0;
+
 class SimpleGPCSoftware
 {
 	SimpleGPCSystem* pGPC;

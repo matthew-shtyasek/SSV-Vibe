@@ -229,6 +229,15 @@ public:
 	void WriteCOMPOOL_AC( unsigned int addr, unsigned int idx, const char* val, unsigned int size_a, unsigned int size_c );
 
 	/**
+	 * Puts a fault message in the fault queue that the annunciation software of the GPC reads (the same queue as the software of the GPC uses):
+	 * class 2 lights the C&W alarm, class 3 lights SM ALERT and sounds the SM tone, and the message goes on the fault line of the CRT.
+	 * @param msg		message text (up to FAULT_MSG_SIZE characters, the first four are left blank by convention)
+	 * @param cwclass	2 or 3
+	 * @return	false if the queue is full (the message is lost, as in the software)
+	 */
+	bool PostFault( const char* msg, unsigned short cwclass );
+
+	/**
 	 * Gets I-LOADs from mission class and uses them to initialize COMPOOL and then passes them to SimpleGPCSoftware classes for their initialization.
 	 * @param ILOADlist	I-LOAD list
 	 */

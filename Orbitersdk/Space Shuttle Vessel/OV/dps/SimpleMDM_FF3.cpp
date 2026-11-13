@@ -49,6 +49,7 @@ namespace dps
 		DiscreteBundle* pBundle = BundleManager()->CreateBundle( "MDM_Power", 16 );
 		Power1.Connect( pBundle, 2 );
 		Power2.Connect( pBundle, 2 );
+		ConnectSupply( 2, 0, -1, 56.0 );// the main buses that feed it (Systems Handbook Rev F, sheet 7 DPS PWR: RPCs of the forward and aft power controllers); 56 W: JSC-12561 item 07030300
 
 		pBundle = BundleManager()->CreateBundle( "PLT_TRIM_BF", 16 );
 		dipIOM12[1][8].Connect( pBundle, 0 );// 0: F3 PLT TRIM RHC/PNL inh
@@ -308,7 +309,7 @@ namespace dps
 
 	void SimpleMDM_FF3::busCommand( const SIMPLEBUS_COMMAND_WORD& cw, SIMPLEBUS_COMMANDDATA_WORD* cdw )
 	{
-		if (!Power1.IsSet() && !Power2.IsSet()) return;
+		if (!Powered()) return;
 		ReadEna = false;
 		GetBus()->SendCommand( cw, cdw );
 		ReadEna = true;
@@ -317,7 +318,7 @@ namespace dps
 
 	void SimpleMDM_FF3::busRead( const SIMPLEBUS_COMMAND_WORD& cw, SIMPLEBUS_COMMANDDATA_WORD* cdw )
 	{
-		if (!Power1.IsSet() && !Power2.IsSet()) return;
+		if (!Powered()) return;
 		if (!ReadEna) return;
 		if (cw.MIAaddr != GetAddr()) return;
 
@@ -570,7 +571,7 @@ namespace dps
 
 	void SimpleMDM_FF3::OnPreStep( double simt, double simdt, double mjd )
 	{
-		if (!Power1.IsSet() && !Power2.IsSet())
+		if (!Powered())
 		{
 			if (powered)
 			{

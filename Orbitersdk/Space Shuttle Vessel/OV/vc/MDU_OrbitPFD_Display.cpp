@@ -240,79 +240,79 @@ namespace vc
 		LineTo( hDC, 345, 360 );
 
 		// roll lines
-		MoveToEx( hDC, 246, 109, NULL );// 5บ/185บ
+		MoveToEx( hDC, 246, 109, NULL );// 5ยบ/185ยบ
 		LineTo( hDC, 266, 337 );
-		MoveToEx( hDC, 236, 111, NULL );// 10บ/190บ
+		MoveToEx( hDC, 236, 111, NULL );// 10ยบ/190ยบ
 		LineTo( hDC, 276, 335 );
-		MoveToEx( hDC, 226, 113, NULL );// 15บ/195บ
+		MoveToEx( hDC, 226, 113, NULL );// 15ยบ/195ยบ
 		LineTo( hDC, 286, 333 );
-		MoveToEx( hDC, 217, 116, NULL );// 20บ/200บ
+		MoveToEx( hDC, 217, 116, NULL );// 20ยบ/200ยบ
 		LineTo( hDC, 295, 330 );
-		MoveToEx( hDC, 208, 120, NULL );// 25บ/205บ
+		MoveToEx( hDC, 208, 120, NULL );// 25ยบ/205ยบ
 		LineTo( hDC, 304, 326 );
 
-		MoveToEx( hDC, 191, 130, NULL );// 35บ/215บ
+		MoveToEx( hDC, 191, 130, NULL );// 35ยบ/215ยบ
 		LineTo( hDC, 321, 316 );
-		MoveToEx( hDC, 183, 136, NULL );// 40บ/220บ
+		MoveToEx( hDC, 183, 136, NULL );// 40ยบ/220ยบ
 		LineTo( hDC, 329, 310 );
-		MoveToEx( hDC, 175, 142, NULL );// 45บ/225บ
+		MoveToEx( hDC, 175, 142, NULL );// 45ยบ/225ยบ
 		LineTo( hDC, 337, 304 );
-		MoveToEx( hDC, 169, 150, NULL );// 50บ/230บ
+		MoveToEx( hDC, 169, 150, NULL );// 50ยบ/230ยบ
 		LineTo( hDC, 343, 296 );
-		MoveToEx( hDC, 163, 158, NULL );// 55บ/235บ
+		MoveToEx( hDC, 163, 158, NULL );// 55ยบ/235ยบ
 		LineTo( hDC, 349, 288 );
 
-		MoveToEx( hDC, 153, 175, NULL );// 65บ/245บ
+		MoveToEx( hDC, 153, 175, NULL );// 65ยบ/245ยบ
 		LineTo( hDC, 359, 271 );
-		MoveToEx( hDC, 149, 184, NULL );// 70บ/250บ
+		MoveToEx( hDC, 149, 184, NULL );// 70ยบ/250ยบ
 		LineTo( hDC, 363, 262 );
-		MoveToEx( hDC, 146, 193, NULL );// 75บ/255บ
+		MoveToEx( hDC, 146, 193, NULL );// 75ยบ/255ยบ
 		LineTo( hDC, 366, 253 );
-		MoveToEx( hDC, 144, 203, NULL );// 80บ/260บ
+		MoveToEx( hDC, 144, 203, NULL );// 80ยบ/260ยบ
 		LineTo( hDC, 368, 243 );
-		MoveToEx( hDC, 142, 213, NULL );// 85บ/265บ
+		MoveToEx( hDC, 142, 213, NULL );// 85ยบ/265ยบ
 		LineTo( hDC, 370, 233 );
 
-		MoveToEx( hDC, 142, 233, NULL );// 95บ/275บ
+		MoveToEx( hDC, 142, 233, NULL );// 95ยบ/275ยบ
 		LineTo( hDC, 370, 213 );
-		MoveToEx( hDC, 144, 243, NULL );// 100บ/280บ
+		MoveToEx( hDC, 144, 243, NULL );// 100ยบ/280ยบ
 		LineTo( hDC, 368, 203 );
-		MoveToEx( hDC, 146, 253, NULL );// 105บ/285บ
+		MoveToEx( hDC, 146, 253, NULL );// 105ยบ/285ยบ
 		LineTo( hDC, 366, 193 );
-		MoveToEx( hDC, 149, 262, NULL );// 110บ/290บ
+		MoveToEx( hDC, 149, 262, NULL );// 110ยบ/290ยบ
 		LineTo( hDC, 363, 184 );
-		MoveToEx( hDC, 153, 271, NULL );// 115บ/295บ
+		MoveToEx( hDC, 153, 271, NULL );// 115ยบ/295ยบ
 		LineTo( hDC, 359, 175 );
 
-		MoveToEx( hDC, 163, 288, NULL );// 125บ/305บ
+		MoveToEx( hDC, 163, 288, NULL );// 125ยบ/305ยบ
 		LineTo( hDC, 349, 158 );
-		MoveToEx( hDC, 169, 296, NULL );// 130บ/310บ
+		MoveToEx( hDC, 169, 296, NULL );// 130ยบ/310ยบ
 		LineTo( hDC, 343, 150 );
-		MoveToEx( hDC, 175, 304, NULL );// 135บ/315บ
+		MoveToEx( hDC, 175, 304, NULL );// 135ยบ/315ยบ
 		LineTo( hDC, 337, 142 );
-		MoveToEx( hDC, 183, 310, NULL );// 140บ/320บ
+		MoveToEx( hDC, 183, 310, NULL );// 140ยบ/320ยบ
 		LineTo( hDC, 329, 136 );
-		MoveToEx( hDC, 191, 316, NULL );// 145บ/325บ
+		MoveToEx( hDC, 191, 316, NULL );// 145ยบ/325ยบ
 		LineTo( hDC, 321, 130 );
 
-		MoveToEx( hDC, 208, 326, NULL );// 155บ/335บ
+		MoveToEx( hDC, 208, 326, NULL );// 155ยบ/335ยบ
 		LineTo( hDC, 304, 120 );
-		MoveToEx( hDC, 217, 330, NULL );// 160บ/340บ
+		MoveToEx( hDC, 217, 330, NULL );// 160ยบ/340ยบ
 		LineTo( hDC, 295, 116 );
-		MoveToEx( hDC, 226, 333, NULL );// 165บ/345บ
+		MoveToEx( hDC, 226, 333, NULL );// 165ยบ/345ยบ
 		LineTo( hDC, 286, 113 );
-		MoveToEx( hDC, 236, 335, NULL );// 170บ/350บ
+		MoveToEx( hDC, 236, 335, NULL );// 170ยบ/350ยบ
 		LineTo( hDC, 276, 111 );
-		MoveToEx( hDC, 246, 337, NULL );// 175บ/355บ
+		MoveToEx( hDC, 246, 337, NULL );// 175ยบ/355ยบ
 		LineTo( hDC, 266, 109 );
 		SelectObject( hDC, gdiLightGrayThickPen );
-		MoveToEx( hDC, 197, 121, NULL );// 30บ/210บ
+		MoveToEx( hDC, 197, 121, NULL );// 30ยบ/210ยบ
 		LineTo( hDC, 315, 325 );
-		MoveToEx( hDC, 154, 164, NULL );// 60บ/240บ
+		MoveToEx( hDC, 154, 164, NULL );// 60ยบ/240ยบ
 		LineTo( hDC, 358, 282 );
-		MoveToEx( hDC, 154, 282, NULL );// 120บ/300บ
+		MoveToEx( hDC, 154, 282, NULL );// 120ยบ/300ยบ
 		LineTo( hDC, 358, 164 );
-		MoveToEx( hDC, 197, 325, NULL );// 150บ/330บ
+		MoveToEx( hDC, 197, 325, NULL );// 150ยบ/330ยบ
 		LineTo( hDC, 315, 121 );
 
 		// cover center for ADI SRCPAINT
@@ -507,47 +507,47 @@ namespace vc
 		skp->Line( 345, 370, 345, 360 );
 
 		// roll lines
-		skp->Line( 246, 109, 266, 337 );// 5บ/185บ
-		skp->Line( 236, 111, 276, 335 );// 10บ/190บ
-		skp->Line( 226, 113, 286, 333 );// 15บ/195บ
-		skp->Line( 217, 116, 295, 330 );// 20บ/200บ
-		skp->Line( 208, 120, 304, 326 );// 25บ/205บ
+		skp->Line( 246, 109, 266, 337 );// 5ยบ/185ยบ
+		skp->Line( 236, 111, 276, 335 );// 10ยบ/190ยบ
+		skp->Line( 226, 113, 286, 333 );// 15ยบ/195ยบ
+		skp->Line( 217, 116, 295, 330 );// 20ยบ/200ยบ
+		skp->Line( 208, 120, 304, 326 );// 25ยบ/205ยบ
 
-		skp->Line( 191, 130, 321, 316 );// 35บ/215บ
-		skp->Line( 183, 136, 329, 310 );// 40บ/220บ
-		skp->Line( 175, 142, 337, 304 );// 45บ/225บ
-		skp->Line( 169, 150, 343, 296 );// 50บ/230บ
-		skp->Line( 163, 158, 349, 288 );// 55บ/235บ
+		skp->Line( 191, 130, 321, 316 );// 35ยบ/215ยบ
+		skp->Line( 183, 136, 329, 310 );// 40ยบ/220ยบ
+		skp->Line( 175, 142, 337, 304 );// 45ยบ/225ยบ
+		skp->Line( 169, 150, 343, 296 );// 50ยบ/230ยบ
+		skp->Line( 163, 158, 349, 288 );// 55ยบ/235ยบ
 
-		skp->Line( 153, 175, 359, 271 );// 65บ/245บ
-		skp->Line( 149, 184, 363, 262 );// 70บ/250บ
-		skp->Line( 146, 193, 366, 253 );// 75บ/255บ
-		skp->Line( 144, 203, 368, 243 );// 80บ/260บ
-		skp->Line( 142, 213, 370, 233 );// 85บ/265บ
+		skp->Line( 153, 175, 359, 271 );// 65ยบ/245ยบ
+		skp->Line( 149, 184, 363, 262 );// 70ยบ/250ยบ
+		skp->Line( 146, 193, 366, 253 );// 75ยบ/255ยบ
+		skp->Line( 144, 203, 368, 243 );// 80ยบ/260ยบ
+		skp->Line( 142, 213, 370, 233 );// 85ยบ/265ยบ
 
-		skp->Line( 142, 233, 370, 213 );// 95บ/275บ
-		skp->Line( 144, 243, 368, 203 );// 100บ/280บ
-		skp->Line( 146, 253, 366, 193 );// 105บ/285บ
-		skp->Line( 149, 262, 363, 184 );// 110บ/290บ
-		skp->Line( 153, 271, 359, 175 );// 115บ/295บ
+		skp->Line( 142, 233, 370, 213 );// 95ยบ/275ยบ
+		skp->Line( 144, 243, 368, 203 );// 100ยบ/280ยบ
+		skp->Line( 146, 253, 366, 193 );// 105ยบ/285ยบ
+		skp->Line( 149, 262, 363, 184 );// 110ยบ/290ยบ
+		skp->Line( 153, 271, 359, 175 );// 115ยบ/295ยบ
 
-		skp->Line( 163, 288, 349, 158 );// 125บ/305บ
-		skp->Line( 169, 296, 343, 150 );// 130บ/310บ
-		skp->Line( 175, 304, 337, 142 );// 135บ/315บ
-		skp->Line( 183, 310, 329, 136 );// 140บ/320บ
-		skp->Line( 191, 316, 321, 130 );// 145บ/325บ
+		skp->Line( 163, 288, 349, 158 );// 125ยบ/305ยบ
+		skp->Line( 169, 296, 343, 150 );// 130ยบ/310ยบ
+		skp->Line( 175, 304, 337, 142 );// 135ยบ/315ยบ
+		skp->Line( 183, 310, 329, 136 );// 140ยบ/320ยบ
+		skp->Line( 191, 316, 321, 130 );// 145ยบ/325ยบ
 
-		skp->Line( 208, 326, 304, 120 );// 155บ/335บ
-		skp->Line( 217, 330, 295, 116 );// 160บ/340บ
-		skp->Line( 226, 333, 286, 113 );// 165บ/345บ
-		skp->Line( 236, 335, 276, 111 );// 170บ/350บ
-		skp->Line( 246, 337, 266, 109 );// 175บ/355บ
+		skp->Line( 208, 326, 304, 120 );// 155ยบ/335ยบ
+		skp->Line( 217, 330, 295, 116 );// 160ยบ/340ยบ
+		skp->Line( 226, 333, 286, 113 );// 165ยบ/345ยบ
+		skp->Line( 236, 335, 276, 111 );// 170ยบ/350ยบ
+		skp->Line( 246, 337, 266, 109 );// 175ยบ/355ยบ
 
 		skp->SetPen( skpLightGrayThickPen );
-		skp->Line( 197, 121, 315, 325 );// 30บ/210บ
-		skp->Line( 154, 164, 358, 282 );// 60บ/240บ
-		skp->Line( 154, 282, 358, 164 );// 120บ/300บ
-		skp->Line( 197, 325, 315, 121 );// 150บ/330บ
+		skp->Line( 197, 121, 315, 325 );// 30ยบ/210ยบ
+		skp->Line( 154, 164, 358, 282 );// 60ยบ/240ยบ
+		skp->Line( 154, 282, 358, 164 );// 120ยบ/300ยบ
+		skp->Line( 197, 325, 315, 121 );// 150ยบ/330ยบ
 
 		// cover center for ADI SRCPAINT
 		skp->SetBrush( _skpBlackBrush );
@@ -650,7 +650,7 @@ namespace vc
 	{
 		// center (256,223) r = 132
 		// view r = 110, ball r = 110 * sqrt( 2 )
-		// 90บ pitch/yaw "FOV"
+		// 90ยบ pitch/yaw "FOV"
 
 		// apply roll
 		XFORM WTroll;
@@ -665,7 +665,7 @@ namespace vc
 
 		if (pitch > 180) pitch -= 360;// TODO get rid of this
 
-		// 0บ pitch line/labels
+		// 0ยบ pitch line/labels
 		double sinpitch = sin( pitch * RAD );
 		double cospitch = cos( pitch * RAD );
 		int hP;
@@ -710,9 +710,9 @@ namespace vc
 			Rectangle( hDC_ADI_ORBIT, -2, -2, 224, 224 );
 		}
 
-		// pitch lines/labels for +30บ/+60บ/+90บ/+120บ/+150บ
+		// pitch lines/labels for +30ยบ/+60ยบ/+90ยบ/+120ยบ/+150ยบ
 		SelectObject( hDC_ADI_ORBIT, gdiBlackPen );
-		// +30บ
+		// +30ยบ
 		if (fabs( pitch - 30 ) <= 45)
 		{
 			hP2 = sinpitch * 134.721936 - cospitch * 77.781746;//hP = 138.592 * sin( (pitch - 30) * RAD );
@@ -723,7 +723,7 @@ namespace vc
 			TextOut( hDC_ADI_ORBIT, 70, hP, "3", 1 );
 			TextOut( hDC_ADI_ORBIT, 150, hP, "3", 1 );
 		}
-		// +60บ
+		// +60ยบ
 		if (fabs( pitch - 60 ) <= 45)
 		{
 			hP2 = sinpitch * 77.781746 - cospitch * 134.721936;
@@ -734,7 +734,7 @@ namespace vc
 			TextOut( hDC_ADI_ORBIT, 70, hP, "6", 1 );
 			TextOut( hDC_ADI_ORBIT, 150, hP, "6", 1 );
 		}
-		// +90บ
+		// +90ยบ
 		if (fabs( pitch - 90 ) <= 45)
 		{
 			hP2 = 155.5634 * (-cospitch);
@@ -745,7 +745,7 @@ namespace vc
 			TextOut( hDC_ADI_ORBIT, 70, hP, "9", 1 );
 			TextOut( hDC_ADI_ORBIT, 150, hP, "9", 1 );
 		}
-		// +120บ
+		// +120ยบ
 		if (fabs( pitch - 120 ) <= 45)
 		{
 			hP2 = (-sinpitch) * 77.781746 - cospitch * 134.721936;
@@ -756,7 +756,7 @@ namespace vc
 			TextOut( hDC_ADI_ORBIT, 66, hP, "12", 2 );
 			TextOut( hDC_ADI_ORBIT, 146, hP, "12", 2 );
 		}
-		// +150บ
+		// +150ยบ
 		if (fabs( pitch - 150 ) <= 45)
 		{
 			hP2 = (-sinpitch) * 134.721936 - cospitch * 77.781746;
@@ -768,11 +768,11 @@ namespace vc
 			TextOut( hDC_ADI_ORBIT, 146, hP, "15", 2 );
 		}
 
-		// pitch lines/labels for -30บ/-60บ/-90บ/-120บ/-150บ
+		// pitch lines/labels for -30ยบ/-60ยบ/-90ยบ/-120ยบ/-150ยบ
 		SelectObject( hDC_ADI_ORBIT, gdiWhitePen );
 		SetTextColor( hDC_ADI_ORBIT, CR_WHITE );
 		SetBkColor( hDC_ADI_ORBIT, CR_DARK_GRAY );
-		// -30บ
+		// -30ยบ
 		if (fabs( pitch + 30 ) <= 45)
 		{
 			hP2 = sinpitch * 134.721936 + cospitch * 77.781746;
@@ -783,7 +783,7 @@ namespace vc
 			TextOut( hDC_ADI_ORBIT, 66, hP, "33", 2 );
 			TextOut( hDC_ADI_ORBIT, 146, hP, "33", 2 );
 		}
-		// -60บ
+		// -60ยบ
 		if (fabs( pitch + 60 ) <= 45)
 		{
 			hP2 = sinpitch * 77.781746 + cospitch * 134.721936;
@@ -794,7 +794,7 @@ namespace vc
 			TextOut( hDC_ADI_ORBIT, 66, hP, "30", 2 );
 			TextOut( hDC_ADI_ORBIT, 146, hP, "30", 2 );
 		}
-		// -90บ
+		// -90ยบ
 		if (fabs( pitch + 90 ) <= 45)
 		{
 			hP2 = 155.5634 * cospitch;
@@ -805,7 +805,7 @@ namespace vc
 			TextOut( hDC_ADI_ORBIT, 66, hP, "27", 2 );
 			TextOut( hDC_ADI_ORBIT, 146, hP, "27", 2 );
 		}
-		// -120บ
+		// -120ยบ
 		if (fabs( pitch + 120 ) <= 45)
 		{
 			hP2 = (-sinpitch) * 77.781746 + cospitch * 134.721936;
@@ -816,7 +816,7 @@ namespace vc
 			TextOut( hDC_ADI_ORBIT, 66, hP, "24", 2 );
 			TextOut( hDC_ADI_ORBIT, 146, hP, "24", 2 );
 		}
-		// -150บ
+		// -150ยบ
 		if (fabs( pitch + 150 ) <= 45)
 		{
 			hP2 = (-sinpitch) * 134.721936 + cospitch * 77.781746;
@@ -838,17 +838,17 @@ namespace vc
 		LineTo( hDC_ADI_ORBIT, 112, 222 );
 
 		SelectObject( hDC_ADI_ORBIT, gdiBlackPen );
-		// yaw line 30บ (above horizon)
+		// yaw line 30ยบ (above horizon)
 		MoveToEx( hDC_ADI_ORBIT, 190, 0, NULL );
 		LineTo( hDC_ADI_ORBIT, 190, 114 + Round( 134.721936 * sinpitch ) );
-		// yaw line 330บ (above horizon)
+		// yaw line 330ยบ (above horizon)
 		MoveToEx( hDC_ADI_ORBIT, 34, 0, NULL );
 		LineTo( hDC_ADI_ORBIT, 34, 114 + Round( 134.721936 * sinpitch ) );
 		SelectObject( hDC_ADI_ORBIT, gdiWhitePen );
-		// yaw line 30บ (below horizon)
+		// yaw line 30ยบ (below horizon)
 		MoveToEx( hDC_ADI_ORBIT, 190, 222, NULL );
 		LineTo( hDC_ADI_ORBIT, 190, 114 + Round( 134.721936 * sinpitch ) );
-		// yaw line 330บ (below horizon)
+		// yaw line 330ยบ (below horizon)
 		MoveToEx( hDC_ADI_ORBIT, 34, 222, NULL );
 		LineTo( hDC_ADI_ORBIT, 34, 114 + Round( 134.721936 * sinpitch ) );
 
@@ -901,7 +901,7 @@ namespace vc
 	{
 		// center (256,223) r = 132
 		// view r = 110, ball r = 110 * sqrt( 2 )
-		// 90บ pitch/yaw "FOV"
+		// 90ยบ pitch/yaw "FOV"
 
 		// draw ball mesh
 		oapi::FMATRIX4 mat;

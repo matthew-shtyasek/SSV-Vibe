@@ -1997,6 +1997,23 @@ void SimpleGPCSystem::WriteCOMPOOL_AC( unsigned int addr, unsigned int idx, cons
 	return;
 }
 
+bool SimpleGPCSystem::PostFault( const char* msg, unsigned short cwclass )
+{
+	constexpr unsigned int FAULT_QUEUE_SIZE = 5;// SCP_FAULT_IN_MSG / SCP_FAULT_IN_CWCLASS
+	constexpr unsigned int FAULT_MSG_SIZE = 19;
+	const unsigned int j = ReadCOMPOOL_IS( SCP_FAULT_IN_IDX );
+	if ((j == 0) || (j > FAULT_QUEUE_SIZE)) return false;
+	// the messages of the software are all of the same length, blank filled
+	char padded[FAULT_MSG_SIZE + 1];
+	memset( padded, ' ', FAULT_MSG_SIZE );
+	padded[FAULT_MSG_SIZE] = '\0';
+	for (unsigned int i = 0; (i < FAULT_MSG_SIZE) && (msg[i] != '\0'); i++) padded[i] = msg[i];
+	WriteCOMPOOL_AC( SCP_FAULT_IN_MSG, j, padded, FAULT_QUEUE_SIZE, FAULT_MSG_SIZE );
+	WriteCOMPOOL_AIS( SCP_FAULT_IN_CWCLASS, j, cwclass, FAULT_QUEUE_SIZE );
+	WriteCOMPOOL_IS( SCP_FAULT_IN_IDX, static_cast<unsigned short>(j + 1) );
+	return true;
+}
+
 void SimpleGPCSystem::LoadILOADs( const std::map<std::string,std::string>& ILOADlist )
 {
 	// COMPOOL

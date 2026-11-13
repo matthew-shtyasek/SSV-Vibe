@@ -384,9 +384,9 @@ namespace vc
 
 	void MDU::PaintDisplay( oapi::Sketchpad* skp )
 	{
-		// a stub of the power of the display: without power on its main bus (MNA, MNB, MNC in turn: the buses of the displays are not known [E]) it is dark, whatever it was showing
+		// the power of the display: without power on its main bus (the buses of the schematic, vc_defs.h) it is dark, whatever it was showing
 		const eps::PowerSystem* ps = STS()->GetPowerSystem();
-		if ((ps != NULL) && !ps->BusPowered( epsmodel::N_MNA + (usMDUID % 3) ))
+		if ((ps != NULL) && !ps->BusPowered( epsmodel::N_MNA + MDU_MAIN_BUS[usMDUID] ))
 		{
 			if (STS()->D3D9())
 			{

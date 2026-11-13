@@ -446,7 +446,7 @@ namespace dps
 					if ((ReadCOMPOOL_IS( SCP_IPHASE ) <= 2) && (ReadCOMPOOL_IS( SCP_TG_END ) == 0))
 					{
 						WriteCOMPOOL_IS( SCP_OVHD, 0 );
-						WriteCOMPOOL_IS( SCP_RWID0, 0 );// to force PSHA to reset in EGRT or TAEM Guidance so PSHA ends up < 180.0บ
+						WriteCOMPOOL_IS( SCP_RWID0, 0 );// to force PSHA to reset in EGRT or TAEM Guidance so PSHA ends up < 180.0ยบ
 					}
 					else return false;
 				}
@@ -4320,7 +4320,7 @@ namespace dps
 		pMDU->Line( stX - 6, stY + 6, stX + 6, stY + 6, dps::DEUATT_OVERBRIGHT );
 		pMDU->Line( stX + 6, stY + 6, stX, stY - 6, dps::DEUATT_OVERBRIGHT );
 
-		// HACK using constant 12บ for SSME offset
+		// HACK using constant 12ยบ for SSME offset
 		// 30s predictor
 		const double earthR = 20902200;//6371010 * MPS2FPS;
 		double thrustAcceleration = pAscentDAP->GetThrustAcceleration();
@@ -5949,7 +5949,7 @@ namespace dps
 	//			pMDU->Line( stX + 3, stY + 3, stX, stY - 3 );
 	//		}
 	//
-	//		// HACK using constant 12บ for SSME offset
+	//		// HACK using constant 12ยบ for SSME offset
 	//		// 30s predictor
 	//		double dv30 = thrustAcceleration * cos( STS()->GetSlipAngle() ) * 30 * MPS2FPS;
 	//		VHI += dv30;

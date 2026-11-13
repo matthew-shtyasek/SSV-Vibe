@@ -683,6 +683,7 @@ namespace dps
 				pMDU->mvprint( 28, d.io ? 3 : 4, "*" );
 				pMDU->mvprint( d.softstop_ena ? 45 : 50, 3, "*" );
 				pMDU->mvprint( d.autobrake_ena ? 45 : 50, 4, "*" );
+				if (d.autobrakeck) pMDU->mvprint( 43, 23, "*" );
 				pMDU->mvprint( d.posenc_ena ? 45 : 50, 5, "*" );
 				pMDU->mvprint( d.pohs_ena ? 45 : 50, 6, "*" );
 

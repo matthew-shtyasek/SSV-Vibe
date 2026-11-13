@@ -18,6 +18,7 @@ namespace dps
 		DiscreteBundle* pBundle = BundleManager()->CreateBundle( "MDM_Power", 16 );
 		Power1.Connect( pBundle, 13 );
 		Power2.Connect( pBundle, 15 );
+		ConnectSupply( 0, 2, -1, 40.0 );// the main buses that feed it: breakers O14 CB5 (A) and O16 CB3 (C) (Systems Handbook Rev F, sheet 1 OI DSC/MDM); 40 W: JSC-12561 item MDM OFI 4, 07100400
 
 		pBundle = BundleManager()->CreateBundle( "MDM_OF4_IOM2_CH0", 16 );
 		for (int i = 0; i < 16; i++) dipIOM2[0][i].Connect( pBundle, i );
@@ -72,7 +73,7 @@ namespace dps
 
 	void SimpleMDM_OF4::busCommand( const SIMPLEBUS_COMMAND_WORD& cw, SIMPLEBUS_COMMANDDATA_WORD* cdw )
 	{
-		if (!Power1.IsSet() && !Power2.IsSet()) return;
+		if (!Powered()) return;
 		ReadEna = false;
 		GetBus()->SendCommand( cw, cdw );
 		ReadEna = true;
@@ -81,7 +82,7 @@ namespace dps
 
 	void SimpleMDM_OF4::busRead( const SIMPLEBUS_COMMAND_WORD& cw, SIMPLEBUS_COMMANDDATA_WORD* cdw )
 	{
-		if (!Power1.IsSet() && !Power2.IsSet()) return;
+		if (!Powered()) return;
 		if (!ReadEna) return;
 		if (cw.MIAaddr != GetAddr()) return;
 
@@ -276,7 +277,7 @@ namespace dps
 
 	void SimpleMDM_OF4::OnPreStep( double simt, double simdt, double mjd )
 	{
-		if (!Power1.IsSet() && !Power2.IsSet())
+		if (!Powered())
 		{
 			if (powered)
 			{

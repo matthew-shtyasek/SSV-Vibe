@@ -86,12 +86,28 @@ namespace dps
 		protected:
 			DiscInPort Power1;
 			DiscInPort Power2;
+			DiscInPort lostA, lostB, lostC;// the supply of the main bus of each power input is lost (EPS_MAIN_LOST; not set = supplied)
+			bool hasBusC = false;// the second power input has a second main bus (the instrumentation MDMs OA1 and OA3)
+			unsigned pathBuses[2] = {0, 0};// the main buses (bit 0 = A, 1 = B, 2 = C) that feed each power input
+			double watts = 0.0;// [W] the power of the MDM when it runs (JSC-12561)
+
+			/** Connects the two power inputs to the main buses (0 = A, 1 = B, 2 = C) that feed them; busC (-1 = none) is a second bus that feeds the second power input; w is the power of the MDM [W] */
+			void ConnectSupply( int busA, int busB, int busC, double w );
+			/** @return true if an MDM has power: a power input that is on (the switch or the breaker of the panel) and fed by a main bus that has its voltage (COM 2.6: two main buses, either one keeps it) */
+			bool Powered( void ) const;
 
 		public:
 			SimpleMDM( AtlantisSubsystemDirector* _director, const string& _ident );
 			virtual ~SimpleMDM();
 
 			void Realize( void ) override;
+			bool IsPowered( void ) const { return Powered(); }
+			/** @return the power of the MDM when it runs [W]; it takes it from its two power inputs that are on and fed, half from each (the whole from one when the other is lost) */
+			double PowerWatts( void ) const { return watts; }
+			/** @return true if the power input (0, 1) is on: the switch or the breaker of the panel */
+			bool InputOn( int input ) const { return (input == 0) ? Power1.IsSet() : Power2.IsSet(); }
+			/** @return the main buses that feed the power input (0, 1): bit 0 = A, bit 1 = B, bit 2 = C */
+			unsigned InputBuses( int input ) const { return pathBuses[input]; }
 
 			void busCommand( const SIMPLEBUS_COMMAND_WORD& cw, SIMPLEBUS_COMMANDDATA_WORD* cdw ) override;
 			void busRead( const SIMPLEBUS_COMMAND_WORD& cw, SIMPLEBUS_COMMANDDATA_WORD* cdw ) override;

@@ -28,7 +28,7 @@ Date         Developer
 #include <EngConst.h>
 
 
-const double SCALE = 25.788502804088015;// (px/บ) use with angular distance from boresight (CX,CY) for fixed distances
+const double SCALE = 25.788502804088015;// (px/ยบ) use with angular distance from boresight (CX,CY) for fixed distances
 const VECTOR3 HUD_POS_CDR = _V( 14.6146, -0.6527025, -2.59925 );// CDR HUD plane position (in runway coordinate system)
 const VECTOR3 HUD_POS_PLT = _V( 14.6146, 0.6528925, -2.59925 );// PLT HUD plane position (in runway coordinate system)
 
@@ -890,7 +890,7 @@ bool HUD::Draw( const HUDPAINTSPEC* hps, oapi::Sketchpad* skp )
 				// tape
 				int yline = hps->CY + Round( SCALE * 5 );
 				int ikeas = Round( keas * 0.2 ) * 5;
-				int offset = yline + (int)((ikeas - keas) * Round( SCALE * 0.333333 ));// 15kn / 5บ
+				int offset = yline + (int)((ikeas - keas) * Round( SCALE * 0.333333 ));// 15kn / 5ยบ
 				int tmp;
 				int ytmp;
 				for (int i = 0; i < 7; i++)
@@ -1341,19 +1341,19 @@ void HUD::DrawHUDAltTape( oapi::Sketchpad *skp, const HUDPAINTSPEC *hps, double 
 	{
 		altscale = 0;// 400k-100k
 		ialt = Round( alt * 0.0002 ) * 5000;
-		offset = Round( (tmpalt - ialt) * SCALE * 0.0005 );// 10000ft / 5บ (?)
+		offset = Round( (tmpalt - ialt) * SCALE * 0.0005 );// 10000ft / 5ยบ (?)
 	}
 	else if (alt >= 1500)
 	{
 		altscale = 1;// 100k-1500
 		ialt = Round( alt * 0.002 ) * 500;
-		offset = Round( (tmpalt - ialt) * SCALE * 0.003333 );// 1500ft / 5บ
+		offset = Round( (tmpalt - ialt) * SCALE * 0.003333 );// 1500ft / 5ยบ
 	}
 	else if (alt >= 500)
 	{
 		altscale = 2;// 1500-500
 		ialt = Round( alt * 0.002 ) * 500;
-		offset = Round( (tmpalt - ialt) * SCALE * 0.003333 );// 1500ft / 5บ
+		offset = Round( (tmpalt - ialt) * SCALE * 0.003333 );// 1500ft / 5ยบ
 	}
 	else if (alt >= 100)
 	{
@@ -1365,13 +1365,13 @@ void HUD::DrawHUDAltTape( oapi::Sketchpad *skp, const HUDPAINTSPEC *hps, double 
 	{
 		altscale = 4;// 100-50
 		ialt = Round( alt * 0.04 ) * 25;
-		offset = Round( (tmpalt - ialt) * SCALE * 0.05 );// 100ft / 5บ
+		offset = Round( (tmpalt - ialt) * SCALE * 0.05 );// 100ft / 5ยบ
 	}
 	else
 	{
 		altscale = 5;// 50-0
 		ialt = Round( alt * 0.1 ) * 10;
-		offset = Round( (tmpalt - ialt) * SCALE * 0.06 );// 50ft / 3บ
+		offset = Round( (tmpalt - ialt) * SCALE * 0.06 );// 50ft / 3ยบ
 	}
 
 	int tmp = ialt;

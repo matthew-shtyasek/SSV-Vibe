@@ -80,7 +80,7 @@ namespace dps
 		{
 			if ((counter & commfault_word_mask) != 0)
 			{
-				// 2บ strike
+				// 2ยบ strike
 				unsigned int cfw = pGPC->ReadCOMPOOL_ID( commfault_word );
 				cfw |= commfault_word_mask;
 				pGPC->WriteCOMPOOL_ID( commfault_word, cfw );
@@ -88,7 +88,7 @@ namespace dps
 			}
 			else
 			{
-				// 1บ strike
+				// 1ยบ strike
 				counter |= commfault_word_mask;
 				pGPC->WriteCOMPOOL_ID( commfault_counter, counter );
 			}
@@ -96,7 +96,7 @@ namespace dps
 		else
 		{
 			// reset counter
-			counter |= !commfault_word_mask;
+			counter &= ~commfault_word_mask;
 			pGPC->WriteCOMPOOL_ID( commfault_counter, counter );
 		}
 		return;

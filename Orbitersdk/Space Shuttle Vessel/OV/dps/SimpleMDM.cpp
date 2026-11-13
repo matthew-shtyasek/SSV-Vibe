@@ -35,6 +35,24 @@ namespace dps
 		return;
 	}
 
+	void SimpleMDM::ConnectSupply( int busA, int busB, int busC, double w )
+	{
+		assert( (busA >= 0) && (busA <= 2) && (busB >= 0) && (busB <= 2) && (busC >= -1) && (busC <= 2) && "SimpleMDM::ConnectSupply.bus" );
+		DiscreteBundle* pBundle = BundleManager()->CreateBundle( "EPS_MAIN_LOST", 16 );
+		lostA.Connect( pBundle, busA );
+		lostB.Connect( pBundle, busB );
+		hasBusC = (busC >= 0);
+		pathBuses[0] = 1u << busA;
+		pathBuses[1] = (1u << busB) | (hasBusC ? (1u << busC) : 0u);
+		watts = w;
+		if (hasBusC) lostC.Connect( pBundle, busC );
+	}
+
+	bool SimpleMDM::Powered( void ) const
+	{
+		return (Power1.IsSet() && !lostA.IsSet()) || (Power2.IsSet() && (!lostB.IsSet() || (hasBusC && !lostC.IsSet())));
+	}
+
 	void SimpleMDM::busCommand( const SIMPLEBUS_COMMAND_WORD& cw, SIMPLEBUS_COMMANDDATA_WORD* cdw )
 	{
 		return;
