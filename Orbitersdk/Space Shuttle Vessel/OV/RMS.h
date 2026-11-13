@@ -118,7 +118,8 @@ public:
 	bool SingleParamParseLine() const override {return true;};
 
 	// mass value from Shuttle Systems Weight & Performance Monthly Status Report, Dec. 30 1983 (NASA-TM-85494)
-	double GetSubsystemMass() const override {return 426.8304;};
+	/** The arm and its MPMs; after the jettison only the MPMs (the arm flies away as a vessel of its own). */
+	double GetSubsystemMass() const override;
 
 	void CreateAttachment() override;
 	virtual void ShiftCG( const VECTOR3& shift ) override;
@@ -221,22 +222,8 @@ private:
 	void DefineAnimations( void );
 	bool ArmStowed() const;
 
-	/**
-	 * Calculates new EE position (in IK frame) for given delta pos
-	 * @param dPos change in position (in meters) in selected RMS control frame
-	 * @param newPos new EE position in IK frame
-	 */
-	void Translate(const VECTOR3 &dPos, VECTOR3& newPos);
-	/**
-	 * Calculates new EE rotation parameters (in IK frame) for given Euler angles.
-	 * @param dAngles YZX Euler angles (around RMS control frame) in radians
-	 * @param newPos EE position in IK frame (in/out), changes when the rotation is about a POR different from the EE tip
-	 * @param newDir new direction vector of EE after rotation in IK frame
-	 * @param newRot new rot vector of EE after rotation in IK frame
-	 */
-	void Rotate(const VECTOR3 &dAngles, VECTOR3& newPos, VECTOR3& newDir, VECTOR3& newRot); // angles in radians
-	bool MoveEE(const VECTOR3 &newPos, const VECTOR3 &newDir, const VECTOR3 &newRot, double simdt);
 	void SetJointAngle(RMS_JOINT joint, double angle); //angle in degrees
+	double JointAccel( int joint, bool brakes ) const;// largest acceleration of a joint [deg/s^2] (unlimited with the option RMSJointInertia off)
 	void MoveJoint( RMS_JOINT joint, double target );// the motion of a commanded joint with the inertia (RMSDynamics.h); target in degrees
 	void FailJoint( int joint, int fault, int dir );
 	void CoastJoints( double simdt );// the joints that were not commanded: the rate falls with the torque of the motor or of the brake
@@ -254,9 +241,6 @@ private:
 	/** Indices of the MODE rotary switch positions (RMS_MODE bundle). */
 	enum RMS_MODE {MODE_OPR_CMD = 0, MODE_AUTO_1, MODE_AUTO_2, MODE_AUTO_3, MODE_AUTO_4, MODE_ORB_UNL, MODE_END_EFF, MODE_ORB_LD, MODE_PL, MODE_SINGLE, MODE_DIRECT, MODE_TEST};
 
-	/** True if one of the 4 manual augmented modes (ORB UNL, END EFF, ORB LD, PL) is selected. */
-	bool ManualAugmentedMode() const;
-
 	/**
 	 * Gets the Point Of Resolution (POR) of a captured payload.
 	 * The POR is the payload origin (c.g.), like PL ID 1 in the real system. With no payload captured the POR is the EE tip (PL ID 0).
@@ -265,8 +249,7 @@ private:
 	 * @return false if no payload is captured
 	 */
 	bool GetPayloadPOR( VECTOR3& porOffset, VECTOR3 axes[3] ) const;
-
-	/** Drives one joint in SINGLE or DIRECT mode, dir = +1 or -1. */
+	/** Drives one joint in DIRECT or BACKUP (hardware, no software of the GPC), dir = +1 or -1. */
 	void DriveSingleJoint( int joint, int dir, double simdt );
 
 	/** RMS selected and powered (RMS POWER in PRIMARY or BACKUP). */
@@ -274,9 +257,6 @@ private:
 
 	/** True if the coarse rates are selected (RATE switch of the RHC, or the override). */
 	bool RateCoarse( void ) const;
-
-	/** Factor for the rates of a loaded arm, 1 for the unloaded arm. */
-	double GetLoadScale( void ) const;
 
 	/** Updates the actual rates of the POR (for the PDRS STATUS display). */
 	void UpdateRates( double dt );
@@ -294,48 +274,12 @@ private:
 	void GetEEState( VECTOR3& pos, MATRIX3& att ) const;
 
 	/**
-	 * Gets the POR used by the auto modes (the one of the payload for PL ID > 0 and a captured payload, the EE tip otherwise), as the vector from the EE tip.
-	 * @return true if the POR is not the EE tip
-	 */
-	bool GetAutoPOR( VECTOR3& porOffset ) const;
-
-	/**
-	 * Calculates the movement from the current POR state to the target POR state.
-	 * @param tgtpos target position [in]
-	 * @param tgtatt target attitude P, Y, R [deg]
-	 * @param dB position error in Orbiter body axes [m]
-	 * @param axis axis of the rotation error (Orbiter body axes)
-	 * @param angle rotation error [rad]
-	 */
-	void GetPORError( const double tgtpos[3], const double tgtatt[3], VECTOR3& dB, VECTOR3& axis, double& angle ) const;
-
-	/** Checks if the OPR CMD end position and attitude can be reached (CMD CK, item 25). */
-	bool CheckOPRCMD( void ) const;
-
-	/** Gets the target point of the active auto mode. @return false if there is none */
-	bool GetAutoTarget( double tgtpos[3], double tgtatt[3], bool& pause ) const;
-
-	/** Runs the OPR CMD and AUTO 1-4 modes. */
-	void RunAutoModes( double simdt, bool armfree );
-
-	/** Rotates about the POR (axes in Orbiter body axes), see Rotate() */
-	void RotateAboutPOR( const VECTOR3& angles, const VECTOR3 axes[3], bool usePOR, const VECTOR3& porOffset, VECTOR3& newPos, VECTOR3& newDir, VECTOR3& newRot );
-
-	/** Calculates the joint angles for the given EE position and orientation, without moving the arm. */
-	bool ComputeJointAngles( const VECTOR3 &newPos, const VECTOR3 &newDir, const VECTOR3 &newRot, double new_joint_angles[6] ) const;
-
-	/**
 	 * Updates the EE spotlight position/direction. To be called when the RMS moves and also from the Atlantis c.g. change member.
 	 */
 	void UpdateEELight( void );
 
 	void AutoGrappleSequence();
 	void AutoReleaseSequence();
-
-	/**
-	 * Checks if any joint is past its software stop.
-	 */
-	void CheckSoftwareStop( void );
 
 	void CheckRFL( void );
 
@@ -364,24 +308,13 @@ private:
 
 	ExternalLight* light;
 
-	//EE and IK parameters
-	/** Refence frame for internal calculations:
-	 * +X: Towards tail
-	 * +Y: towards port side (right from aft windows)
-	 * +Z: Down
-	 * arm_ik_dir and arm_ik_rot define frame oriented along RMS joints; this is slightly rotated from shuttle frame (and from EE frame)
-	 */
-	VECTOR3 arm_ik_pos, arm_ik_dir, arm_ik_rot;
-	VECTOR3 arm_ee_angles; // angles in radians; used for some IK modes
 	double joint_angle[6];// angles in degrees
 	int joint_motion[6];
-	int ee_translation[3];
 
 	// EE, CCTV and light vectors
 	VECTOR3 posEE;
 	VECTOR3 dirEE;
 	VECTOR3 rotEE;
-	VECTOR3 rotEEik;
 	VECTOR3 posCCTVEE;
 	VECTOR3 posCCTVElbow;
 	VECTOR3 dirCCTVElbow;
@@ -394,18 +327,6 @@ private:
 	DiscInPort RMSCoarseRateCMD;
 	DiscInPort RateHoldPB;// RATE HOLD pushbutton on the RHC grip
 
-	// RATE HOLD state (manual augmented modes only)
-	bool bRateHold;
-	bool bRateHoldArmed;// hand controllers have been in detent since RATE HOLD was engaged
-	bool bRateHoldPBPrev;
-	double heldRHC[3], heldTHC[3];// held hand controller commands (volts)
-
-	// mode change detection and SINGLE mode soft stop logic
-	int lastRMSMode;
-	bool bSingleSoftStopIdle;// SINGLE mode drove a joint into a soft stop: idle until the mode is selected again
-	bool singleSoftStopDisabled[6];// joint was inside a soft stop when SINGLE was selected
-	bool bAutoModeLogged;
-
 	// panel A8U controls
 	DiscInPort BrakesOn;// BRAKES switch in ON
 	DiscInPort SafingOn;// SAFING switch in SAFE
@@ -415,6 +336,7 @@ private:
 	rmsreact::AccelEstimator reactEst;// acceleration of the payload relative to the orbiter (option RMSReaction)
 	rmsreact::AccelEstimator reactArmEst;// acceleration of the center of mass of the arm relative to the orbiter (option RMSReaction)
 	VESSEL* reactPayload;
+	double cmdLogTime = -1.0e9;// [s] simulated time of the last RMSCMD line of the log of the rotation
 	double reactLogTime = -1.0e9;// [s] simulated time of the last RMSR line of the log of the rotation
 	VECTOR3 posArmCoM;// center of mass of the arm (frame of the mesh)
 	VECTOR3 armInertia;// inertia of the links of the arm about its center of mass [kg m^2]
@@ -424,8 +346,6 @@ private:
 	DiscOutPort SafingActive;// SAFING talkback: safing in progress (RMS_PANEL line 9)
 	int acceptedMode;// mode accepted with ENTER (-2 = not defined yet)
 	int effMode;// mode in effect (-1 = idle)
-	bool bEnterPrev;
-	bool bAutoProceedPrev;
 
 	PDRSControl pdrs;
 	PDRSOverride ovr;
@@ -434,13 +354,13 @@ private:
 	DiscInPort PowerPrimary, PowerBackup, PowerOff;// the switch only drives its lines after it has been loaded or operated; if none is set, PRIMARY is assumed
 	DiscInPort BackupJoint[6], BackupDirectPlus, BackupDirectMinus, BackupPayloadRelease;
 	bool backupDrive;
+	bool directPrev;// DIRECT DRIVE was commanded in the last step (for the log)
 
 	// rates of the POR
 	bool ratesvalid;
 	VECTOR3 lastPos;
 	MATRIX3 lastAtt;
 	VECTOR3 transRateAct, rotRateAct;// actual rates, Orbiter body axes [ft/s], [deg/s]
-	VECTOR3 transRateCmd, rotRateCmd;// commanded rates [ft/s], [deg/s]
 	std::vector<AutoPoint> autoseq[20];
 	// MCIU and GPC
 	pdrs::Logic* gpcLogic;
@@ -456,11 +376,13 @@ private:
 	double epsRate[6], epsAccel[6];// [rad/s], [rad/s^2] filtered
 	double epsPrevJoint[6];
 	double jointRate[6];// [deg/s] actual rate of the joints
+	double armLogTime = -1.0e9;// [s] simulated time of the last line ARM of the log of the flight
 	double jointModel[6];// [deg/s] rate of the healthy servo (the expected rate of the check)
 	int jointFault[6];// rmsdyn::JointFault
 	int jointFaultDir[6];
 	double envAcc[6];// [s] of the rate envelope check
 	double jointInertia[6];// [kg m^2] beyond each joint
+	double jointLever[6];// [m] distance of the axis of each joint to the EE (for the loads that the arm transmits)
 	bool jointDriven[6];// commanded in this step
 	double dynDt;// [s] step of the motion
 	bool brakesHold;// the brakes (switch, no power or auto brakes) hold the joints
@@ -488,7 +410,6 @@ private:
 	void GpcApply( double simdt, bool backup, bool armfree );
 
 	int autoState;
-	int autoPt;// last point reached (1 = first point of the sequence); the OPR CMD mode has only a start and an end point
 
 	double shoulder_brace;
 	DiscInPort ShoulderBrace;
@@ -511,7 +432,6 @@ private:
 	bool ReachLimit;
 
 	bool arm_moved;
-	bool update_vectors, update_angles;
 
 	bool bFirstStep;
 

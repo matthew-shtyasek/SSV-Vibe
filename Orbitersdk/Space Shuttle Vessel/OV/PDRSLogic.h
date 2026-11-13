@@ -99,6 +99,7 @@ namespace pdrs
 		int cmdck;// CMD CK (item 25): 0 = blank, 1 = GOOD, 2 = FAIL
 		int wrrange;// WR RANGE (item 26)
 		int orbldref;// ORB LD CMD REF (items 31 to 33): 0 = NORM, 1 = FLY-CAMR, 2 = FLY-PL
+		bool autobrakeck;// AUTO BRAKE CK (item 27) selected: the asterisk stays until the auto brakes are reset
 	};
 
 	/** Data of the PDRS OVERRIDE display (DISP 95): overrides of the switches of panel A8U. */
@@ -228,7 +229,146 @@ namespace pdrs
 		bool ready, inProg;// lights READY and IN PROG of the AUTO SEQ
 		bool softStop;// light SOFT STOP
 		bool rateMin;// light RATE MIN (vernier)
+		bool autoBrakeCk;// AUTO BRAKE CK was selected (a command for the circuit of the auto brakes, in the MCIU)
 	};
+
+	/** The data of SPEC 94 when the software is loaded. */
+	inline Control DefaultControl( void )
+	{
+		Control c;
+		c.plid = 0;
+		c.eeid = 1;
+		c.io = true;// the real software starts with I/O OFF, ON is kept so existing scenarios keep working
+		c.softstop_ena = true;
+		c.autobrake_ena = true;
+		c.autobrakeck = false;
+		c.posenc_ena = true;
+		c.pohs_ena = true;
+		for (int i = 0; i < 4; i++) c.autoseq[i] = i + 1;
+		c.startpt = 0;
+		c.lastpt = 0;
+		for (int i = 0; i < 3; i++)
+		{
+			c.endpos_valid[i] = false;
+			c.endpos[i] = 0.0;
+			c.endatt_valid[i] = false;
+			c.endatt[i] = 0.0;
+		}
+		c.plinitid = 0;
+		c.cmdck = 0;
+		c.wrrange = 4;
+		c.orbldref = 0;
+		return c;
+	}
+
+	/** The data of DISP 95 when the software is loaded: no override. */
+	inline Override DefaultOverride( void )
+	{
+		Override o;
+		o.mode_ena = false;
+		o.mode = -1;
+		o.enter = false;
+		o.loaded_rate = false;
+		o.stowed_ops = false;
+		o.joint_ena = false;
+		o.joint = -1;
+		o.rate_ena = false;
+		o.rate_coarse = false;
+		o.auto_ena = false;
+		o.auto_proceed = false;
+		o.hc_ena = false;
+		o.safing_cancel = false;
+		return o;
+	}
+
+	/**
+	 * The items of SPEC 94 that stay as they are entered, as a line of the scenario: SOFT STOP, AUTO BRAKE, POS ENC CK and POHS CNTL ENA/INH, the sequences of
+	 * AUTO 1 to 4, WR RANGE, ORB LD CMD REF, and the OPR CMD END POS and END ATT (a value that was not entered is written as "-").
+	 * (PL ID, END EFF ID and I/O have lines of their own.)
+	 */
+	inline std::string FormatSpec94( const Control& c )
+	{
+		char buf[256];
+		int n = snprintf( buf, sizeof( buf ), "%d %d %d %d %d %d %d %d %d %d", c.softstop_ena ? 1 : 0, c.autobrake_ena ? 1 : 0, c.posenc_ena ? 1 : 0, c.pohs_ena ? 1 : 0,
+			c.autoseq[0], c.autoseq[1], c.autoseq[2], c.autoseq[3], c.wrrange, c.orbldref );
+		for (int i = 0; i < 6; i++)
+		{
+			const bool valid = (i < 3) ? c.endpos_valid[i] : c.endatt_valid[i - 3];
+			const double v = (i < 3) ? c.endpos[i] : c.endatt[i - 3];
+			if (valid) n += snprintf( buf + n, sizeof( buf ) - n, " %.3f", v );
+			else n += snprintf( buf + n, sizeof( buf ) - n, " -" );
+		}
+		return buf;
+	}
+
+	/** Reads the line of FormatSpec94 into the data; false (and the data unchanged) if it is not complete. */
+	inline bool ParseSpec94( const char* text, Control& c )
+	{
+		std::istringstream s( text );
+		int v[10];
+		for (int i = 0; i < 10; i++)
+		{
+			if (!(s >> v[i])) return false;
+		}
+		std::string w[6];
+		double d[6];
+		for (int i = 0; i < 6; i++)
+		{
+			if (!(s >> w[i])) return false;
+			d[i] = 0.0;
+			if (w[i] == "-") continue;
+			char* end = NULL;
+			d[i] = strtod( w[i].c_str(), &end );
+			if ((end == w[i].c_str()) || (*end != '\0')) return false;
+		}
+		c.softstop_ena = (v[0] != 0);
+		c.autobrake_ena = (v[1] != 0);
+		c.posenc_ena = (v[2] != 0);
+		c.pohs_ena = (v[3] != 0);
+		for (int i = 0; i < 4; i++) c.autoseq[i] = v[4 + i];
+		c.wrrange = v[8];
+		c.orbldref = v[9];
+		for (int i = 0; i < 3; i++)
+		{
+			c.endpos_valid[i] = (w[i] != "-");
+			c.endpos[i] = d[i];
+			c.endatt_valid[i] = (w[3 + i] != "-");
+			c.endatt[i] = d[3 + i];
+		}
+		return true;
+	}
+
+	/** The overrides of DISP 95 that stay as they are entered, as a line of the scenario (MODE, JNT, RATE and AUTO SW OVRD, LOADED RATE, STOWED OPS, HC AXIS CHG). */
+	inline std::string FormatDisp95( const Override& o )
+	{
+		char buf[128];
+		snprintf( buf, sizeof( buf ), "%d %d %d %d %d %d %d %d %d %d %d", o.mode_ena ? 1 : 0, o.mode, o.joint_ena ? 1 : 0, o.joint, o.rate_ena ? 1 : 0, o.rate_coarse ? 1 : 0,
+			o.auto_ena ? 1 : 0, o.auto_proceed ? 1 : 0, o.loaded_rate ? 1 : 0, o.stowed_ops ? 1 : 0, o.hc_ena ? 1 : 0 );
+		return buf;
+	}
+
+	/** Reads the line of FormatDisp95 into the data; false (and the data unchanged) if it is not complete. */
+	inline bool ParseDisp95( const char* text, Override& o )
+	{
+		std::istringstream s( text );
+		int v[11];
+		for (int i = 0; i < 11; i++)
+		{
+			if (!(s >> v[i])) return false;
+		}
+		o.mode_ena = (v[0] != 0);
+		o.mode = v[1];
+		o.joint_ena = (v[2] != 0);
+		o.joint = v[3];
+		o.rate_ena = (v[4] != 0);
+		o.rate_coarse = (v[5] != 0);
+		o.auto_ena = (v[6] != 0);
+		o.auto_proceed = (v[7] != 0);
+		o.loaded_rate = (v[8] != 0);
+		o.stowed_ops = (v[9] != 0);
+		o.hc_ena = (v[10] != 0);
+		return true;
+	}
 
 	/** Logic of the PDRS software. */
 	class Logic
@@ -242,40 +382,8 @@ namespace pdrs
 		/** Initial state of the software (as when the software is loaded). */
 		void Reset( void )
 		{
-			ctrl.plid = 0;
-			ctrl.eeid = 1;
-			ctrl.io = true;// the real software starts with I/O OFF, ON is kept so existing scenarios keep working
-			ctrl.softstop_ena = true;
-			ctrl.autobrake_ena = true;
-			ctrl.posenc_ena = true;
-			ctrl.pohs_ena = true;
-			for (int i = 0; i < 4; i++) ctrl.autoseq[i] = i + 1;
-			ctrl.startpt = 0;
-			ctrl.lastpt = 0;
-			for (int i = 0; i < 3; i++)
-			{
-				ctrl.endpos_valid[i] = false;
-				ctrl.endpos[i] = 0.0;
-				ctrl.endatt_valid[i] = false;
-				ctrl.endatt[i] = 0.0;
-			}
-			ctrl.plinitid = 0;
-			ctrl.cmdck = 0;
-			ctrl.wrrange = 4;
-			ctrl.orbldref = 0;
-			ovr.mode_ena = false;
-			ovr.mode = -1;
-			ovr.enter = false;
-			ovr.loaded_rate = false;
-			ovr.stowed_ops = false;
-			ovr.joint_ena = false;
-			ovr.joint = -1;
-			ovr.rate_ena = false;
-			ovr.rate_coarse = false;
-			ovr.auto_ena = false;
-			ovr.auto_proceed = false;
-			ovr.hc_ena = false;
-			ovr.safing_cancel = false;
+			ctrl = DefaultControl();
+			ovr = DefaultOverride();
 
 			effMode = -1;
 			acceptedMode = -2;
@@ -312,6 +420,7 @@ namespace pdrs
 		const Control& GetControl( void ) const { return ctrl; }
 		Control& GetControl( void ) { return ctrl; }
 		const Override& GetOverride( void ) const { return ovr; }
+		Override& GetOverride( void ) { return ovr; }
 		void GetStatus( Status& st ) const { st = status; }
 		int GetAcceptedMode( void ) const { return acceptedMode; }
 		void SetAcceptedMode( int mode ) { acceptedMode = mode; }
@@ -367,7 +476,7 @@ namespace pdrs
 			softStopHit = false;
 			out.safingCancel = false;
 			out.effMode = effMode;
-			out.ready = out.inProg = out.softStop = out.rateMin = false;
+			out.ready = out.inProg = out.softStop = out.rateMin = out.autoBrakeCk = false;
 
 			// the pose of the end effector from the joints
 			{
@@ -393,6 +502,19 @@ namespace pdrs
 				return;
 			}
 
+			// AUTO BRAKE CK: one command for the MCIU; the asterisk goes when the arm is free again (the BRAKES switch cycled)
+			out.autoBrakeCk = autoBrakeCkPending;
+			autoBrakeCkPending = false;
+			if (ctrl.autobrakeck)
+			{
+				if (!in.armFree) autoBrakeCkSeen = true;
+				else if (autoBrakeCkSeen)
+				{
+					ctrl.autobrakeck = false;
+					autoBrakeCkSeen = false;
+				}
+			}
+
 			// MODE switch position
 			int curmode = in.modeSwitch;
 			if (ovr.mode_ena && (ovr.mode >= 0)) curmode = ovr.mode;// MODE SW OVRD
@@ -405,6 +527,7 @@ namespace pdrs
 			if (curmode == MODE_DIRECT) effMode = MODE_DIRECT;
 			else if (curmode == acceptedMode) effMode = curmode;
 			else effMode = -1;
+			if (effMode != MODE_ORB_LD) ctrl.orbldref = 0;// FLY-CAMR and FLY-PL are modes of ORB LD
 
 			// with RMS POWER in BACKUP, only the BACKUP CONTROL switches work (no computer supported modes)
 			if (in.backup) effMode = -1;
@@ -504,6 +627,9 @@ namespace pdrs
 			double d;
 			const bool nodata = (strlen( data ) == 0);
 
+			// while FLY-CAMR or FLY-PL is in use: the items 1, 2, 3 and 18 to 25 are illegal (PDRS Operations Checklist, FLY-CAMERA/FLY-PAYLOAD COMMAND REFERENCE MODE)
+			if ((ctrl.orbldref != 0) && ModeIs( MODE_ORB_LD ) && ((item <= 3) || ((item >= 18) && (item <= 25)))) return false;
+
 			switch (item)
 			{
 				case 3:// PL ID
@@ -580,7 +706,12 @@ namespace pdrs
 					if (sscanf_s( data, "%d", &n ) != 1 || (n < 1) || (n > 6)) return false;
 					ctrl.wrrange = n;
 					return true;
-				case 27:// AUTO BRAKE CK
+				case 27:// AUTO BRAKE CK: verifies that the circuit of the auto brakes sets the brakes (not the consistency check, PDRS Overview Workbook)
+					if (!nodata) return false;
+					ctrl.autobrakeck = true;
+					autoBrakeCkPending = true;
+					autoBrakeCkSeen = false;
+					return true;
 				case 30:// POR DISPLAY
 					return nodata;
 				case 28:
@@ -592,6 +723,8 @@ namespace pdrs
 				case 32:
 				case 33:// ORB LD CMD REF NORM/FLY-CAMR/FLY-PL
 					if (!nodata) return false;
+					// FLY-CAMR and FLY-PL only with ORB LD, CMD CK GOOD and PL ID equal to PL INIT ID (PDRS Operations Checklist)
+					if ((item != 31) && (!ModeIs( MODE_ORB_LD ) || (ctrl.cmdck != 1) || (ctrl.plinitid != ctrl.plid))) return false;
 					ctrl.orbldref = item - 31;
 					return true;
 				case 34:// RMS S/N
@@ -748,6 +881,7 @@ namespace pdrs
 		int effMode, acceptedMode, lastMode;
 		bool enterPrev;
 		bool rateHold, rateHoldArmed, rateHoldPBPrev;
+		bool autoBrakeCkPending = false, autoBrakeCkSeen = false;
 		double heldRHC[3], heldTHC[3];
 		bool singleSoftStopIdle;
 		bool singleSoftStopDisabled[6];
@@ -973,6 +1107,27 @@ namespace pdrs
 			return true;
 		}
 
+		/**
+		 * Axes of the commands of the hand controllers when they are not the Orbiter axes (the response matrix of the PDRS checklist, RMS MODE RESPONSE MATRIX):
+		 * ORB LD with FLY-PL (FPTS and FPRS: the frame of the items 21 to 23) or FLY-CAMR (FCTS and FCRS, the opposite ones), and PL (PLOS, the axes of the payload).
+		 * @param axes the axes (IK frame)
+		 * @param sign -1 for FLY-CAMR (the commands are inverted), else 1
+		 * @return true if the commands are not in the Orbiter axes
+		 */
+		bool CommandAxes( VECTOR3 axes[3], double& sign ) const
+		{
+			sign = 1.0;
+			if (ModeIs( MODE_ORB_LD ) && (ctrl.orbldref != 0))
+			{
+				RMSMath::FlyAxes( ctrl.endatt, axes );
+				if (ctrl.orbldref == 1) sign = -1.0;
+				return true;
+			}
+			VECTOR3 porOffset;
+			if (ModeIs( MODE_PL ) && (ctrl.plid > 0) && GetPayloadPOR( porOffset, axes )) return true;
+			return false;
+		}
+
 		void Translate( const VECTOR3& dPos, VECTOR3& newPos )
 		{
 			if (ModeIs( MODE_END_EFF ))
@@ -991,12 +1146,12 @@ namespace pdrs
 			else if (ModeIs( MODE_ORB_UNL ) || ModeIs( MODE_ORB_LD ) || ModeIs( MODE_PL ))
 			{
 				VECTOR3 dPosB = dPos;// translation in Orbiter body axes
-				VECTOR3 porOffset;
 				VECTOR3 axes[3];
-				if (ModeIs( MODE_PL ) && (ctrl.plid > 0) && GetPayloadPOR( porOffset, axes ))
+				double sign;
+				if (CommandAxes( axes, sign ))
 				{
-					// PL mode translates along the payload axes
-					dPosB = (axes[0] * dPos.x) + (axes[1] * dPos.y) + (axes[2] * dPos.z);
+					// PL translates along the payload axes, FLY-PL and FLY-CAMR along the axes of the camera reference attitude
+					dPosB = ((axes[0] * dPos.x) + (axes[1] * dPos.y) + (axes[2] * dPos.z)) * sign;
 				}
 				newPos += RotateVectorX( dPosB, rmskin::ROLLOUT_ANGLE );
 			}
@@ -1044,7 +1199,14 @@ namespace pdrs
 					axes[1] = _V( 0.0, 1.0, 0.0 );
 					axes[2] = _V( 0.0, 0.0, 1.0 );
 				}
-				RotateAboutPOR( _V( dAngles.data[ROLL], dAngles.data[PITCH], dAngles.data[YAW] ), axes, payload, porOffset, newPos, newDir, newRot );
+				// FLY-PL and FLY-CAMR: the axes of the camera reference attitude, the opposite rotation for the camera; the POR is the one of the PL ID
+				VECTOR3 flyAxes[3];
+				double sign = 1.0;
+				if (ModeIs( MODE_ORB_LD ) && CommandAxes( flyAxes, sign ))
+				{
+					for (int i = 0; i < 3; i++) axes[i] = flyAxes[i];
+				}
+				RotateAboutPOR( _V( dAngles.data[ROLL], dAngles.data[PITCH], dAngles.data[YAW] ) * sign, axes, payload, porOffset, newPos, newDir, newRot );
 			}
 		}
 
@@ -1099,7 +1261,13 @@ namespace pdrs
 			if (rotateEE)
 			{
 				Rotate( change, newPos, newDir, newRot );
-				if (!ModeIs( MODE_END_EFF )) rotRateCmd = _V( change.data[ROLL], change.data[PITCH], change.data[YAW] ) * (DEG / simdt);
+				if (!ModeIs( MODE_END_EFF ))
+				{
+					rotRateCmd = _V( change.data[ROLL], change.data[PITCH], change.data[YAW] ) * (DEG / simdt);
+					VECTOR3 ax[3];
+					double sg;
+					if (CommandAxes( ax, sg )) rotRateCmd = ((ax[0] * rotRateCmd.x) + (ax[1] * rotRateCmd.y) + (ax[2] * rotRateCmd.z)) * sg;
+				}
 			}
 
 			// EE translation
@@ -1116,7 +1284,13 @@ namespace pdrs
 			if (translateEE)
 			{
 				Translate( change, newPos );
-				if (!ModeIs( MODE_END_EFF )) transRateCmd = change / (simdt * FPS2MS);
+				if (!ModeIs( MODE_END_EFF ))
+				{
+					transRateCmd = change / (simdt * FPS2MS);
+					VECTOR3 ax[3];
+					double sg;
+					if (CommandAxes( ax, sg )) transRateCmd = ((ax[0] * transRateCmd.x) + (ax[1] * transRateCmd.y) + (ax[2] * transRateCmd.z)) * sg;
+				}
 			}
 
 			if (translateEE || rotateEE) MoveEE( newPos, newDir, newRot );

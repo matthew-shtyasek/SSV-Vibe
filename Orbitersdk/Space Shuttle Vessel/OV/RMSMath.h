@@ -43,17 +43,21 @@ namespace RMSMath
 {
 	inline constexpr double IN2M_ = 0.0254;
 
+	inline constexpr double LOADED_RATE_FACTOR = 0.1, HEAVY_LOADED_RATE_FACTOR = 0.05;// of the unloaded rates
+	inline constexpr double HEAVY_PAYLOAD_KG = 32000.0 * 0.45359237;// 32000 lb
+
 	/**
-	 * Factor of the rates of the arm for the mass of the captured payload (the unloaded arm is the reference): 1 for 500 kg or less, down to 0.1 for 29500 kg.
-	 * @param massEffect false if the mass has no effect (option of the vessel)
-	 * @param loadedRate true if the LOADED RATE override of the PDRS OVERRIDE display is on (the loaded rate limits halve the rates)
+	 * Factor of the rates of the arm with a captured payload (the unloaded arm is the reference). PDRS Overview Workbook, Appendix B: with the loaded
+	 * rate limits (the flag LRLF is set when the EE has captured and is rigid) the maximum tip speed is 0.2 ft/s (coarse) and 0.061 ft/s (vernier) for a payload
+	 * below 32000 lb, against 2 ft/s and 0.61 ft/s of the unloaded arm (a tenth), and 0.1 ft/s for a payload above 32000 lb (a twentieth); the rotation rates
+	 * 0.476 and 0.238 deg/s against 4.76 deg/s: the same factors.
+	 * @param massEffect false if the loaded rate limits are not used (option of the vessel)
+	 * @param loadedRate true if the LOADED RATE override of the PDRS OVERRIDE display is on (it sets the flag LRLF)
 	 */
 	inline double LoadScale( double payloadMass, bool massEffect, bool loadedRate )
 	{
-		double scale = 1.0;
-		if (massEffect) scale = 1.0 - (0.9 * (payloadMass - 500.0) / 29000.0);
-		if (loadedRate) scale *= 0.5;
-		return (std::max)( 0.1, (std::min)( 1.0, scale ) );
+		if (!massEffect && !loadedRate) return 1.0;
+		return (payloadMass > HEAVY_PAYLOAD_KG) ? HEAVY_LOADED_RATE_FACTOR : LOADED_RATE_FACTOR;
 	}
 
 	/**
@@ -151,6 +155,20 @@ namespace RMSMath
 		// attitude error: rotation from the current to the target attitude
 		MATRIX3 tgtM = GetRotationMatrixYZX( _V( tgtatt[2], tgtatt[0], tgtatt[1] ) * RAD );
 		AxisAngleFromMatrix( mul( tgtM, Transpose( curM ) ), axis, angle );
+	}
+
+	/**
+	 * Axes of the Fly-Payload systems FPTS and FPRS: the frame with the attitude that is entered with the items 21 to 23 of SPEC 94
+	 * (camera reference attitude, P, Y, R [deg]); the same convention as the attitude of the POR. The Fly-Camera systems are the opposite ones.
+	 * @param att P, Y, R [deg]
+	 * @param axes the axes of the frame (IK frame, the control axes of RotateAboutPOR)
+	 */
+	inline void FlyAxes( const double att[3], VECTOR3 axes[3] )
+	{
+		const MATRIX3 M = GetRotationMatrixYZX( _V( att[2], att[0], att[1] ) * RAD );
+		axes[0] = _V( M.m11, M.m21, M.m31 );
+		axes[1] = _V( M.m12, M.m22, M.m32 );
+		axes[2] = _V( M.m13, M.m23, M.m33 );
 	}
 
 	/**

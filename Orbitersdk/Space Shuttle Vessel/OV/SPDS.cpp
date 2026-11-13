@@ -85,8 +85,8 @@ tfZo(0.0), staticposZo(0.0),
 spds(spds)
 {
 	// average pedestal location for c.g Xo position 
-	double XoP = PLID_Xo[spds.PLID[0] - PLID_Xo_base];
-	double XoS = PLID_Xo[spds.PLID[1] - PLID_Xo_base];
+	double XoP = PlidXo( spds.PLID[0] );
+	double XoS = PlidXo( spds.PLID[1] );
 	CG = BASE_CG + _V( 0.0, 0.0, 24.239 - ((XoP + XoS) * 0.5 * IN2M) );
 	return;
 }
@@ -490,7 +490,7 @@ void SPDS::AddMesh( void )
 	MESHHANDLE hMesh_SPDS = oapiLoadMeshGlobal( MESHNAME );
 
 	// find PRLA Xo position
-	double Xo = PLID_Xo[spds.PLID[0] - PLID_Xo_base + (spds.Reversed[0] ? PLID_OFFSET_REVERSED : PLID_OFFSET)];
+	double Xo = PlidXo( spds.PLID[0] + (spds.Reversed[0] ? PLID_OFFSET_REVERSED : PLID_OFFSET) );
 	if (Xo > 0.0)
 	{
 		// convert to z position
@@ -509,7 +509,7 @@ void SPDS::AddMesh( void )
 
 
 	// find PRLA Xo position
-	Xo = PLID_Xo[spds.PLID[1] - PLID_Xo_base + (spds.Reversed[1] ? PLID_OFFSET_REVERSED : PLID_OFFSET)];
+	Xo = PlidXo( spds.PLID[1] + (spds.Reversed[1] ? PLID_OFFSET_REVERSED : PLID_OFFSET) );
 	if (Xo > 0.0)
 	{
 		// convert to z position
@@ -628,7 +628,7 @@ void SPDS::LoadLatches( void )
 		if (spds.PLID[j] != 0)
 		{
 			// find PRLA Xo position
-			double Xo = PLID_Xo[spds.PLID[j] - PLID_Xo_base];
+			double Xo = PlidXo( spds.PLID[j] );
 			if (Xo > 0.0)
 			{
 				// convert to z position
@@ -668,7 +668,7 @@ void SPDS::LoadLatches( void )
 		if (spds.PLID[j] != 0)
 		{
 			// find PRLA Xo position
-			double Xo = PLID_Xo[spds.PLID[j] - PLID_Xo_base];
+			double Xo = PlidXo( spds.PLID[j] );
 			if (Xo > 0.0)
 			{
 				// convert to z position
@@ -705,7 +705,7 @@ void SPDS::LoadLatches( void )
 	// keel
 	{
 		// find PRLA Xo position
-		double Xo = PLID_Xo[spds.PLID[4] - PLID_Xo_base];
+		double Xo = PlidXo( spds.PLID[4] );
 		if (Xo > 0.0)
 		{
 			// convert to z position

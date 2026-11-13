@@ -51,7 +51,7 @@ constexpr VECTOR3 IUS_ROTATION_AXIS = { -1.0, 0.0, 0.0 };
 constexpr VECTOR3 ASE_IUS_TILT_TABLE_ROTATION_AXIS_POS = { 0.0, 0.355599, 0.0 };
 constexpr VECTOR3 ASE_IUS_UMBILICAL_ROTATION_AXIS_POS = { 0.469211, -1.32077, 0.720224 };
 
-constexpr double ASE_IUS_TILT_TABLE_SPEED = 0.001493;// s^-1 (= 0.1บ/s)
+constexpr double ASE_IUS_TILT_TABLE_SPEED = 0.001493;// s^-1 (= 0.1ยบ/s)
 constexpr double ASE_IUS_MASS = 3684.213;// kg
 constexpr double IUS_JETTISON_VELOCITY = 0.12192;// m/s
 
@@ -66,7 +66,7 @@ constexpr double ASE_IUS_TILT_TABLE_POS_28 = 0.507463;
 constexpr double ASE_IUS_TILT_TABLE_POS_265 = 0.485075;
 constexpr double ASE_IUS_TILT_TABLE_POS_0 = 0.089552;
 constexpr double ASE_IUS_TILT_TABLE_POS_06 = 0.0;
-// 0.5บ delta position window
+// 0.5ยบ delta position window
 constexpr double ASE_IUS_TILT_TABLE_DP = 0.007463;
 
 
@@ -98,7 +98,7 @@ AftLocation(AftLocation)
 	LatchState[0] = 0.0;
 	LatchState[1] = 0.0;
 
-	posTiltTable = ASE_IUS_TILT_TABLE_POS_0;// 0บ position
+	posTiltTable = ASE_IUS_TILT_TABLE_POS_0;// 0ยบ position
 	posUmbilical = 0.066667;
 	oldposition = ASE_IUS_TILT_TABLE_POS_0;
 
@@ -561,7 +561,7 @@ void ASE_IUS::OnPreStep( double simt, double simdt, double mjd )
 	{
 		if (!umbilicalreleased)
 		{
-			posUmbilical = 0.122222;// back off 5บ (+6บ)
+			posUmbilical = 0.122222;// back off 5ยบ (+6ยบ)
 			RunAnimation();
 			umbilicalreleased = true;
 		}
@@ -720,7 +720,7 @@ void ASE_IUS::DefineAnimations( void )
 		GRP_IUS_UMBILICAL_BOOM_PIVOT_CYLINDER_IUS_ASE
 	};
 	MGROUP_ROTATE* TiltTable_Rotate = new MGROUP_ROTATE( mesh_index, TiltTable, 13, ASE_IUS_TILT_TABLE_ROTATION_AXIS_POS, IUS_ROTATION_AXIS, static_cast<float>(67.0 * RAD) );
-	animTiltTable = STS()->CreateAnimation( ASE_IUS_TILT_TABLE_POS_0 );// 0บ position
+	animTiltTable = STS()->CreateAnimation( ASE_IUS_TILT_TABLE_POS_0 );// 0ยบ position
 	ANIMATIONCOMPONENT_HANDLE parent = STS()->AddAnimationComponent( animTiltTable, 0, 1, TiltTable_Rotate );
 	SaveAnimation( TiltTable_Rotate );
 
@@ -800,11 +800,11 @@ void ASE_IUS::CalcUmbilicalAnimation( void )
 			double angleUmb = asin( (yt - yu) / lu ) * DEG;
 			posUmbilical = (angleUmb - 6.0) / 90.0;
 		}
-		else posUmbilical = 0.122222;// back off 5บ (+6บ)
+		else posUmbilical = 0.122222;// back off 5ยบ (+6ยบ)
 	}
 	else if (posTiltTable >= 0.548955)// forcefull umbilical release
 	{
-		posUmbilical = 0.122222;// back off 5บ (+6บ)
+		posUmbilical = 0.122222;// back off 5ยบ (+6ยบ)
 		umbilicalreleased = true;
 	}
 	return;

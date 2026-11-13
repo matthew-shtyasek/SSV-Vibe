@@ -306,8 +306,8 @@ private:
 	unsigned short Steer;// 0 = GCRIC, 1 = CRAB, 2 = INDEP
 
 	bool steermodePBIpressed;
-	bool SteerModeFwd;// true = 6บ, false = 2บ
-	bool SteerModeAft;// true = 6บ, false = 2บ
+	bool SteerModeFwd;// true = 6ยบ, false = 2ยบ
+	bool SteerModeAft;// true = 6ยบ, false = 2ยบ
 
 	bool keyLeft;
 	bool keyRight;

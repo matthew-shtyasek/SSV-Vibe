@@ -182,7 +182,7 @@ namespace comm
 
 		static UINT KuBandAGrp[1] = {GRP_ALPHA_GIMBAL_KU};
 		MGROUP_ROTATE* KuBandA = new MGROUP_ROTATE( mesh_idx, KuBandAGrp, 1, KUBANDANTENNA_GIMBAL_REF, KUBANDANTENNA_ALPHA_DIR, (float)(360.0 * RAD) );
-		anim_kualpha = STS()->CreateAnimation( 0.773611 );// 124.3บ
+		anim_kualpha = STS()->CreateAnimation( 0.773611 );// 124.3ยบ
 		parent = STS()->AddAnimationComponent( anim_kualpha, 0.0, 1.0, KuBandA, parent );
 		SaveAnimation( KuBandA );
 
@@ -196,7 +196,7 @@ namespace comm
 						GRP_DISH_ATTACHMENT_BRACKET_KU,
 						GRP_ANTENNA_FEED_KU};
 		MGROUP_ROTATE* KuBandB = new MGROUP_ROTATE( mesh_idx, KuBandBGrp, 9, KUBANDANTENNA_GIMBAL_REF, KUBANDANTENNA_BETA_DIR, (float)(160.0 * RAD) );
-		anim_kubeta = STS()->CreateAnimation( 0.296875 );// -27.5บ
+		anim_kubeta = STS()->CreateAnimation( 0.296875 );// -27.5ยบ
 		STS()->AddAnimationComponent( anim_kubeta, 0.0, 1.0, KuBandB, parent );
 		SaveAnimation( KuBandB );
 		return;

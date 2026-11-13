@@ -568,7 +568,7 @@ void ActiveLatchGroup::LoadPayload( void )
 		if (payloads.active[id].PLID[j] != 0)
 		{
 			// find PRLA Xo position
-			double Xo = PLID_Xo[payloads.active[id].PLID[j] - PLID_Xo_base];
+			double Xo = PlidXo( payloads.active[id].PLID[j] );
 			if (Xo > 0.0)
 			{
 				// convert to z position
@@ -640,7 +640,7 @@ void ActiveLatchGroup::LoadPayload( void )
 		if (payloads.active[id].PLID[j] != 0)
 		{
 			// find PRLA Xo position
-			double Xo = PLID_Xo[payloads.active[id].PLID[j] - PLID_Xo_base];
+			double Xo = PlidXo( payloads.active[id].PLID[j] );
 			if (Xo > 0.0)
 			{
 				// convert to z position
@@ -712,7 +712,7 @@ void ActiveLatchGroup::LoadPayload( void )
 		if (payloads.active[id].PLID[j] != 0)
 		{
 			// find PRLA Xo position
-			double Xo = PLID_Xo[payloads.active[id].PLID[j] - PLID_Xo_base];
+			double Xo = PlidXo( payloads.active[id].PLID[j] );
 			if (Xo > 0.0)
 			{
 				// convert to z position

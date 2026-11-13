@@ -1977,7 +1977,7 @@ void PayloadBay::LoadPayload( void )
 				if (payloads.passive[i].PLID[j] != 0)
 				{
 					// find PRLA Xo position
-					double Xo = PLID_Xo[payloads.passive[i].PLID[j] - PLID_Xo_base];
+					double Xo = PlidXo( payloads.passive[i].PLID[j] );
 					if (Xo > 0.0)
 					{
 						// convert to z position
@@ -2015,7 +2015,7 @@ void PayloadBay::LoadPayload( void )
 				if (payloads.passive[i].PLID[j] != 0)
 				{
 					// find PRLA Xo position
-					double Xo = PLID_Xo[payloads.passive[i].PLID[j] - PLID_Xo_base];
+					double Xo = PlidXo( payloads.passive[i].PLID[j] );
 					if (Xo > 0.0)
 					{
 						// convert to z position
@@ -2053,7 +2053,7 @@ void PayloadBay::LoadPayload( void )
 				if (payloads.passive[i].PLID[j] != 0)
 				{
 					// find PRLA Xo position
-					double Xo = PLID_Xo[payloads.passive[i].PLID[j] - PLID_Xo_base];
+					double Xo = PlidXo( payloads.passive[i].PLID[j] );
 					if (Xo > 0.0)
 					{
 						// convert to z position
@@ -2117,7 +2117,7 @@ void PayloadBay::AddPRLA( unsigned short PLID, bool Reversed )
 	if (PLID != 0)
 	{
 		// find PRLA Xo position
-		double Xo = PLID_Xo[PLID - PLID_Xo_base];
+		double Xo = PlidXo( PLID );
 		if (Xo > 0.0)
 		{
 			// convert to z position
@@ -2158,7 +2158,7 @@ void PayloadBay::AddPKA( unsigned short PLID )
 	if (PLID != 0)
 	{
 		// find PRLA Xo position
-		double Xo = PLID_Xo[PLID - PLID_Xo_base];
+		double Xo = PlidXo( PLID );
 		if (Xo > 0.0)
 		{
 			// convert to z position
@@ -2586,7 +2586,7 @@ void PayloadBay::CreateCCTV( void )
 	if (plbcameras.Keel[0] != 0)
 	{
 		// find Xo position
-		double Xo = PLID_Xo[plbcameras.Keel[0] - PLID_Xo_base];
+		double Xo = PlidXo( plbcameras.Keel[0] );
 		if (Xo > 0.0)
 		{
 			// convert to z position

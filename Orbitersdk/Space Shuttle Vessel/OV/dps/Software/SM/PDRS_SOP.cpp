@@ -37,15 +37,7 @@ namespace dps
 		if (timeSinceCycle < pdrs::GPC_CYCLE) return;
 		timeSinceCycle = fmod( timeSinceCycle, pdrs::GPC_CYCLE );
 
-		pdrs::Mailbox& mb = pRMS->GetMailbox();
-		pdrs::Input in;
-		pdrs::UnpackInput( mb.toGpc, in );
-		mb.counterRead++;
-
-		pdrs::Output out;
-		logic.Step( in, out );
-		pdrs::PackOutput( out, mb.fromGpc );
-		mb.counterOut++;
+		pdrs::RunCycle( pRMS->GetMailbox(), logic );
 	}
 
 	bool PDRS_SOP::OnMajorModeChange( unsigned int newMajorMode )

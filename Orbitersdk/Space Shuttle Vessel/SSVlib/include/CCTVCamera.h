@@ -134,7 +134,7 @@ class CCTVCamera : public VideoSource
 		virtual bool GetPhysicalData( VECTOR3& pos, VECTOR3& dir, VECTOR3& top, double& zoom, double& pan, double& tilt ) const override;
 
 		/**
-		 * Sets camera physical base parameters (pan and tilt = 0บ).
+		 * Sets camera physical base parameters (pan and tilt = 0ยบ).
 		 * @param pos	camera position
 		 * @param dir	camera direction
 		 * @param top	top direction

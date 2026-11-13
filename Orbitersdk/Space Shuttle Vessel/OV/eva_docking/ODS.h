@@ -84,6 +84,7 @@ Date         Developer
 
 
 #include "ExtAirlock.h"
+#include "../FlightLog.h"
 #include <DiscOutPort.h>
 #include <DiscInPort.h>
 
@@ -130,6 +131,11 @@ namespace eva_docking
 
 		// docking transient vars
 		double fSettleTimer;
+
+		// the log of the flight
+		flightlog::DockState dockLogState = flightlog::DOCK_FREE;
+		bool dockLogRingOut = false;
+		std::string dockLogTarget;
 		VECTOR3 sdock_ref;
 		VECTOR3 sdock_dir;
 		VECTOR3 sdock_rot;

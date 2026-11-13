@@ -38,6 +38,7 @@ Date         Developer
 ********************************************/
 #include "ODS.h"
 #include "../Atlantis.h"
+#include "../FlightLog.h"
 #include "../ExternalLight.h"
 #include <CCTVCamera.h>
 #include "../VideoControlUnit.h"
@@ -830,6 +831,31 @@ namespace eva_docking
 				//sprintf_s(oapiDebugString(), 256, "Settling: Dir=%f [deg], Rot=%f [deg]", da * DEG, ra * DEG);
 
 				STS()->MoveDock(hDock, ref, dir, rot);
+			}
+		}
+
+
+		// the log of the flight: the ring, the capture, the hard mate and the undocking
+		{
+			bool ringOut = dockLogRingOut ? (fRingState > flightlog::DOCK_RING_RETRACTED) : (fRingState >= flightlog::DOCK_RING_EXTENDED);
+			if (ringOut != dockLogRingOut)
+			{
+				dockLogRingOut = ringOut;
+				STS()->LogDocking( ringOut ? "ring-out" : "ring-in", dockLogTarget.c_str() );
+			}
+
+			OBJHANDLE tgtLog = STS()->GetDockStatus( hDock );
+			flightlog::DockState now = (tgtLog == NULL) ? flightlog::DOCK_FREE : ((!HooksOpen() && !LatchesOpen()) ? flightlog::DOCK_MATED : flightlog::DOCK_CAPTURED);
+			if (tgtLog != NULL)
+			{
+				char name[128];
+				oapiGetObjectName( tgtLog, name, sizeof(name) );
+				dockLogTarget = name;
+			}
+			if (const char* event = flightlog::DockEvent( dockLogState, now ))
+			{
+				dockLogState = now;
+				STS()->LogDocking( event, dockLogTarget.c_str() );
 			}
 		}
 

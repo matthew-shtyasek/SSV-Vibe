@@ -49,10 +49,35 @@ namespace rmsdyn
 		return TORQUE_FACTOR * rmsmotor::FrictionTorque( joint );
 	}
 
-	/** Largest angular acceleration of a joint [deg/s^2] for the inertia [kg m^2] beyond it: with the motor, or with the brake. */
-	inline double AccelLimit( int joint, double inertia, bool brakes )
+	// loads that the arm transmits to a payload (PDRS Overview Workbook, Appendix B, "The arm, when fully extended and attached to a payload, will transmit a load
+	// not exceeding the following"): a combined shear force of 12 lb and a bending moment of 160 ft-lb at the EE, and a torque of 230 ft-lb about the axis of the EE.
+	// They limit what the joints can do to the payload (the acceleration of a payload of 9.7 t is then about 0.005 m/s^2, not ten times more).
+	inline constexpr double LOAD_SHEAR = 12.0 * 4.4482216;// [N]
+	inline constexpr double LOAD_BENDING = 160.0 * 1.3558179;// [N m]
+	inline constexpr double LOAD_TORQUE = 230.0 * 1.3558179;// [N m]
+
+	/**
+	 * Largest torque of a joint [N m] with the loads at the EE: the shear force at the lever of the joint (distance of the axis of the joint to the EE) plus the
+	 * moment (the torque about the EE axis for the wrist roll, the larger of both for the other joints).
+	 */
+	inline double LoadTorqueLimit( double lever )
 	{
-		const double torque = MaxTorque( joint ) * (brakes ? BRAKE_FACTOR : 1.0);
+		return (LOAD_SHEAR * lever) + ((LOAD_TORQUE > LOAD_BENDING) ? LOAD_TORQUE : LOAD_BENDING);
+	}
+
+	/**
+	 * Largest angular acceleration of a joint [deg/s^2] for the inertia [kg m^2] beyond it: with the motor, or with the brake.
+	 * @param lever distance of the axis of the joint to the EE [m] (the limit of the loads at the EE, for the motor: the brake is not the servo), negative: no limit of the loads
+	 */
+	inline double AccelLimit( int joint, double inertia, bool brakes, double lever = -1.0 )
+	{
+		double torque = MaxTorque( joint );
+		if ((lever >= 0.0) && !brakes)
+		{
+			const double load = LoadTorqueLimit( lever );
+			if (load < torque) torque = load;
+		}
+		torque *= (brakes ? BRAKE_FACTOR : 1.0);
 		return (torque / ((inertia > MIN_INERTIA) ? inertia : MIN_INERTIA)) * DEG;
 	}
 

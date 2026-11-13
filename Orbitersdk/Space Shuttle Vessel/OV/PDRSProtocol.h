@@ -190,8 +190,8 @@ namespace pdrs
 		using namespace detail;
 		memset( frame, 0, sizeof( unsigned short ) * FRAME_OUT_WORDS );
 		for (int i = 0; i < 6; i++) PutS16( &frame[i], out.rate[i], 1000.0 );// 0.001 deg/s
-		const bool flags[5] = {out.safingCancel, out.ready, out.inProg, out.softStop, out.rateMin};
-		PutBits( frame[6], flags, 5 );
+		const bool flags[6] = {out.safingCancel, out.ready, out.inProg, out.softStop, out.rateMin, out.autoBrakeCk};
+		PutBits( frame[6], flags, 6 );
 		frame[7] = static_cast<unsigned short>(out.effMode + 1);
 	}
 
@@ -205,6 +205,7 @@ namespace pdrs
 		out.inProg = (frame[6] & (1u << 2)) != 0;
 		out.softStop = (frame[6] & (1u << 3)) != 0;
 		out.rateMin = (frame[6] & (1u << 4)) != 0;
+		out.autoBrakeCk = (frame[6] & (1u << 5)) != 0;
 		out.effMode = static_cast<int>(frame[7]) - 1;
 	}
 
@@ -228,6 +229,21 @@ namespace pdrs
 			if (a > rmskin::JOINT_LIMITS[1][i]) a = rmskin::JOINT_LIMITS[1][i];
 			joint[i] = a;
 		}
+	}
+
+	/**
+	 * One cycle of the software of the GPC: reads the frame of the arm, runs the logic and writes the frame of the answer (PDRS_SOP calls it every GPC_CYCLE; the stand
+	 * of the tests, which has no GPC, calls it in the same way).
+	 */
+	inline void RunCycle( Mailbox& mb, Logic& logic )
+	{
+		Input in;
+		UnpackInput( mb.toGpc, in );
+		mb.counterRead++;
+		Output out;
+		logic.Step( in, out );
+		PackOutput( out, mb.fromGpc );
+		mb.counterOut++;
 	}
 }
 

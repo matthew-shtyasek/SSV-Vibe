@@ -59,6 +59,13 @@ inline constexpr double PLID_Xo[] = {// Xo coordinates of PLIDs
 	/*bay 13: 317-330*/1249.93, -1.0, -1.0, -1.0, -1.0, 1269.60, 1273.53, 1277.47, 1281.40, -1.0, -1.0, -1.0, -1.0, 1303.00
 };
 
+/** Xo coordinate of a PLID [in]; -1.0 for a PLID that is not a position of the bay (outside of the table, or one of the gaps): the callers skip it. */
+inline double PlidXo( int plid )
+{
+	const int i = plid - PLID_Xo_base;
+	return ((i >= 0) && (i < static_cast<int>(sizeof( PLID_Xo ) / sizeof( PLID_Xo[0] )))) ? PLID_Xo[i] : -1.0;
+}
+
 
 inline constexpr int PLID_AKA_base = 154;// PLID of base index
 inline constexpr bool PLID_AKA_FWD[] = {// true if AKA is fwd version

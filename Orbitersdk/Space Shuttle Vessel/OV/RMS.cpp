@@ -87,6 +87,8 @@ const static char* MESHNAME_UPPER_PEDESTAL_STBD = "SSV\\MPMUpperPedestal_Starboa
 
 constexpr double RMS_ROLLOUT_ANGLE = 19.48;// angle between RMS and vertical when RMS is deployed (in degrees)
 
+constexpr double RMS_SUBSYSTEM_MASS = 426.8304;// [kg] the arm (massprops::ARM_MASS) and its MPMs
+
 const VECTOR3 RMS_MESH_OFFSET = _V( 0.0, 0.0, 0.0 );
 
 // RMS joint positions (stowed, MPM deployed)
@@ -109,33 +111,13 @@ const VECTOR3 RMS_WR_AXIS = _V( 0.0, 0.0, 1.0 );
 
 const VECTOR3 RMS_EE_ROT = _V( 0.0, 1.0, 0.0 );
 
-const double RMS_SP_EP_DIST = length(RMS_EP_JOINT-RMS_SP_JOINT);// distance (metres) from SP joint to EP joint
-const double RMS_EP_WP_DIST = length(RMS_WP_JOINT-RMS_EP_JOINT);// distance (metres) from EP joint to WP joint
-const double RMS_WP_WY_DIST = length(RMS_WY_JOINT-RMS_WP_JOINT);// distance (metres) from WP joint to WY joint
-const double RMS_WY_EE_DIST = length(RMS_WY_JOINT-RMS_EE_POS);// distance (metres) from WY joint to EE
-const double RMS_SP_NULL_ANGLE = DEG * acos((RMS_SP_JOINT.z-RMS_EP_JOINT.z)/RMS_SP_EP_DIST);// effective angle (degrees) of shoulder boom in null position
-const double RMS_EP_NULL_ANGLE = DEG * acos((RMS_EP_JOINT.z-RMS_WP_JOINT.z)/RMS_EP_WP_DIST);// effective angle (degrees) of elbow boom in null position
-
 constexpr double RMS_JOINT_LIMITS[2][6] = {{-180.0, -2.0, -161.0, -121.4, -121.3, -447.0},
 					{+180.0, +145.0, +2.4, +121.4, +121.3, +447.0}};
-constexpr double RMS_JOINT_SOFTSTOPS[2][6] = {{-177.4, +0.6, -157.6, -116.4, -116.6, -442.0},
-					{+177.4, +142.4, -0.4, +116.4, +116.6, +442.0}};
 constexpr double RMS_JOINT_REACHLIMITS[2][6] = {{-175.4, +2.6, -155.6, -114.4, -114.6, -440.0},
 					{+175.4, +140.4, -2.4, +114.4, +114.6, +440.0}};
 
-//const double RMS_JOINT_ROTATION_SPEED = 1.5;
-constexpr double RMS_JOINT_MAX_ROTATION_SPEED[6] = {40.0, 40.0, 40.0, 40.0, 40.0, 40.0}; // mechanical limits; numbers are made up
 constexpr double RMS_JOINT_COARSE_ROTATION_SPEEDS[6] = {1.27, 1.27, 1.78, 2.64, 2.64, 2.64}; // software limits; from PL ID 0
 constexpr double RMS_JOINT_VERN_ROTATION_SPEEDS[6] = {0.42, 0.42, 0.59, 0.88, 0.88, 0.88}; // software limits; from PL ID 0
-
-// max unloaded rotation/translation speeds from STS-125 PDRS Flight Supplement (PL ID 0)
-// RMS arm joint rotation speed (deg/sec)
-const double RMS_EE_COARSE_ROTATION_SPEED = 4.76*RAD;
-const double RMS_EE_VERN_ROTATION_SPEED = 4.76*RAD;
-// RMS IK rotation speed (rad/sec)
-constexpr double RMS_EE_COARSE_TRANSLATION_SPEED = 2.0 * FPS2MS;
-constexpr double RMS_EE_VERN_TRANSLATION_SPEED = 0.61 * FPS2MS;
-// RMS IK translation speed (m/s)
 
 constexpr double RMS_GRAPPLE_SPEED = 0.4;// Time to fully grapple an object (1/s)
 const double RMS_RIGID_SPEED = 0.25;// Time to regidize/derigidize arm (1/s)
@@ -153,7 +135,6 @@ const VECTOR3 RMS_EE_CAM_POS = _V( -2.7432, 0.995681, -7.60498 );// Xo+1253.7, Y
 const VECTOR3 RMS_EE_LIGHT_POS = _V( -2.7432, 1.141731, -7.7142 - 0.068725 );// Xo+1258.0 (center of box, plus offset for box surface), Yo-108.0, Zo+461.765
 
 const VECTOR3 RMS_Z_AXIS = _V( 0.0, 1.0, 0.0 ); // axis along which RMS EE camera & light are mounted
-const double RMS_Z_AXIS_ANGLE = RMS_ROLLOUT_ANGLE * RAD; // angle between RMS Z axis and Z axis of IK frame
 
 constexpr double MAX_GRAPPLING_DIST = 0.1016;// [m] max distance between RMS tip and grappling point for successful grappling (4'', not considering longitudinal position)
 const double MAX_GRAPPLING_ANGLE = 10.0 * RAD;// [rad] max angle between EE and grapple for successful grappling (limited by max roll error)
@@ -183,6 +164,7 @@ RMS::RMS( AtlantisSubsystemDirector *_director, const std::string& _ident, bool 
 		jointFaultDir[i] = 1;
 		envAcc[i] = 0.0;
 		jointInertia[i] = 1.0e4;
+		jointLever[i] = 0.0;
 		jointDriven[i] = false;
 	}
 	dynDt = 0.0;
@@ -214,7 +196,6 @@ RMS::RMS( AtlantisSubsystemDirector *_director, const std::string& _ident, bool 
 	armInertia = RMS_ARM_INERTIA_STOWED;
 	dirEE = -RMS_WR_AXIS;
 	rotEE = RMS_EE_ROT;
-	rotEEik = RMS_SY_AXIS;
 
 	posCCTVEE = RMS_EE_CAM_POS;
 	posCCTVElbow = RMS_ELBOW_PTU_POS;
@@ -222,11 +203,6 @@ RMS::RMS( AtlantisSubsystemDirector *_director, const std::string& _ident, bool 
 	rotCCTVElbow = RMS_ELBOW_CAM_ROT;
 
 	posLight = RMS_EE_LIGHT_POS + RMS_MESH_OFFSET;
-
-	arm_ik_pos = _V(RMS_SP_JOINT.z - RMS_EE_POS.z, 0.0, 0.0);
-	arm_ik_dir = _V(1.0, 0.0, 0.0);
-	arm_ik_rot = _V(0.0, 0.0, 1.0);
-	arm_ee_angles = _V(0.0, 0.0, 0.0);
 
 	// default EE to grapple open and derigidized
 	Grapple_State.Set(AnimState::OPEN, 1);
@@ -239,67 +215,22 @@ RMS::RMS( AtlantisSubsystemDirector *_director, const std::string& _ident, bool 
 	shoulder_brace=0.0; // released
 
 	arm_moved=false;
-	update_vectors=false;
-	update_angles=false;
 	for(int i=0;i<6;i++) joint_motion[i]=0;
-	for(int i=0;i<3;i++) ee_translation[i]=0;
 
 	bSoftStop = false;
-	bRateHold = false;
-	bRateHoldArmed = false;
-	bRateHoldPBPrev = false;
-	for (int i = 0; i < 3; i++) heldRHC[i] = heldTHC[i] = 0.0;
-	lastRMSMode = -1;
-	bSingleSoftStopIdle = false;
-	for (int i = 0; i < 6; i++) singleSoftStopDisabled[i] = false;
-	bAutoModeLogged = false;
 	acceptedMode = -2;
 	effMode = -1;
-	bEnterPrev = false;
-	bAutoProceedPrev = false;
 	autoState = AUTO_IDLE;
-	autoPt = 0;
-	pdrs.plid = 0;
-	pdrs.eeid = 1;
-	pdrs.io = true;// the real software starts with I/O OFF, ON is kept so existing scenarios keep working
-	pdrs.softstop_ena = true;
-	pdrs.autobrake_ena = true;
-	pdrs.posenc_ena = true;
-	pdrs.pohs_ena = true;
-	for (int i = 0; i < 4; i++) pdrs.autoseq[i] = i + 1;
-	pdrs.startpt = 0;
-	pdrs.lastpt = 0;
-	for (int i = 0; i < 3; i++)
-	{
-		pdrs.endpos_valid[i] = false;
-		pdrs.endpos[i] = 0.0;
-		pdrs.endatt_valid[i] = false;
-		pdrs.endatt[i] = 0.0;
-	}
-	pdrs.plinitid = 0;
-	pdrs.cmdck = 0;
-	pdrs.wrrange = 4;
-	pdrs.orbldref = 0;
-	ovr.mode_ena = false;
-	ovr.mode = -1;
-	ovr.enter = false;
-	ovr.loaded_rate = false;
-	ovr.stowed_ops = false;
-	ovr.joint_ena = false;
-	ovr.joint = -1;
-	ovr.rate_ena = false;
-	ovr.rate_coarse = false;
-	ovr.auto_ena = false;
-	ovr.auto_proceed = false;
-	ovr.hc_ena = false;
-	ovr.safing_cancel = false;
+	pdrs = pdrs::DefaultControl();
+	ovr = pdrs::DefaultOverride();
 	safingLatched = false;
 	reactPayload = NULL;
 	backupDrive = false;
+	directPrev = false;
 	ratesvalid = false;
 	lastPos = _V( 0.0, 0.0, 0.0 );
 	lastAtt = _M( 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0 );
-	transRateAct = rotRateAct = transRateCmd = rotRateCmd = _V( 0.0, 0.0, 0.0 );
+	transRateAct = rotRateAct = _V( 0.0, 0.0, 0.0 );
 
 	bEECapture = false;
 	bEEExtended = false;
@@ -612,6 +543,17 @@ void RMS::OnPreStep(double simt, double simdt, double mjd)
 	dynDt = simdt;
 	UpdateJettison();
 
+	// the log of the flight: the joints every 10 s while the arm moves
+	{
+		bool moving = false;
+		for (int j = 0; j < 6; j++) moving |= (fabs( jointRate[j] ) > flightlog::ARM_MIN_RATE_DEG_S);
+		if (moving && ((simt - armLogTime) >= flightlog::ARM_INTERVAL_S))
+		{
+			armLogTime = simt;
+			STS()->LogArm( joint_angle, (attachedPayload != NULL) ? attachedPayload->GetName() : NULL );
+		}
+	}
+
 	// electrical power of the motors of the joints from the work that each joint does, for the electrical power system (RMSMotors.h)
 	if (epsPrevValid && (simdt > 0.0))
 	{
@@ -638,7 +580,14 @@ void RMS::OnPreStep(double simt, double simdt, double mjd)
 		}
 		const rmskin::Pose pose = rmskin::Forward( joint_angle );
 		rmsmotor::JointInertia( pose, mass, ppos, pmi, inertia );
-		for (int i = 0; i < 6; i++) jointInertia[i] = inertia[i];
+		for (int i = 0; i < 6; i++)
+		{
+			jointInertia[i] = inertia[i];
+			// distance of the axis of the joint to the EE (the loads that the arm transmits to a payload are limited at the EE)
+			const VECTOR3 r = pose.posEE - pose.jPos[i];
+			const VECTOR3 a = pose.jAxis[i] / length( pose.jAxis[i] );
+			jointLever[i] = length( crossp( r, a ) );
+		}
 		epsMotorW = rmsmotor::Power( inertia, epsRate, epsAccel, jw );
 	}
 	else
@@ -750,42 +699,17 @@ void RMS::OnPreStep(double simt, double simdt, double mjd)
 	}
 	else
 	{
-		if (ovr.mode_ena && (ovr.mode >= 0)) curmode = ovr.mode;// MODE SW OVRD
-		// the mode selected with MODE is entered with ENTER (not needed for DIRECT); if the MODE switch is moved, the software is idle until ENTER is pushed
-		bool enter = EnterPB.IsSet() || ovr.enter;
-		ovr.enter = false;
-		if (acceptedMode == -2) acceptedMode = curmode;// nothing stored in the scenario
-		if (enter && !bEnterPrev) acceptedMode = curmode;
-		bEnterPrev = enter;
-		if (curmode == MODE_DIRECT) effMode = MODE_DIRECT;
-		else if (curmode == acceptedMode) effMode = curmode;
-		else effMode = -1;
-
-		// with RMS POWER in BACKUP, only the BACKUP CONTROL switches work (no computer supported modes)
+		// without the software of the GPC only the hardware works: DIRECT and BACKUP (the computer supported modes run in the GPC)
+		effMode = (curmode == MODE_DIRECT) ? MODE_DIRECT : -1;
 		if (backup) effMode = -1;
-	}
-
-	// detect mode changes: RATE HOLD is cancelled and the soft stop logic of SINGLE mode is initialized
-	if (effMode != lastRMSMode)
-	{
-		lastRMSMode = effMode;
 		autoState = AUTO_IDLE;
-		autoPt = 0;
-		bRateHold = false;
-		bSingleSoftStopIdle = false;
-		bAutoModeLogged = false;
-		// soft stops are disabled for the joints that are already in a soft stop when SINGLE mode is selected
-		for (int i = SHOULDER_YAW; i <= WRIST_ROLL; i++)
-		{
-			singleSoftStopDisabled[i] = (joint_angle[i] < RMS_JOINT_SOFTSTOPS[0][i]) || (joint_angle[i] > RMS_JOINT_SOFTSTOPS[1][i]);
-		}
+		bSoftStop = false;
 	}
 
 	// the brakes hold the arm; SAFING brings the arm to rest until it is cancelled
 	// SAFING: the switch in SAFE brings the arm to rest, and the safing is maintained when the switch goes back to AUTO until it is cancelled
 	// with the switch momentarily in CANCEL (or SAFING CAN of the PDRS OVERRIDE display)
-	safingLatched = RMSMath::SafingLatch( safingLatched, SafingOn.IsSet(), SafingCancel.IsSet(), viaGpc ? (gpcValid && gpcOut.safingCancel) : ovr.safing_cancel );
-	if (!SafingOn.IsSet()) ovr.safing_cancel = false;
+	safingLatched = RMSMath::SafingLatch( safingLatched, SafingOn.IsSet(), SafingCancel.IsSet(), viaGpc && gpcValid && gpcOut.safingCancel );
 	const bool safing = safingLatched;
 	if (safing) SafingActive.SetLine();
 	else SafingActive.ResetLine();
@@ -796,27 +720,6 @@ void RMS::OnPreStep(double simt, double simdt, double mjd)
 	if (brakesHold) BrakesApplied.SetLine();
 	else BrakesApplied.ResetLine();
 	bool armfree = Movable() && !BrakesOn.IsSet() && !safing && !autoBrake;
-	if (!armfree) bRateHold = false;
-
-	// RATE HOLD pushbutton (RHC grip): push to hold the commanded rates, push again to release
-	bool ratehold_pb = RateHoldPB.IsSet();
-	if (!viaGpc && ratehold_pb && !bRateHoldPBPrev)
-	{
-		if (bRateHold) bRateHold = false;
-		else if (armfree && ManualAugmentedMode())
-		{
-			for (int i = 0; i < 3; i++)
-			{
-				heldRHC[i] = RHCInput[i].GetVoltage();
-				heldTHC[i] = THCInput[i].GetVoltage();
-			}
-			bRateHoldArmed = false;
-			bRateHold = true;
-		}
-	}
-	bRateHoldPBPrev = ratehold_pb;
-
-	transRateCmd = rotRateCmd = _V( 0.0, 0.0, 0.0 );
 
 	// the MCIU: data to the GPC and the commands of the GPC to the joints
 	if (viaGpc)
@@ -839,111 +742,23 @@ void RMS::OnPreStep(double simt, double simdt, double mjd)
 			backupDrive = true;
 			DriveSingleJoint( joint, dir, simdt );
 			backupDrive = false;
-			update_vectors = true;
 		}
 	}
 
-	//rotate joints
-	if (armfree && viaGpc && ModeIs(MODE_DIRECT))
+	// DIRECT does not use the computer: the commands are hardwired to the motor drive amplifier. It needs the BRAKES switch ON (PDRS Malfunction Workbook, 3.1.2):
+	// with the drive switch in its detent all the brakes are on
+	if (Movable() && BrakesOn.IsSet() && !safing && ModeIs(MODE_DIRECT))
 	{
-		// DIRECT does not use the computer
 		int dir = DirectDrivePlus ? 1 : (DirectDriveMinus ? -1 : 0);
 		const int joint = GetSelectedJoint();
-		if ((dir != 0) && (joint != -1))
-		{
-			DriveSingleJoint( joint, dir, simdt );
-			update_vectors = true;
-		}
+		if ((dir != 0) && (joint != -1)) DriveSingleJoint( joint, dir, simdt );
 	}
-	if(armfree && !viaGpc) {
-		if(ModeIs(MODE_SINGLE) || ModeIs(MODE_DIRECT)) { // joint-by-joint drive
-			int dir = 0;
-			if(DirectDrivePlus) dir = 1;
-			else if(DirectDriveMinus) dir = -1;
-			if(dir != 0) {
-				int joint=GetSelectedJoint();
-				if(joint!=-1) DriveSingleJoint(joint, dir, simdt);
-				update_vectors=true;
-			}
-		}
-		else if(ModeIs(MODE_TEST)) {
-			// TEST is equivalent to ORB LD, but with zero joint rates: the hand controllers can be checked out and the arm is limp
-		}
-		else if(ManualAugmentedMode()) {
-			VECTOR3 newPos = arm_ik_pos;
-			VECTOR3 newDir = arm_ik_dir;
-			VECTOR3 newRot = arm_ik_rot;
-			bool rotateEE=false, translateEE=false;
-			const double loadscale = GetLoadScale();
-
-			// hand controller commands (volts, 5V = full deflection); the rates are proportional to the deflection
-			double rhc[3], thc[3];
-			bool detent = true;
-			for(int i=0;i<3;i++) {
-				rhc[i] = RHCInput[i].GetVoltage();
-				thc[i] = THCInput[i].GetVoltage();
-				if(!Eq(rhc[i], 0.0, 0.05) || !Eq(thc[i], 0.0, 0.05)) detent = false;
-			}
-			if(bRateHold) {
-				if(detent) bRateHoldArmed = true;
-				for(int i=0;i<3;i++) {
-					// after the hand controllers return to detent, further deflection biases the held rates
-					double rhc_bias = bRateHoldArmed ? rhc[i] : 0.0;
-					double thc_bias = bRateHoldArmed ? thc[i] : 0.0;
-					rhc[i] = max(-5.0, min(5.0, heldRHC[i] + rhc_bias));
-					thc[i] = max(-5.0, min(5.0, heldTHC[i] + thc_bias));
-				}
-			}
-
-			// EE rotation
-			VECTOR3 change=_V(0.0, 0.0, 0.0);
-			for(int i=0;i<3;i++) {
-				if(!Eq(rhc[i], 0.0, 0.05)) {
-					if (RateCoarse()) change.data[i]+=(rhc[i]/5.0)*simdt*RMS_EE_COARSE_ROTATION_SPEED*loadscale;
-					else change.data[i]+=(rhc[i]/5.0)*simdt*RMS_EE_VERN_ROTATION_SPEED*loadscale;
-					rotateEE=true;
-				}
-			}
-			if(rotateEE)
-			{
-				Rotate(change, newPos, newDir, newRot);
-				if (!ModeIs(MODE_END_EFF)) rotRateCmd = _V( change.data[ROLL], change.data[PITCH], change.data[YAW] ) * (DEG / simdt);
-			}
-
-			// EE translation
-			change=_V(0.0, 0.0, 0.0);
-			for(int i=0;i<3;i++) {
-				if(!Eq(thc[i], 0.0, 0.05)) {
-					if (RateCoarse()) change.data[i]+=(thc[i]/5.0)*simdt*RMS_EE_COARSE_TRANSLATION_SPEED*loadscale;
-					else change.data[i]+=(thc[i]/5.0)*simdt*RMS_EE_VERN_TRANSLATION_SPEED*loadscale;
-					translateEE=true;
-				}
-				else if(ee_translation[i]!=0) {
-					if (RateCoarse()) change.data[i]+=ee_translation[i]*simdt*RMS_EE_COARSE_TRANSLATION_SPEED*loadscale;
-					else change.data[i]+=ee_translation[i]*simdt*RMS_EE_VERN_TRANSLATION_SPEED*loadscale;
-					ee_translation[i]=0;
-					translateEE=true;
-				}
-			}
-			if(translateEE)
-			{
-				Translate(change, newPos);
-				if (!ModeIs(MODE_END_EFF)) transRateCmd = change / (simdt * 0.3048);
-			}
-
-			if(translateEE || rotateEE) MoveEE(newPos, newDir, newRot, simdt);
-		}
-	}
-
-	// OPR CMD, AUTO 1-4
-	if (!viaGpc)
 	{
-		RunAutoModes( simdt, armfree );
-		CheckSoftwareStop();
+		// for the log: a DIRECT DRIVE command that does nothing because the BRAKES switch is OFF (the arm gives no sign of it)
+		const bool direct = ModeIs( MODE_DIRECT ) && (DirectDrivePlus.IsSet() || DirectDriveMinus.IsSet());
+		if (direct && !directPrev && !BrakesOn.IsSet()) oapiWriteLog( "(SSV_OV) [INFO] RMS: DIRECT DRIVE with the BRAKES switch OFF: the arm does not move (DIRECT needs BRAKES ON)" );
+		directPrev = direct;
 	}
-
-	// the software drops out of mode (idle) when a joint reaches a soft stop, which cancels RATE HOLD
-	if (bSoftStop) bRateHold = false;
 
 	const bool backuprelease = backup && BackupPayloadRelease.IsSet();
 	const bool eeAuto = EEAuto.IsSet() || backuprelease;
@@ -1071,6 +886,25 @@ void RMS::OnPostStep(double simt, double simdt, double mjd)
 
 	CoastJoints( simdt );
 
+	// log of the rotation: the commands of the arm (hand controllers, mode, rates of the joints), once a second of simulated time while something moves
+	if ((simt - cmdLogTime) >= 1.0)
+	{
+		double hc = 0.0, jr = 0.0;
+		for (int i = 0; i < 3; i++) hc += fabs( RHCInput[i].GetVoltage() ) + fabs( THCInput[i].GetVoltage() );
+		for (int i = 0; i < 6; i++) jr += fabs( jointRate[i] );
+		if ((hc > 0.05) || (jr > 1.0e-4))
+		{
+			if (flightlog::Writer* rl = STS()->RotLog())
+			{
+				rl->Line( "RMSCMD simt=%.2f mode=%d hold=%d rhc=%.2f,%.2f,%.2f thc=%.2f,%.2f,%.2f rates=%.3f,%.3f,%.3f,%.3f,%.3f,%.3f model=%.3f,%.3f,%.3f,%.3f,%.3f,%.3f brakes=%d inertia=%.0f,%.0f,%.0f,%.0f,%.0f,%.0f",
+					simt, effMode, (UsingGpc() && gpcLogic->IsRateHold()) ? 1 : 0, RHCInput[0].GetVoltage(), RHCInput[1].GetVoltage(), RHCInput[2].GetVoltage(), THCInput[0].GetVoltage(), THCInput[1].GetVoltage(), THCInput[2].GetVoltage(),
+					jointRate[0], jointRate[1], jointRate[2], jointRate[3], jointRate[4], jointRate[5], jointModel[0], jointModel[1], jointModel[2], jointModel[3], jointModel[4], jointModel[5],
+					brakesHold ? 1 : 0, jointInertia[0], jointInertia[1], jointInertia[2], jointInertia[3], jointInertia[4], jointInertia[5] );
+				cmdLogTime = simt;
+			}
+		}
+	}
+
 	// update end effector light position/direction
 	if (arm_moved || mpm_moved)
 	{
@@ -1106,24 +940,6 @@ void RMS::OnPostStep(double simt, double simdt, double mjd)
 			EEPosition[i].SetLine((float)(ee_pos_output.data[i]/2000.0));
 			EEAttitude[i].SetLine((float)(DEG*ee_att_output.data[i]/2000.0));
 		}
-		if(update_angles) {
-			arm_ee_angles=ee_att_output;
-			if(!bFirstStep) update_angles=false;
-		}
-
-		if(update_vectors) {
-			arm_ik_dir=RotateVectorZ( dirEE, -RMS_ROLLOUT_ANGLE );
-			arm_ik_dir=ConvertVectorToRMSFrame( arm_ik_dir );
-
-			arm_ik_rot=RotateVectorZ( rotEEik, -RMS_ROLLOUT_ANGLE );
-			arm_ik_rot=ConvertVectorToRMSFrame( arm_ik_rot );
-
-			arm_ik_pos=RotateVectorZ( posEE - RMS_SP_JOINT, -RMS_ROLLOUT_ANGLE );
-			arm_ik_pos=ConvertVectorToRMSFrame( arm_ik_pos );
-
-			if(!bFirstStep) update_vectors=false;
-		}
-
 		if(!bFirstStep) arm_moved=false;
 	}
 
@@ -1218,8 +1034,6 @@ bool RMS::OnParseLine(const char* line)
 
 		joint_angle[SHOULDER_YAW] = -joint_angle[SHOULDER_YAW];// HACK fix the wrong sign in the shoulder yaw joint (without touching the IK part)
 		arm_moved=true;
-		update_vectors=true;
-		update_angles=true;
 		return true;
 	}
 	else if (!_strnicmp( line, "PYRO_STATE", 10 ))
@@ -1278,6 +1092,18 @@ bool RMS::OnParseLine(const char* line)
 		if (sscanf_s( line + 12, "%lf %lf %lf %lf %lf %lf %lf %lf %lf", &capPos.x, &capPos.y, &capPos.z, &capDir.x, &capDir.y, &capDir.z, &capRot.x, &capRot.y, &capRot.z ) == 9) capOffsetValid = true;
 		return true;
 	}
+	else if (!_strnicmp( line, "PDRS_SPEC94", 11 ))
+	{
+		// the items of SPEC 94 that stay as they are entered
+		if (pdrs::ParseSpec94( line + 11, pdrs ) && (gpcLogic != NULL)) gpcLogic->GetControl() = pdrs;
+		return true;
+	}
+	else if (!_strnicmp( line, "PDRS_DISP95", 11 ))
+	{
+		// the overrides of DISP 95
+		if (pdrs::ParseDisp95( line + 11, ovr ) && (gpcLogic != NULL)) gpcLogic->GetOverride() = ovr;
+		return true;
+	}
 	else if(!_strnicmp(line, "PDRS_IO", 7)) {
 		int io = 1;
 		sscanf_s(line+7, "%d", &io);
@@ -1329,6 +1155,8 @@ void RMS::OnSaveState(FILEHANDLE scn) const
 		oapiWriteScenario_string( scn, "PAYLOAD_POSE", cbuf );
 	}
 	oapiWriteScenario_int( scn, "PDRS_IO", (saveGpc ? gpcLogic->GetControl().io : pdrs.io) ? 1 : 0 );
+	oapiWriteScenario_string( scn, "PDRS_SPEC94", const_cast<char*>(pdrs::FormatSpec94( saveGpc ? gpcLogic->GetControl() : pdrs ).c_str()) );
+	oapiWriteScenario_string( scn, "PDRS_DISP95", const_cast<char*>(pdrs::FormatDisp95( saveGpc ? gpcLogic->GetOverride() : ovr ).c_str()) );
 	WriteScenario_state(scn, "GRAPPLE", Grapple_State);
 	WriteScenario_state(scn, "RIGIDIZE", Rigid_State);
 	WriteScenario_state(scn, "EXTEND", Extend_State);
@@ -1513,209 +1341,6 @@ void RMS::GetEEState( VECTOR3& pos, MATRIX3& att ) const
 	return;
 }
 
-bool RMS::GetAutoPOR( VECTOR3& porOffset ) const
-{
-	porOffset = _V( 0.0, 0.0, 0.0 );
-	if (pdrs.plid <= 0) return false;
-	VECTOR3 axes[3];
-	return GetPayloadPOR( porOffset, axes );
-}
-
-void RMS::GetPORError( const double tgtpos[3], const double tgtatt[3], VECTOR3& dB, VECTOR3& axis, double& angle ) const
-{
-	VECTOR3 cur;
-	MATRIX3 curM;
-	GetEEState( cur, curM );
-
-	VECTOR3 porOffset;
-	GetAutoPOR( porOffset );// zero for the EE tip
-	RMSMath::PORError( cur, curM, porOffset, tgtpos, tgtatt, dB, axis, angle );
-	return;
-}
-
-bool RMS::CheckOPRCMD( void ) const
-{
-	for (int i = 0; i < 3; i++)
-	{
-		if (!pdrs.endpos_valid[i] || !pdrs.endatt_valid[i]) return false;
-	}
-
-	VECTOR3 dB, axis;
-	double angle;
-	GetPORError( pdrs.endpos, pdrs.endatt, dB, axis, angle );
-
-	VECTOR3 porOffset;
-	bool usepor = GetAutoPOR( porOffset );
-
-	// rotation matrix for the whole attitude error
-	MATRIX3 R = RMSMath::MatrixFromAxisAngle( axis, angle );
-
-	VECTOR3 newDir = RotateVectorX( mul( R, RotateVectorX( arm_ik_dir, -RMS_ROLLOUT_ANGLE ) ), RMS_ROLLOUT_ANGLE );
-	VECTOR3 newRot = RotateVectorX( mul( R, RotateVectorX( arm_ik_rot, -RMS_ROLLOUT_ANGLE ) ), RMS_ROLLOUT_ANGLE );
-	VECTOR3 newPos = arm_ik_pos + RotateVectorX( dB, RMS_ROLLOUT_ANGLE );
-	if (usepor) newPos += RotateVectorX( porOffset - mul( R, porOffset ), RMS_ROLLOUT_ANGLE );
-
-	double angles[6];
-	if (!ComputeJointAngles( newPos, newDir, newRot, angles )) return false;
-	for (int i = SHOULDER_YAW; i <= WRIST_ROLL; i++)
-	{
-		if ((angles[i] < RMS_JOINT_REACHLIMITS[0][i]) || (angles[i] > RMS_JOINT_REACHLIMITS[1][i])) return false;
-	}
-	return true;
-}
-
-bool RMS::GetAutoTarget( double tgtpos[3], double tgtatt[3], bool& pause ) const
-{
-	pause = false;
-	if (ModeIs( MODE_OPR_CMD ))
-	{
-		for (int i = 0; i < 3; i++)
-		{
-			tgtpos[i] = pdrs.endpos[i];
-			tgtatt[i] = pdrs.endatt[i];
-		}
-		return true;
-	}
-
-	int idx = effMode - MODE_AUTO_1;
-	if ((idx < 0) || (idx > 3)) return false;
-	const std::vector<AutoPoint>& seq = autoseq[pdrs.autoseq[idx] - 1];
-	int next = autoPt + 1;// the points are numbered from 1
-	if ((next < 1) || (next > (int)seq.size())) return false;
-	const AutoPoint& pt = seq[next - 1];
-	for (int i = 0; i < 3; i++)
-	{
-		tgtpos[i] = pt.pos[i];
-		tgtatt[i] = pt.att[i];
-	}
-	pause = pt.pause;
-	return true;
-}
-
-void RMS::RunAutoModes( double simdt, bool armfree )
-{
-	const bool automode = ModeIs( MODE_OPR_CMD ) || ModeIs( MODE_AUTO_1 ) || ModeIs( MODE_AUTO_2 ) || ModeIs( MODE_AUTO_3 ) || ModeIs( MODE_AUTO_4 );
-	const bool proceed = ovr.auto_ena ? ovr.auto_proceed : AutoSeqProceed.IsSet();
-
-	if (!automode)
-	{
-		autoState = AUTO_IDLE;
-		bAutoProceedPrev = proceed;
-		return;
-	}
-
-	if (!bAutoModeLogged)
-	{
-		// mode just entered
-		bAutoModeLogged = true;
-		autoState = AUTO_IDLE;
-		if (!ModeIs( MODE_OPR_CMD ))
-		{
-			// AUTO 1-4: the arm must be at the start point of the sequence selected with the items 13-16 of the PDRS CONTROL display
-			int idx = effMode - MODE_AUTO_1;
-			const std::vector<AutoPoint>& seq = autoseq[pdrs.autoseq[idx] - 1];
-			int start = (pdrs.startpt > 0) ? pdrs.startpt : 1;
-			if (((int)seq.size() >= 2) && (start < (int)seq.size()))
-			{
-				autoPt = start;
-				pdrs.lastpt = start;
-				autoState = AUTO_READY;
-			}
-			else oapiWriteLogV( "(SSV_OV) [INFO] RMS: auto sequence %d has no points to fly (see Config\\SSV\\RMS\\AutoSequences.txt)", pdrs.autoseq[idx] );
-		}
-	}
-
-	if (ModeIs( MODE_OPR_CMD ) && (autoState != AUTO_RUN))
-	{
-		// OPR CMD is ready when the command check (item 25) is GOOD and PL INIT ID (item 24) matches PL ID (item 3)
-		autoState = ((pdrs.cmdck == 1) && (pdrs.plinitid == pdrs.plid)) ? AUTO_READY : AUTO_IDLE;
-	}
-
-	// AUTO SEQ switch: PROCEED starts or continues the sequence, STOP brings the arm to rest
-	if (proceed && !bAutoProceedPrev && (autoState == AUTO_READY) && armfree) autoState = AUTO_RUN;
-	else if (!proceed && (autoState == AUTO_RUN)) autoState = AUTO_READY;
-	bAutoProceedPrev = proceed;
-
-	if (autoState != AUTO_RUN) return;
-	if (!armfree || bSoftStop)
-	{
-		autoState = AUTO_READY;
-		return;
-	}
-
-	double tgtpos[3], tgtatt[3];
-	bool pause;
-	if (!GetAutoTarget( tgtpos, tgtatt, pause ))
-	{
-		autoState = AUTO_IDLE;
-		return;
-	}
-
-	VECTOR3 dB, axis;
-	double angle;
-	GetPORError( tgtpos, tgtatt, dB, axis, angle );
-	const double dist = length( dB );
-
-	if ((dist < 0.003) && (angle < (0.1 * RAD)))
-	{
-		// target point reached
-		if (ModeIs( MODE_OPR_CMD ))
-		{
-			pdrs.cmdck = 0;
-			autoState = AUTO_IDLE;
-		}
-		else
-		{
-			const int idx = effMode - MODE_AUTO_1;
-			const int size = (int)autoseq[pdrs.autoseq[idx] - 1].size();
-			autoPt++;
-			pdrs.lastpt = autoPt;
-			if (autoPt >= size) autoState = AUTO_IDLE;// end of the sequence
-			else if (pause) autoState = AUTO_READY;// programmed pause, PROCEED must be selected again
-		}
-		return;
-	}
-
-	const double vt = (RateCoarse() ? RMS_EE_COARSE_TRANSLATION_SPEED : RMS_EE_VERN_TRANSLATION_SPEED) * GetLoadScale();
-	const double vr = (RateCoarse() ? RMS_EE_COARSE_ROTATION_SPEED : RMS_EE_VERN_ROTATION_SPEED) * GetLoadScale();
-
-	VECTOR3 newPos = arm_ik_pos;
-	VECTOR3 newDir = arm_ik_dir;
-	VECTOR3 newRot = arm_ik_rot;
-
-	if (angle > 1e-6)
-	{
-		VECTOR3 porOffset;
-		bool usepor = GetAutoPOR( porOffset );
-		const VECTOR3 axes[3] = {_V( 1.0, 0.0, 0.0 ), _V( 0.0, 1.0, 0.0 ), _V( 0.0, 0.0, 1.0 )};
-		double w = min( vr, max( angle, 0.002 ) );
-		double step = min( angle, w * simdt );
-		RotateAboutPOR( axis * step, axes, usepor, porOffset, newPos, newDir, newRot );
-		update_angles = true;
-		rotRateCmd = axis * (step * DEG / simdt);
-	}
-	if (dist > 1e-6)
-	{
-		double v = min( vt, max( dist, 0.002 ) );
-		double step = min( dist, v * simdt );
-		newPos += RotateVectorX( (dB / dist) * step, RMS_ROLLOUT_ANGLE );
-		transRateCmd = (dB / dist) * (step / (simdt * 0.3048));
-	}
-
-	if (!MoveEE( newPos, newDir, newRot, simdt ))
-	{
-		oapiWriteLog( "(SSV_OV) [INFO] RMS: auto sequence stopped, the arm can not reach the next position" );
-		autoState = AUTO_READY;
-	}
-	return;
-}
-
-void RMS::RotateAboutPOR( const VECTOR3& angles, const VECTOR3 axes[3], bool usePOR, const VECTOR3& porOffset, VECTOR3& newPos, VECTOR3& newDir, VECTOR3& newRot )
-{
-	RMSMath::RotateAboutPOR( angles, axes, usePOR, porOffset, RMS_ROLLOUT_ANGLE, arm_ik_dir, arm_ik_rot, newPos, newDir, newRot );
-	return;
-}
-
 void RMS::LogPOR( void ) const
 {
 	VECTOR3 pos;
@@ -1733,110 +1358,9 @@ void RMS::LogPOR( void ) const
 
 bool RMS::PDRSItemInput( int item, const char* data )
 {
+	// the items of the PDRS CONTROL display are entered in the software of the GPC; without it nothing is accepted
 	if (UsingGpc()) return gpcLogic->ItemInput( item, data );
-
-	int n;
-	double d;
-	const bool nodata = (strlen( data ) == 0);
-
-	switch (item)
-	{
-		case 3:// PL ID
-			if (sscanf_s( data, "%d", &n ) != 1 || (n < 0) || (n > 5)) return false;
-			pdrs.plid = n;
-			pdrs.cmdck = 0;
-			return true;
-		case 4:// END EFF ID
-			if (sscanf_s( data, "%d", &n ) != 1 || (n < 1) || (n > 2)) return false;
-			pdrs.eeid = n;
-			return true;
-		case 5:
-		case 6:// I/O ON/OFF
-			if (!nodata) return false;
-			pdrs.io = (item == 5);
-			return true;
-		case 7:
-		case 8:// SOFT STOP ENA/INH
-			if (!nodata) return false;
-			pdrs.softstop_ena = (item == 7);
-			return true;
-		case 9:
-		case 10:// AUTO BRAKE ENA/INH
-			if (!nodata) return false;
-			pdrs.autobrake_ena = (item == 9);
-			return true;
-		case 11:
-		case 12:// POS ENC CK ENA/INH
-			if (!nodata) return false;
-			pdrs.posenc_ena = (item == 11);
-			return true;
-		case 13:
-		case 14:
-		case 15:
-		case 16:// AUTO 1-4 sequence ID
-			if (sscanf_s( data, "%d", &n ) != 1 || (n < 1) || (n > 20)) return false;
-			pdrs.autoseq[item - 13] = n;
-			return true;
-		case 17:// START PT
-			if (sscanf_s( data, "%d", &n ) != 1 || (n < 1) || (n > 199)) return false;
-			pdrs.startpt = n;
-			return true;
-		case 18:
-		case 19:
-		case 20:// OPR CMD END POS X, Y, Z
-			if (sscanf_s( data, "%lf", &d ) != 1 || (fabs( d ) > 5000.0)) return false;
-			pdrs.endpos[item - 18] = d;
-			pdrs.endpos_valid[item - 18] = true;
-			pdrs.cmdck = 0;
-			return true;
-		case 21:
-		case 23:// OPR CMD END ATT P, R
-			if (sscanf_s( data, "%lf", &d ) != 1 || (d < 0.0) || (d >= 360.0)) return false;
-			pdrs.endatt[(item == 21) ? 0 : 2] = d;
-			pdrs.endatt_valid[(item == 21) ? 0 : 2] = true;
-			pdrs.cmdck = 0;
-			return true;
-		case 22:// OPR CMD END ATT Y
-			if (sscanf_s( data, "%lf", &d ) != 1 || (d < 0.0) || (d >= 360.0) || ((d > 90.0) && (d < 270.0))) return false;
-			pdrs.endatt[1] = d;
-			pdrs.endatt_valid[1] = true;
-			pdrs.cmdck = 0;
-			return true;
-		case 24:// PL INIT ID
-			if (sscanf_s( data, "%d", &n ) != 1 || (n < 0) || (n > 5)) return false;
-			pdrs.plinitid = n;
-			pdrs.cmdck = 0;
-			return true;
-		case 25:// CMD CK
-			if (!nodata) return false;
-			pdrs.cmdck = CheckOPRCMD() ? 1 : 2;
-			return true;
-		case 26:// WR RANGE
-			if (sscanf_s( data, "%d", &n ) != 1 || (n < 1) || (n > 6)) return false;
-			pdrs.wrrange = n;
-			return true;
-		case 27:// AUTO BRAKE CK: the circuit sets the brakes (the BRAKES switch has to be OFF for the check)
-			if (!nodata) return false;
-			if (!BrakesOn.IsSet()) autoBrake = true;
-			return true;
-		case 30:// POR DISPLAY
-			return nodata;
-		case 28:
-		case 29:// POHS CNTL ENA/INH
-			if (!nodata) return false;
-			pdrs.pohs_ena = (item == 28);
-			return true;
-		case 31:
-		case 32:
-		case 33:// ORB LD CMD REF NORM/FLY-CAMR/FLY-PL
-			if (!nodata) return false;
-			pdrs.orbldref = item - 31;
-			return true;
-		case 34:// RMS S/N
-			return (sscanf_s( data, "%d", &n ) == 1);
-		default:
-			return false;
-	}
+	return false;
 }
 
 bool RMS::Powered( void ) const
@@ -1849,15 +1373,6 @@ bool RMS::RateCoarse( void ) const
 	// the RATE switch of the RHC, or the override of the PDRS OVERRIDE display
 	const PDRSOverride& o = GetPDRSOverride();
 	return o.rate_ena ? o.rate_coarse : RMSCoarseRateCMD.IsSet();
-}
-
-double RMS::GetLoadScale( void ) const
-{
-	// the joint rates are reduced as the mass of the captured payload increases (up to 29500 kg); the unloaded arm is the reference
-	// the effect of the mass is an option of the vessel configuration (RMSPayloadMassEffect, off by default)
-	if (attachedPayload == NULL) return 1.0;
-	// LOADED RATE override: the loaded rate limits are in effect even for light payloads
-	return RMSMath::LoadScale( attachedPayload->GetMass(), STS()->GetOptions()->RMSPayloadMassEffect(), GetPDRSOverride().loaded_rate );
 }
 
 void RMS::UpdateRates( double dt )
@@ -1927,15 +1442,11 @@ void RMS::GetPDRSStatus( PDRSStatus& st ) const
 	st.trans_act[0] = -transRateAct.x;
 	st.trans_act[1] = -transRateAct.y;
 	st.trans_act[2] = transRateAct.z;
-	st.trans_cmd[0] = -transRateCmd.x;
-	st.trans_cmd[1] = -transRateCmd.y;
-	st.trans_cmd[2] = transRateCmd.z;
+	// the commanded rates come from the software of the GPC: none without it
+	for (int i = 0; i < 3; i++) st.trans_cmd[i] = st.rot_cmd[i] = 0.0;
 	st.rot_act[PITCH] = rotRateAct.y;
 	st.rot_act[YAW] = rotRateAct.z;
 	st.rot_act[ROLL] = rotRateAct.x;
-	st.rot_cmd[PITCH] = rotRateCmd.y;
-	st.rot_cmd[YAW] = rotRateCmd.z;
-	st.rot_cmd[ROLL] = rotRateCmd.x;
 
 	st.ee_rigid = bEERigidized;
 	st.ee_close = bEEClosed;
@@ -1955,91 +1466,9 @@ bool RMS::GetGrappleHint( double& distance, double& angle ) const
 
 bool RMS::PDRSOverrideItem( int item, const char* data )
 {
+	// the PDRS OVERRIDE display is part of the software of the GPC
 	if (UsingGpc()) return gpcLogic->OverrideItem( item, data );
-
-	if (strlen( data ) != 0) return false;
-
-	switch (item)
-	{
-		case 1:// MODE SW OVRD
-			ovr.mode_ena = !ovr.mode_ena;
-			return true;
-		case 2: ovr.mode = MODE_ORB_UNL; return true;
-		case 3: ovr.mode = MODE_SINGLE; return true;
-		case 4: ovr.mode = MODE_END_EFF; return true;
-		case 5: ovr.mode = MODE_ORB_LD; return true;
-		case 6: ovr.mode = MODE_PL; return true;
-		case 7: ovr.mode = MODE_OPR_CMD; return true;
-		case 8: ovr.mode = MODE_AUTO_1; return true;
-		case 9: ovr.mode = MODE_AUTO_2; return true;
-		case 10: ovr.mode = MODE_AUTO_3; return true;
-		case 11: ovr.mode = MODE_AUTO_4; return true;
-		case 12: ovr.mode = MODE_TEST; return true;
-		case 13:// ENTER
-			ovr.enter = true;
-			return true;
-		case 14:// LOADED RATE
-			ovr.loaded_rate = !ovr.loaded_rate;
-			return true;
-		case 15:// STOWED OPS
-			ovr.stowed_ops = !ovr.stowed_ops;
-			return true;
-		case 16:// REASSIGN
-			return true;
-		case 17:// JNT SW OVRD
-			ovr.joint_ena = !ovr.joint_ena;
-			return true;
-		case 18:
-		case 19:
-		case 20:
-		case 21:
-		case 22:
-		case 23:// SH YAW, SH PITCH, EL PITCH, WR PITCH, WR YAW, WR ROLL
-			ovr.joint = item - 18;
-			return true;
-		case 24:
-		case 25:// EE TEMP, CRIT TEMP
-			return true;
-		case 26:// RATE SW OVRD
-			ovr.rate_ena = !ovr.rate_ena;
-			return true;
-		case 27:
-			ovr.rate_coarse = false;
-			return true;
-		case 28:
-			ovr.rate_coarse = true;
-			return true;
-		case 29:// AUTO SW OVRD
-			ovr.auto_ena = !ovr.auto_ena;
-			return true;
-		case 30:
-			ovr.auto_proceed = true;
-			return true;
-		case 31:
-			ovr.auto_proceed = false;
-			return true;
-		case 32:// HC AXIS CHG
-			ovr.hc_ena = !ovr.hc_ena;
-			return true;
-		case 33:
-		case 34:
-			return true;
-		case 35:// SAFING CAN
-			ovr.safing_cancel = true;
-			return true;
-		case 36:
-		case 37:
-		case 38:// ABE OVRD A, B, C
-			return true;
-		default:
-			return false;
-	}
-}
-
-
-bool RMS::ManualAugmentedMode() const
-{
-	return ModeIs(MODE_ORB_UNL) || ModeIs(MODE_END_EFF) || ModeIs(MODE_ORB_LD) || ModeIs(MODE_PL);
+	return false;
 }
 
 bool RMS::GetPayloadPOR( VECTOR3& porOffset, VECTOR3 axes[3] ) const
@@ -2068,215 +1497,21 @@ bool RMS::GetPayloadPOR( VECTOR3& porOffset, VECTOR3 axes[3] ) const
 
 void RMS::DriveSingleJoint( int joint, int dir, double simdt )
 {
-	// SINGLE and DIRECT drive the joint at a fixed rate, selected by the RATE switch
-	const double rate = ((RateCoarse() && !backupDrive) ? RMS_JOINT_COARSE_ROTATION_SPEEDS[joint] : RMS_JOINT_VERN_ROTATION_SPEEDS[joint]) * GetLoadScale();
+	// DIRECT and BACKUP drive the joint at a fixed rate, selected by the RATE switch. They bypass the GPC, so there are no soft stops and no loaded rate limits:
+	// the rate limits are set in the GPC (NTRS 19900007820, 4.7.1), and "the performance characteristics of the joints are different" (PDRS Overview Workbook, Direct Drive Control Mode)
+	const double rate = (RateCoarse() && !backupDrive) ? RMS_JOINT_COARSE_ROTATION_SPEEDS[joint] : RMS_JOINT_VERN_ROTATION_SPEEDS[joint];
 	// HACK the sign of the shoulder yaw joint is inverted (see CalcVectors)
 	const double sign = (joint == SHOULDER_YAW) ? -dir : dir;
-	double newangle = joint_angle[joint] + (sign * rate * simdt);
-
-	if (ModeIs(MODE_SINGLE))
-	{
-		// in SINGLE mode the GPC stops the joint at the soft stop and drops to idle, SINGLE must be selected again;
-		// soft stops are disabled for a joint that is in a soft stop when SINGLE is selected
-		if (bSingleSoftStopIdle) return;
-		if (!singleSoftStopDisabled[joint])
-		{
-			if (newangle < RMS_JOINT_SOFTSTOPS[0][joint])
-			{
-				newangle = RMS_JOINT_SOFTSTOPS[0][joint];
-				bSingleSoftStopIdle = true;
-			}
-			else if (newangle > RMS_JOINT_SOFTSTOPS[1][joint])
-			{
-				newangle = RMS_JOINT_SOFTSTOPS[1][joint];
-				bSingleSoftStopIdle = true;
-			}
-		}
-	}
-	// DIRECT bypasses the GPC, so there are no soft stops
-
-	MoveJoint( (RMS_JOINT)joint, newangle );
+	MoveJoint( (RMS_JOINT)joint, joint_angle[joint] + (sign * rate * simdt) );
 	return;
 }
 
-void RMS::Translate(const VECTOR3 &dPos, VECTOR3& newPos)
+double RMS::JointAccel( int joint, bool brakes ) const
 {
-	if (ModeIs(MODE_END_EFF))
-	{
-		// Reference Frame:
-		// X: in direction of EE Z: opposite to camera direction Y: completes RH frame
-		VECTOR3 y_axis = crossp(arm_ik_rot, arm_ik_dir);
-		// create rotation matrix to convert vector from EE frame to Orbiter body frame
-		MATRIX3 EERotMatrix = _M(arm_ik_dir.x, y_axis.x, arm_ik_rot.x,
-							   arm_ik_dir.y, y_axis.y, arm_ik_rot.y,
-							   arm_ik_dir.z, y_axis.z, arm_ik_rot.z);
-		// matrix to convert vector from EE frame to IK frame
-		MATRIX3 IKRotMatrix = mul(EERotMatrix, Transpose(GetRotationMatrix(_V(1, 0, 0), RMS_Z_AXIS_ANGLE)));
-		newPos += mul(IKRotMatrix, dPos);
-	}
-	else if (ModeIs(MODE_ORB_UNL) || ModeIs(MODE_ORB_LD) || ModeIs(MODE_PL))
-	{
-		VECTOR3 dPosB = dPos;// translation in Orbiter body axes
-		VECTOR3 porOffset;
-		VECTOR3 axes[3];
-		if (ModeIs(MODE_PL) && (pdrs.plid > 0) && GetPayloadPOR( porOffset, axes ))
-		{
-			// PL mode translates along the payload axes
-			dPosB = (axes[0] * dPos.x) + (axes[1] * dPos.y) + (axes[2] * dPos.z);
-		}
-		newPos += RotateVectorX(dPosB, RMS_ROLLOUT_ANGLE);
-	}
-	return;
-}
-
-void RMS::Rotate(const VECTOR3 &dAngles, VECTOR3& newPos, VECTOR3& newDir, VECTOR3& newRot)
-{
-	if (ModeIs(MODE_END_EFF))
-	{
-		// NOTE: EE mode rotates relative to camera orientation
-		// we do not need to compensate for angle with RMS and shuttle frames
-		// in EE mode, Z-axis is in opposited direction to arm_ee_rot
-		VECTOR3 y_axis = crossp(arm_ik_rot, arm_ik_dir);
-		// create rotation matrix corresponding to current orientation
-		MATRIX3 RotMatrix = _M(arm_ik_dir.x, y_axis.x, arm_ik_rot.x,
-							   arm_ik_dir.y, y_axis.y, arm_ik_rot.y,
-							   arm_ik_dir.z, y_axis.z, arm_ik_rot.z);
-		// convert rotation matrix from IK frame to EE frame
-		RotMatrix = mul(RotMatrix, GetRotationMatrix(_V(1, 0, 0), -RMS_Z_AXIS_ANGLE));
-		// update rotation matrix to adjust for new angles
-		MATRIX3 RotMatrixRoll, RotMatrixPitch, RotMatrixYaw;
-		GetRotMatrixX(dAngles.data[ROLL], RotMatrixRoll);
-		GetRotMatrixY(dAngles.data[PITCH], RotMatrixPitch);
-		GetRotMatrixZ(dAngles.data[YAW], RotMatrixYaw);
-		RotMatrix = mul(RotMatrix, RotMatrixPitch);
-		RotMatrix = mul(RotMatrix, RotMatrixYaw);
-		RotMatrix = mul(RotMatrix, RotMatrixRoll);
-		// convert rotation matrix from EE frame to IK frame
-		RotMatrix = mul(RotMatrix, GetRotationMatrix(_V(1, 0, 0), RMS_Z_AXIS_ANGLE));
-
-		newDir = _V(RotMatrix.m11, RotMatrix.m21, RotMatrix.m31);
-		newRot = _V(RotMatrix.m13, RotMatrix.m23, RotMatrix.m33);
-
-		update_angles=true;
-	}
-	else if (ModeIs(MODE_ORB_UNL) || ModeIs(MODE_ORB_LD) || ModeIs(MODE_PL))
-	{
-		// ORB UNL rotates about the EE tip; ORB LD and PL rotate about the POR of the payload selected with PL ID
-		// (the Orbiter body axes for ORB LD, the payload axes for PL)
-		VECTOR3 porOffset = _V( 0.0, 0.0, 0.0 );
-		VECTOR3 axes[3];
-		bool payload = false;
-		if ((ModeIs(MODE_ORB_LD) || ModeIs(MODE_PL)) && (pdrs.plid > 0)) payload = GetPayloadPOR( porOffset, axes );
-		if (!payload || !ModeIs(MODE_PL))
-		{
-			axes[0] = _V( 1.0, 0.0, 0.0 );
-			axes[1] = _V( 0.0, 1.0, 0.0 );
-			axes[2] = _V( 0.0, 0.0, 1.0 );
-		}
-		RotateAboutPOR( _V( dAngles.data[ROLL], dAngles.data[PITCH], dAngles.data[YAW] ), axes, payload, porOffset, newPos, newDir, newRot );
-		update_angles=true;
-	}
-	return;
-}
-
-bool RMS::ComputeJointAngles(const VECTOR3 &newPos, const VECTOR3 &newDir, const VECTOR3 &newRot, double new_joint_angles[6]) const
-{
-	// NOTE: for cross products, |a x b|=|a||b|sin(theta)
-	// all vectors obtained as cross products should be normalized
-	// new_joint_angles in degrees
-
-	VECTOR3 arm_wy_cpos=newPos-newDir*RMS_WY_EE_DIST;
-	double yaw_angle=atan2(arm_wy_cpos.y, arm_wy_cpos.x);
-
-	VECTOR3 boom_plane=_V(cos(yaw_angle), sin(yaw_angle), 0.0);
-	//find vector in XY plane and perpendicular to arm booms
-	VECTOR3 normal=crossp(boom_plane, _V(0.0, 0.0, 1.0));
-	normal/=length(normal);
-
-	if((newDir.z>normal.z && newDir.z<boom_plane.z) || (newDir.z<normal.z && newDir.z>boom_plane.z))
-		new_joint_angles[WRIST_YAW] = -DEG*rmskin::SafeAcos(dotp(normal, newDir))+90.0;
-	else new_joint_angles[WRIST_YAW] = -90.0+DEG*rmskin::SafeAcos(dotp(normal, newDir));
-
-	double phi;
-	//find vector in same plane as arm booms and perpendicular to EE direction
-	VECTOR3 wp_normal=crossp(normal, newDir);
-	if(Eq(length(wp_normal), 0.0, 0.001)) //check if newAtt is perpendicular to arm booms
-	{
-		// use same phi angle as for previous position
-		phi=joint_angle[SHOULDER_PITCH]+joint_angle[ELBOW_PITCH]+joint_angle[WRIST_PITCH];
-		wp_normal=RotateVectorZ(boom_plane, phi+90.0);
-	}
-	else {
-		wp_normal/=length(wp_normal);
-		phi=DEG*rmskin::SafeAcos(wp_normal.z);
-		if(newDir.z>0.0) phi=-phi;
-	}
-
-	new_joint_angles[WRIST_ROLL]=-rmskin::SafeAcos(dotp(wp_normal, newRot))*DEG;
-
-	VECTOR3 cross_product=crossp(wp_normal, newRot);
-	if(Eq(1.0, dotp(cross_product/length(cross_product), newDir), 0.05))
-		new_joint_angles[WRIST_ROLL]=-new_joint_angles[WRIST_ROLL];
-
-	VECTOR3 arm_wp_dir=crossp(wp_normal, normal); // wp_normal and normal vectors are perpendicular
-	VECTOR3 arm_wp_cpos=arm_wy_cpos-arm_wp_dir*RMS_WP_WY_DIST;
-	double r=length(arm_wp_cpos);
-
-	new_joint_angles[SHOULDER_YAW] = -DEG*yaw_angle;
-	double rho=sqrt(arm_wp_cpos.x*arm_wp_cpos.x+arm_wp_cpos.y*arm_wp_cpos.y);
-	double cos_phibar_e=(r*r-RMS_SP_EP_DIST*RMS_SP_EP_DIST-RMS_EP_WP_DIST*RMS_EP_WP_DIST)/(-2*RMS_SP_EP_DIST*RMS_EP_WP_DIST);
-	if (fabs(cos_phibar_e)>1) return false;//Can't reach new point with the elbow
-	new_joint_angles[ELBOW_PITCH]=DEG*rmskin::SafeAcos(cos_phibar_e)-180.0-RMS_EP_NULL_ANGLE-RMS_SP_NULL_ANGLE;
-	double cos_phi_s2=(RMS_EP_WP_DIST*RMS_EP_WP_DIST-RMS_SP_EP_DIST*RMS_SP_EP_DIST-r*r)/(-2*RMS_SP_EP_DIST*r);
-	if(fabs(cos_phi_s2)>1) return false; //Can't reach with shoulder
-	new_joint_angles[SHOULDER_PITCH]=DEG*(-atan2(arm_wp_cpos.z,rho)+rmskin::SafeAcos(cos_phi_s2))+RMS_SP_NULL_ANGLE;
-
-	new_joint_angles[WRIST_PITCH]=phi-new_joint_angles[SHOULDER_PITCH]-new_joint_angles[ELBOW_PITCH];
-
-
-	// allow use of full motion range of the wrist roll joint
-	if ((joint_angle[WRIST_ROLL] - new_joint_angles[WRIST_ROLL]) > 180.0)
-	{
-		new_joint_angles[WRIST_ROLL] += 360.0;
-	}
-	else if ((joint_angle[WRIST_ROLL] - new_joint_angles[WRIST_ROLL]) < -180.0)
-	{
-		new_joint_angles[WRIST_ROLL] -= 360.0;
-	}
-
-	return true;
-}
-
-bool RMS::MoveEE(const VECTOR3 &newPos, const VECTOR3 &newDir, const VECTOR3 &newRot, double simdt)
-{
-	double new_joint_angles[6]; // angles in degrees
-	if (!ComputeJointAngles( newPos, newDir, newRot, new_joint_angles )) return false;
-
-	// check values are within bounds
-	// make sure speed of each joint is within limits
-	bool move = true;
-	for(int i=SHOULDER_YAW;i<=WRIST_ROLL;i++)
-	{
-		if (bSoftStop) move = false;
-
-		double speed = abs(new_joint_angles[i]-joint_angle[i])/simdt;
-		if (speed > RMS_JOINT_MAX_ROTATION_SPEED[i])
-		{
-			sprintf_s(oapiDebugString(), 256, "Error: joint %d reached speed limit %f", i, speed);
-			move = false;
-		}
-	}
-	if (move == false) return false;
-
-	for(int i=SHOULDER_YAW;i<=WRIST_ROLL;i++) {
-		MoveJoint(static_cast<RMS_JOINT>(i), new_joint_angles[i]);
-	}
-
-	arm_ik_pos=newPos;
-	arm_ik_dir=newDir;
-	arm_ik_rot=newRot;
-
-	return true;
+	// option RMSJointInertia off: no limit, the joint follows the command (and stops) at once
+	if (!STS()->GetOptions()->RMSJointInertia()) return 1.0e9;
+	// with a payload the loads at the EE limit what the joints can do (Appendix B of the PDRS Overview Workbook)
+	return rmsdyn::AccelLimit( joint, jointInertia[joint], brakes, (attachedPayload != NULL) ? jointLever[joint] : -1.0 );
 }
 
 void RMS::MoveJoint( RMS_JOINT joint, double target )
@@ -2288,7 +1523,7 @@ void RMS::MoveJoint( RMS_JOINT joint, double target )
 	}
 	// the commanded rate to reach the target in this step, limited by the torque of the motor over the inertia beyond the joint
 	const double cmd = (target - joint_angle[joint]) / dynDt;
-	const double accel = rmsdyn::AccelLimit( joint, jointInertia[joint], false );
+	const double accel = JointAccel( joint, false );
 	jointModel[joint] = rmsdyn::Step( jointModel[joint], cmd, dynDt, accel );
 	jointDriven[joint] = true;
 	// a runaway or dead motor does not follow the command: the rate of the joint is set in CoastJoints
@@ -2413,7 +1648,7 @@ void RMS::CoastJoints( double simdt )
 			envAcc[i] = 0.0;
 			continue;
 		}
-		const double accel = rmsdyn::AccelLimit( i, jointInertia[i], brakesHold );
+		const double accel = JointAccel( i, brakesHold );
 		// the healthy servo: follows the command (see MoveJoint), or stops
 		if (!driven)
 		{
@@ -2446,12 +1681,11 @@ void RMS::CoastJoints( double simdt )
 			const double before = joint_angle[i];
 			SetJointAngle( static_cast<RMS_JOINT>(i), before + (jointRate[i] * simdt) );
 			if (joint_angle[i] == before) jointRate[i] = 0.0;
-			else update_vectors = true;
 		}
 
-		// consistency check (rate envelope) and the BITE of the tachometer: the auto brakes
+		// consistency check (rate envelope) and the BITE of the tachometer: the auto brakes, unless they are inhibited (item 10 of SPEC 94)
 		// (the backup drive does not use the tachometers: no checks)
-		if (pdrs.autobrake_ena && !BrakesOn.IsSet() && !backupPower)
+		if (GetPDRSControl().autobrake_ena && !BrakesOn.IsSet() && !backupPower)
 		{
 			if (jointFault[i] == rmsdyn::JF_TACH) autoBrake = true;
 			else if (rmsdyn::EnvelopeTrip( jointRate[i], jointModel[i], simdt, envAcc[i] )) autoBrake = true;
@@ -2473,7 +1707,6 @@ void RMS::SetJointAngle(RMS_JOINT joint, double angle)
 
 int RMS::GetSelectedJoint() const
 {
-	if (ovr.joint_ena && (ovr.joint >= 0)) return ovr.joint;// JNT SW OVRD
 	for(int i=0;i<6;i++) {
 		if(JointSelect[i]) return i;
 	}
@@ -2562,21 +1795,6 @@ void RMS::AutoReleaseSequence()
 		else if(!Extend_State.Open()) Extend_State.action=AnimState::OPENING;
 		else bAutoRelease=false;
 	}
-}
-
-void RMS::CheckSoftwareStop( void )
-{
-	bSoftStop = bSingleSoftStopIdle;
-
-	for (int i = SHOULDER_YAW; i <= WRIST_ROLL; i++)
-	{
-		if ((joint_angle[i] < RMS_JOINT_SOFTSTOPS[0][i]) || (joint_angle[i] > RMS_JOINT_SOFTSTOPS[1][i]))
-		{
-			bSoftStop = true;
-			return;
-		}
-	}
-	return;
 }
 
 void RMS::CheckRFL( void )
@@ -2749,10 +1967,6 @@ void RMS::CalcVectors( void )
 	//posEE = mul( mrotWR, posEE - posWR ) + posWR;// no effect
 	//dirEE = mul( mrotWR, dirEE );// no effect
 	rotEE = mul( mrotWR, rotEE );
-	{
-		MATRIX3 mrotIK = rotm( axisWR, RMS_ROLLOUT_ANGLE * RAD );
-		rotEEik = -mul( mrotIK, rotEE );
-	}
 	posCCTVEE = mul( mrotWR, posCCTVEE - posWR ) + posWR;
 	posLight = mul( mrotWR, posLight - posWR ) + posWR;
 
@@ -2769,7 +1983,7 @@ void RMS::GetMassPoints( massprops::Point& arm, massprops::Point& armStowed, mas
 	arm.m = jettisoned ? 0.0 : massprops::ARM_MASS;
 	arm.r = posArmCoM + RMS_MESH_OFFSET;
 	arm.I = jettisoned ? _V( 0.0, 0.0, 0.0 ) : armInertia;// the stowed arm takes away its own inertia: nothing is left of the arm after the jettison
-	armStowed.m = -massprops::ARM_MASS;
+	armStowed.m = jettisoned ? 0.0 : -massprops::ARM_MASS;// after the jettison the mass of the arm is no longer in the mass of the subsystem (GetSubsystemMass)
 	armStowed.r = RMS_ARM_COM_STOWED + RMS_MESH_OFFSET;
 	armStowed.I = RMS_ARM_INERTIA_STOWED * -1.0;
 	payload.I = _V( 0.0, 0.0, 0.0 );
@@ -2784,6 +1998,11 @@ void RMS::GetMassPoints( massprops::Point& arm, massprops::Point& armStowed, mas
 }
 
 
+double RMS::GetSubsystemMass( void ) const
+{
+	return jettisoned ? (RMS_SUBSYSTEM_MASS - massprops::ARM_MASS) : RMS_SUBSYSTEM_MASS;
+}
+
 bool RMS::UsingGpc( void ) const
 {
 	return (gpcLogic != NULL) && STS()->GetOptions()->RMSViaGPC();
@@ -2791,13 +2010,19 @@ bool RMS::UsingGpc( void ) const
 
 void RMS::SetGpcLogic( pdrs::Logic* logic )
 {
+	// the software that goes away leaves its data to the next one
+	if (gpcLogic != NULL)
+	{
+		acceptedMode = gpcLogic->GetAcceptedMode();
+		pdrs = gpcLogic->GetControl();
+		ovr = gpcLogic->GetOverride();
+	}
 	gpcLogic = logic;
 	if (logic == NULL) return;
 	// the data that the scenario had given to the arm
 	logic->SetAcceptedMode( acceptedMode );
-	logic->GetControl().plid = pdrs.plid;
-	logic->GetControl().eeid = pdrs.eeid;
-	logic->GetControl().io = pdrs.io;
+	logic->GetControl() = pdrs;
+	logic->GetOverride() = ovr;
 	logic->SetAutoSequences( autoseq );
 	oapiWriteLog( "(SSV_OV) [INFO] RMS: the software of the GPC runs the computer supported modes" );
 }
@@ -2816,12 +2041,14 @@ void RMS::GpcReceive( double simt )
 	else
 	{
 		for (int i = 0; i < 6; i++) gpcOut.rate[i] = 0.0;
-		gpcOut.safingCancel = gpcOut.ready = gpcOut.inProg = gpcOut.softStop = gpcOut.rateMin = false;
+		gpcOut.safingCancel = gpcOut.ready = gpcOut.inProg = gpcOut.softStop = gpcOut.rateMin = gpcOut.autoBrakeCk = false;
 		gpcOut.effMode = -1;
 	}
 
 	autoState = gpcOut.inProg ? AUTO_RUN : (gpcOut.ready ? AUTO_READY : AUTO_IDLE);
 	bSoftStop = gpcOut.softStop;
+	// AUTO BRAKE CK (item 27): the circuit of the auto brakes sets the brakes; they are reset by cycling the BRAKES switch, which should be OFF for the check
+	if (gpcOut.autoBrakeCk && !BrakesOn.IsSet()) autoBrake = true;
 }
 
 void RMS::GpcSend( bool backup, bool armfree )
@@ -2888,16 +2115,10 @@ void RMS::GpcApply( double simdt, bool backup, bool armfree )
 	double angles[6];
 	for (int i = 0; i < 6; i++) angles[i] = joint_angle[i];
 	pdrs::ApplyJointRates( gpcOut.rate, true, simdt, angles );
-	bool moved = false;
 	for (int i = 0; i < 6; i++)
 	{
-		if (angles[i] != joint_angle[i])
-		{
-			MoveJoint( static_cast<RMS_JOINT>(i), angles[i] );
-			moved = true;
-		}
+		if (angles[i] != joint_angle[i]) MoveJoint( static_cast<RMS_JOINT>(i), angles[i] );
 	}
-	if (moved) update_vectors = true;
 }
 
 

@@ -130,6 +130,7 @@ bool LatchSystem::AttachPayload( void )
 	attachedPayload = vctVessels[idx];
 
 	oapiWriteLogV( "(SSV_OV) [INFO] %s attaching %s", GetIdentifier().c_str(), attachedPayload->GetName() );
+	STS()->LogPayload( GetIdentifier().c_str(), attachedPayload->GetName(), attachedPayload->GetMass(), true );
 
 	SetDoubleAttachment( true );
 
@@ -146,6 +147,7 @@ void LatchSystem::DetachPayload( void )
 	}
 
 	oapiWriteLogV( "(SSV_OV) [INFO] %s releasing %s", GetIdentifier().c_str(), attachedPayload->GetName() );
+	STS()->LogPayload( GetIdentifier().c_str(), attachedPayload->GetName(), attachedPayload->GetMass(), false );
 
 	SetDoubleAttachment( false );
 
