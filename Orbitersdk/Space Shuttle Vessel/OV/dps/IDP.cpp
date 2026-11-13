@@ -93,6 +93,10 @@ namespace dps {
 
 		DiscreteBundle* pBundle = BundleManager()->CreateBundle( "C2_A12A1_A12A2_IDP", 14 );
 		Power.Connect( pBundle, usIDPID );
+		// the main bus of each IDP (DPS Workbook, 2.5.2: IDP 1 by main A, IDP 2 by B, IDP 3 and 4 by C)
+		constexpr int IDP_MAIN_BUS[4] = {0, 1, 2, 2};
+		DiscreteBundle* pLost = BundleManager()->CreateBundle( "EPS_MAIN_LOST", 16 );
+		mainLost.Connect( pLost, static_cast<unsigned short>(IDP_MAIN_BUS[usIDPID - 1]) );
 		MajorFuncPL.Connect( pBundle, usIDPID + 3 );
 		MajorFuncGNC.Connect( pBundle, usIDPID + 7 );
 		KeybSelectA.Connect( pBundle, 12 );// not used by IDP4
@@ -102,6 +106,24 @@ namespace dps {
 
 	unsigned short IDP::GetIDPID() const {
 		return usIDPID;
+	}
+
+	bool IDP::IsPowered( void ) const
+	{
+		return Power.IsSet() && !mainLost.IsSet();
+	}
+
+	void IDP::OnPreStep( double simt, double simdt, double mjd )
+	{
+		const bool powered = IsPowered();
+		if (wasPowered && !powered)
+		{
+			// the power is lost: what the IDP showed and the line that was being typed are gone
+			SetDisp( dps::MODE_UNDEFINED );
+			SetSpec( dps::MODE_UNDEFINED );
+			ClearScratchPadLine();
+		}
+		wasPowered = powered;
 	}
 
 	unsigned short IDP::GetDisp() const
@@ -180,6 +202,7 @@ namespace dps {
 
 	bool IDP::PutKey(unsigned short usKeyboardID, char cKey)
 	{
+		if (!IsPowered()) return false;
 		if (IsKeyboardSelected( usKeyboardID ) == false) return false;
 
         // Observe the actual GPC/display context before a terminating key changes it.

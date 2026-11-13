@@ -108,6 +108,8 @@ namespace fake
 	{
 		if (director->GetSubsystemByName( "GPCHardware" ) != NULL)
 			for (int g = 1; g <= dps::GPCHardware::UNIT_COUNT; g++) GpcSwitches( g, true, GPC_MODE_RUN );
+		if (Bundle( "C2_A12A1_A12A2_IDP" ) != NULL)
+			for (int idp = 1; idp <= 4; idp++) Set( "C2_A12A1_A12A2_IDP", static_cast<unsigned short>(idp), true );// IDP/CRT 1 to 4 POWER on
 		if (wiring.power != NULL)
 		{
 			for (int k = 0; k < 3; k++)

@@ -2809,6 +2809,42 @@ static void test_overlay_load_takes_its_time( void )
 	CHECK( b.gncGpc->OverlayTimeLeft() > 0.0 );
 }
 
+// the IDPs have power from their switch IDP/CRT POWER and from their main bus (IDP 1: A, 2: B, 3 and 4: C; DPS Workbook 2.5.2); without it they take no keys, and what they showed is gone
+static void test_idp_needs_its_switch_and_its_main_bus( void )
+{
+	constexpr unsigned short KEYBOARD_A12A2 = 3;// the keyboard of the IDP 4
+	constexpr unsigned short MAJ_FUNC_GNC_IDP4 = 11;
+	Shuttle s;
+	PoweredVessel( s );
+	dps::IDP* idp[4];
+	for (int i = 0; i < 4; i++)
+	{
+		idp[i] = s.wiring.idp[i];
+		CHECK( (idp[i] != NULL) && idp[i]->IsPowered() );
+	}
+	s.Set( "C2_A12A1_A12A2_IDP", MAJ_FUNC_GNC_IDP4, true );
+	s.Run( 0.2 );
+	CHECK( idp[3]->PutKey( KEYBOARD_A12A2, SSV_KEY_CLEAR ) );// the keys reach a powered IDP
+
+	// the switch of the IDP 4 off: no keys, and the display that it had is gone when the power is back
+	idp[3]->SetDisp( 99 );
+	s.Set( "C2_A12A1_A12A2_IDP", 4, false );
+	s.Run( 0.2 );
+	CHECK( !idp[3]->IsPowered() && idp[0]->IsPowered() && idp[1]->IsPowered() && idp[2]->IsPowered() );
+	CHECK( !idp[3]->PutKey( KEYBOARD_A12A2, SSV_KEY_CLEAR ) );
+	s.Set( "C2_A12A1_A12A2_IDP", 4, true );
+	s.Run( 0.2 );
+	CHECK( idp[3]->IsPowered() && (idp[3]->GetDisp() == dps::MODE_UNDEFINED) );
+	CHECK( idp[3]->PutKey( KEYBOARD_A12A2, SSV_KEY_CLEAR ) );
+
+	// the main bus C lost (the fuel cell 3 off its bus): the IDPs 3 and 4 lose their power, the IDPs 1 and 2 keep it; the bus is back and they have it again
+	FcMainBus( s, 2, false );
+	CHECK( idp[0]->IsPowered() && idp[1]->IsPowered() && !idp[2]->IsPowered() && !idp[3]->IsPowered() );
+	FcMainBus( s, 2, true );
+	s.Run( 2.0 );
+	for (int i = 0; i < 4; i++) CHECK( idp[i]->IsPowered() );
+}
+
 // the displays of the cockpit are on the main buses of the schematic so that one lost bus leaves each crew position a display (the design of the redundancy)
 static void test_displays_survive_the_loss_of_one_main_bus( void )
 {
@@ -6784,6 +6820,7 @@ static const TestCase TESTS[] = {
 		{"gpc_needs_the_essential_buses", test_gpc_needs_the_essential_buses},
 		{"gpc_fail_votes_light_the_cam_and_the_gpc_lamp", test_gpc_fail_votes_light_the_cam_and_the_gpc_lamp},
 		{"overlay_load_takes_its_time", test_overlay_load_takes_its_time},
+		{"idp_needs_its_switch_and_its_main_bus", test_idp_needs_its_switch_and_its_main_bus},
 		{"spec1_mmu_assignment_and_overlay_loads", test_spec1_mmu_assignment_and_overlay_loads},
 		{"launch_record_for_the_fdo", test_launch_record_for_the_fdo},
 		{"pid_bumpless_gains_keep_the_integral_output", test_pid_bumpless_gains_keep_the_integral_output},

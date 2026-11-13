@@ -386,7 +386,9 @@ namespace vc
 	{
 		// the power of the display: without power on its main bus (the buses of the schematic, vc_defs.h) it is dark, whatever it was showing
 		const eps::PowerSystem* ps = STS()->GetPowerSystem();
-		if ((ps != NULL) && !ps->BusPowered( epsmodel::N_MNA + MDU_MAIN_BUS[usMDUID] ))
+		// the display also needs the IDP that drives it (the CRTs are powered through their IDP, DPS Workbook 2.5.2): without power in it nothing is shown
+		const dps::IDP* driver = GetIDP();
+		if (((ps != NULL) && !ps->BusPowered( epsmodel::N_MNA + MDU_MAIN_BUS[usMDUID] )) || ((driver != NULL) && !driver->IsPowered()))
 		{
 			if (STS()->D3D9())
 			{
@@ -1380,18 +1382,29 @@ namespace vc
 		ellipses.clear();
 		pixels.clear();
 
-		if(prim_idp) {
-			prim_idp->OnPaint(this);
+		// an IDP that has no power: the MDU goes to its other IDP by itself (port moding), unless the port was chosen by hand (the MDUs do it when their IDP stops answering, DPS Workbook 2.5.4)
+		if (!bPortConfigMan && (GetIDP() != NULL) && !GetIDP()->IsPowered())
+		{
+			const dps::IDP* other = bUseSecondaryPort ? prim_idp : sec_idp;
+			if ((other != NULL) && other->IsPowered()) TogglePort();
+		}
+
+		dps::IDP* idp = GetIDP();
+		if(idp) {
+			idp->OnPaint(this);
 		}
 		else {
 			PrintToBuffer("ERROR: IDP NOT CONNECTED", 24, 0, 0, 0);
 		}
 
-		// print fault message line
-		prim_idp->PrintFaultMessageLine( this );
+		if (idp)
+		{
+			// print fault message line
+			idp->PrintFaultMessageLine( this );
 
-		//print Scratch Pad line
-		prim_idp->PrintScratchPadLine( this );
+			//print Scratch Pad line
+			idp->PrintScratchPadLine( this );
+		}
 	}
 
 	void MDU::PrintToBuffer( const char* string, unsigned short length, unsigned short col, unsigned short row, char attributes )
