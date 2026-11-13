@@ -1,0 +1,4304 @@
+// Tests of the subsystems with the real sources and a fake of Orbiter (see OrbiterFake.h). Build and run with tests\run_tests.ps1 -Suite harness.
+#include "Shuttle.h"
+#include <PIDControl.h>
+#include "../check.h"
+#include "../../OV/PDRSLogic.h"
+#include "../../OV/EPSLines.h"
+#include "../../OV/dps/Software/GNC/OMSBurnSoftware.h"
+#include "../../OV/dps/Software/GNC/OrbitDAP.h"
+#include "../../OV/dps/Software/COMPOOL.h"
+#include "../../OV/APUModel.h"
+#include "../../OV/dps/SimpleMDM.h"
+#include "../../OV/dps/MasterTimingUnit.h"
+#include "../../OV/vc/vc_defs.h"
+#include "../../OV/EPSItems.h"
+#include "../../OV/RCSJets.h"
+#include "../../OV/oms/OMSTVCLoop.h"
+#include "../../OV/LaunchRecord.h"
+#include "../../OV/SSVOptions.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <csignal>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <process.h>
+#ifdef __SANITIZE_ADDRESS__
+extern "C" void __sanitizer_print_stack_trace( void );
+#endif
+
+using fake::Shuttle;
+
+namespace
+{
+	// lines of the bundles of discretes of the arm (the panels A8, A18 and the hand controllers of the cabin write them)
+	constexpr const char* B_RMS = "RMS";
+	constexpr const char* B_PANEL = "RMS_PANEL";
+	constexpr const char* B_MODE = "RMS_MODE";
+	constexpr const char* B_JOINT = "RMS_SINGLE_JOINT";
+	constexpr const char* B_DATA = "RMS_DATA";
+	constexpr unsigned short L_RMS_SELECT = 6;
+	constexpr unsigned short L_BRAKES_ON = 0;
+	constexpr unsigned short L_POWER_PRIMARY = 4;
+	constexpr unsigned short L_POWER_OFF = 6;
+	constexpr unsigned short L_MODE_DIRECT = 10;
+	constexpr unsigned short L_DIRECT_PLUS = 8;
+	constexpr unsigned short L_DIRECT_MINUS = 9;
+	constexpr int SHOULDER_PITCH = 1;
+	constexpr double DATA_FULL_SCALE = 9999.0;// [deg] of the 5 V of the line of the joint angle (RMS_DATA)
+	constexpr double DATA_VOLTS = 5.0;
+
+	// the vernier rate of the shoulder pitch in DIRECT (RMS_JOINT_VERN_ROTATION_SPEEDS of RMS.cpp, PL ID 0), [deg/s]
+	constexpr double VERNIER_RATE_SHOULDER_PITCH = 0.42;
+
+	/** The angle of a joint [deg], as the arm publishes it on the bundle for the displays. */
+	double Angle( const Shuttle& s, int joint )
+	{
+		return s.Get( B_DATA, (unsigned short)joint ) * DATA_FULL_SCALE / DATA_VOLTS;
+	}
+
+	/** An arm with power, released from the cradles (MRL open) and in orbit, in DIRECT with the shoulder pitch selected. */
+	RMS* ArmInDirect( Shuttle& s )
+	{
+		RMS* rms = s.AddRMS();
+		s.Realize();// (the latches of the MPM are open by default: MPM_LATCHES 1 1 1)
+		s.Set( B_RMS, L_RMS_SELECT, true );
+		s.Set( B_PANEL, L_POWER_PRIMARY, true );
+		s.Set( B_MODE, L_MODE_DIRECT, true );
+		s.Set( B_JOINT, SHOULDER_PITCH, true );
+		s.Run( 2.0 );// the step in which the arm sees the open latches
+		return rms;
+	}
+}
+
+static void test_rms_realize( void )
+{
+	Shuttle s;
+	RMS* rms = s.AddRMS();
+	s.Realize();
+	CHECK( rms != NULL );
+	CHECK( s.Bundle( B_PANEL ) != NULL );
+	CHECK( s.Bundle( B_DATA ) != NULL );
+	CHECK( s.Bundle( B_JOINT ) != NULL );
+	CHECK( s.Bundle( B_MODE ) != NULL );
+	// a stowed arm: all the joints at zero
+	s.Run( 1.0 );
+	for (int i = 0; i < 6; i++) CHECK_NEAR( Angle( s, i ), 0.0, 1.0e-6 );
+}
+
+// DIRECT needs the BRAKES switch ON (PDRS Malfunction Workbook, 3.1.2): with the brakes off the arm does not move, and the log says so once
+static void test_rms_direct_needs_brakes( void )
+{
+	Shuttle s;
+	ArmInDirect( s );
+	s.Set( B_JOINT, L_DIRECT_PLUS, true );
+	s.Run( 5.0 );
+	CHECK_NEAR( Angle( s, SHOULDER_PITCH ), 0.0, 1.0e-6 );
+	int lines = 0;
+	for (const std::string& l : fake::Log()) if (l.find( "DIRECT DRIVE with the BRAKES switch OFF" ) != std::string::npos) lines++;
+	CHECK( lines == 1 );
+
+	// brakes on: the joint runs at the vernier rate (the first steps accelerate it)
+	s.Set( B_PANEL, L_BRAKES_ON, true );
+	s.Run( 5.0 );
+	const double a = Angle( s, SHOULDER_PITCH );
+	CHECK( a > 0.5 * VERNIER_RATE_SHOULDER_PITCH * 5.0 );
+	CHECK( a <= (VERNIER_RATE_SHOULDER_PITCH * 5.0) + 1.0e-6 );
+
+	// the other direction brings it back
+	s.Set( B_JOINT, L_DIRECT_PLUS, false );
+	s.Set( B_JOINT, L_DIRECT_MINUS, true );
+	s.Run( 5.0 );
+	CHECK( Angle( s, SHOULDER_PITCH ) < a );
+}
+
+// no power (the arm is not selected, or the switch is OFF): the arm does not move and it does not answer
+static void test_rms_unpowered_does_not_move( void )
+{
+	Shuttle s;
+	ArmInDirect( s );
+	s.Set( B_PANEL, L_BRAKES_ON, true );
+	s.Set( B_JOINT, L_DIRECT_PLUS, true );
+
+	s.Set( B_RMS, L_RMS_SELECT, false );// not selected
+	s.Run( 3.0 );
+	CHECK_NEAR( Angle( s, SHOULDER_PITCH ), 0.0, 1.0e-6 );
+
+	s.Set( B_RMS, L_RMS_SELECT, true );
+	s.Set( B_PANEL, L_POWER_OFF, true );// selected, but the power switch is OFF
+	s.Run( 3.0 );
+	CHECK_NEAR( Angle( s, SHOULDER_PITCH ), 0.0, 1.0e-6 );
+
+	s.Set( B_PANEL, L_POWER_OFF, false );// with power it moves
+	s.Run( 3.0 );
+	CHECK( Angle( s, SHOULDER_PITCH ) > 0.1 );
+}
+
+// the arm does not move in the gravity of the launch (the shuttle is not in orbit)
+static void test_rms_gravity_blocks_motion( void )
+{
+	Shuttle s;
+	RMS* rms = ArmInDirect( s );
+	s.Set( B_PANEL, L_BRAKES_ON, true );
+	s.Set( B_JOINT, L_DIRECT_PLUS, true );
+	CHECK( rms->Movable() );
+
+	fake::SetFlightState( s.sts, fake::STATE_PRELAUNCH );
+	CHECK( !rms->Movable() );
+	s.Run( 3.0 );
+	CHECK_NEAR( Angle( s, SHOULDER_PITCH ), 0.0, 1.0e-6 );
+
+	fake::SetFlightState( s.sts, fake::STATE_ORBITER );
+	CHECK( rms->Movable() );
+	s.Run( 3.0 );
+	CHECK( Angle( s, SHOULDER_PITCH ) > 0.1 );
+}
+
+// ---- the computer supported modes (the software of the GPC for the arm runs in the stand through pdrs::RunCycle)
+
+namespace
+{
+	constexpr const char* B_HC = "RMS_HC_INPUT";
+	constexpr unsigned short L_THC_X = 3;// translation hand controller, first axis
+	constexpr unsigned short L_MODE_END_EFF = 6;
+	constexpr unsigned short L_ENTER = 3;
+	constexpr unsigned short L_EE_POS_X = 6, L_EE_POS_Y = 7, L_EE_POS_Z = 8;// RMS_DATA, volts
+	constexpr float THC_FULL = 5.0f;
+
+	/** Position of the end effector as the arm publishes it for the displays [V on the lines of RMS_DATA]. */
+	VECTOR3 EEPosition( const Shuttle& s )
+	{
+		return _V( s.Get( B_DATA, L_EE_POS_X ), s.Get( B_DATA, L_EE_POS_Y ), s.Get( B_DATA, L_EE_POS_Z ) );
+	}
+
+	/** An arm out of the cradle with power, in END EFF accepted with ENTER; the hand controllers at zero. */
+	RMS* ArmInEndEff( Shuttle& s, bool withSoftware )
+	{
+		RMS* rms = s.AddRMS();
+		rms->OnParseLine( "ANGLES 0 40 -80 40 0 0" );
+		s.Realize();
+		if (withSoftware) s.AddGpcSoftware();
+		s.Set( B_RMS, L_RMS_SELECT, true );
+		s.Set( B_PANEL, L_POWER_PRIMARY, true );
+		s.Set( B_MODE, L_MODE_END_EFF, true );
+		s.Run( 1.0 );
+		s.Set( B_PANEL, L_ENTER, true );// ENTER accepts the mode
+		s.Run( 1.0 );
+		s.Set( B_PANEL, L_ENTER, false );
+		s.Run( 1.0 );
+		return rms;
+	}
+}
+
+// the translation hand controller moves the end effector in END EFF, and it stops when the controller returns to zero
+static void test_rms_end_eff_translation_via_gpc( void )
+{
+	Shuttle s;
+	ArmInEndEff( s, true );
+	const VECTOR3 p0 = EEPosition( s );
+	s.Bundle( B_HC )->SetDiscrete( L_THC_X, THC_FULL );
+	s.Run( 5.0 );
+	const VECTOR3 p1 = EEPosition( s );
+	CHECK( length( p1 - p0 ) > 1.0e-3 );
+
+	s.Bundle( B_HC )->SetDiscrete( L_THC_X, 0.0f );
+	s.Run( 3.0 );
+	const VECTOR3 p2 = EEPosition( s );
+	s.Run( 3.0 );
+	const VECTOR3 p3 = EEPosition( s );
+	CHECK( length( p3 - p2 ) < 1.0e-4 );
+}
+
+// without the software of the GPC only DIRECT and BACKUP work: END EFF does not move the arm
+static void test_rms_computer_modes_need_the_gpc_software( void )
+{
+	Shuttle s;
+	RMS* rms = ArmInEndEff( s, false );
+	CHECK( !rms->UsingGpc() );
+	const VECTOR3 p0 = EEPosition( s );
+	s.Bundle( B_HC )->SetDiscrete( L_THC_X, THC_FULL );
+	s.Run( 5.0 );
+	CHECK( length( EEPosition( s ) - p0 ) < 1.0e-6 );
+}
+
+// ---- the payload
+
+namespace
+{
+	constexpr const char* B_EE = "RMS_EE";
+	constexpr unsigned short L_EE_GRAPPLE = 0, L_EE_RELEASE = 1, L_EE_AUTO = 2, L_EE_MAN = 3;
+	constexpr double PAYLOAD_MASS = 3000.0;// [kg]
+	constexpr double EE_CLOSE_TIME_S = 6.0;// the snare takes 2.5 s (RMS_GRAPPLE_SPEED), with a margin
+
+	/** The index of an option of the settings of the vessel by its key. */
+	void SetOption( Shuttle& s, const char* key, double value )
+	{
+		const int i = settings::FindKey( key );
+		s.sts->GetOptions()->Set( i, value );
+	}
+}
+
+// the arm grapples a payload that is at the end effector, holds it (it is attached to the orbiter), and releases it
+static void test_rms_grapples_and_releases_payload( void )
+{
+	Shuttle s;
+	RMS* rms = ArmInDirect( s );
+	VESSEL* payload = s.AddPayload( "TESTSAT", PAYLOAD_MASS );
+	CHECK( s.sts->GetAttachmentStatus( rms->GetEEAttachment() ) == NULL );
+
+	// in manual: GRAPPLE closes the snare
+	s.Set( B_EE, L_EE_MAN, true );
+	s.Set( B_EE, L_EE_GRAPPLE, true );
+	s.Run( EE_CLOSE_TIME_S );
+	s.Set( B_EE, L_EE_GRAPPLE, false );
+	s.Run( 1.0 );
+	CHECK( s.sts->GetAttachmentStatus( rms->GetEEAttachment() ) == fake::Handle( payload ) );
+	CHECK( fake::LogContains( "attaching TESTSAT" ) );
+	massprops::Point arm, armStowed, held;
+	rms->GetMassPoints( arm, armStowed, held );
+	CHECK_NEAR( held.m, PAYLOAD_MASS, 1.0e-6 );
+
+	// RELEASE opens it
+	s.Set( B_EE, L_EE_RELEASE, true );
+	s.Run( EE_CLOSE_TIME_S );
+	CHECK( s.sts->GetAttachmentStatus( rms->GetEEAttachment() ) == NULL );
+	CHECK( fake::LogContains( "releasing TESTSAT" ) );
+	rms->GetMassPoints( arm, armStowed, held );
+	CHECK_NEAR( held.m, 0.0, 1.0e-6 );
+}
+
+// a payload that is out of reach (not at the end effector) is not grappled
+static void test_rms_does_not_grapple_distant_payload( void )
+{
+	Shuttle s;
+	RMS* rms = ArmInDirect( s );
+	VESSEL* payload = s.AddPayload( "FARSAT", PAYLOAD_MASS );
+	fake::Data( payload ).gpos = fake::Data( payload ).gpos + _V( 0.0, 0.0, 5.0 );// 5 m from the fixture (the arm reaches about 0.3 m)
+	s.Set( B_EE, L_EE_MAN, true );
+	s.Set( B_EE, L_EE_GRAPPLE, true );
+	s.Run( EE_CLOSE_TIME_S );
+	CHECK( s.sts->GetAttachmentStatus( rms->GetEEAttachment() ) == NULL );
+	CHECK( fake::LogContains( "Can't find payload" ) );
+}
+
+// the arm pushes the orbiter when it moves a payload (option RMSReaction): the force of the payload that is accelerated is applied to the vessel, and nothing without motion
+static void test_rms_reaction_force_on_orbiter( void )
+{
+	Shuttle s;
+	SetOption( s, "RMSReaction", 1.0 );
+	RMS* rms = ArmInDirect( s );
+	s.AddPayload( "TESTSAT", PAYLOAD_MASS );
+	s.Set( B_EE, L_EE_MAN, true );
+	s.Set( B_EE, L_EE_GRAPPLE, true );
+	s.Run( EE_CLOSE_TIME_S );
+	s.Set( B_EE, L_EE_GRAPPLE, false );
+	s.Run( 2.0 );
+	CHECK( s.sts->GetAttachmentStatus( rms->GetEEAttachment() ) != NULL );
+
+	auto maxForce = [&s]() {
+		double m = 0.0;
+		for (const fake::Force& f : fake::Data( s.sts ).forces) m = (std::max)( m, length( f.force ) );
+		return m;
+	};
+	// at rest the force is zero (the first steps after the grapple settle the estimate)
+	s.Run( 3.0 );
+	fake::Data( s.sts ).forces.clear();
+	s.Run( 2.0 );
+	CHECK_NEAR( maxForce(), 0.0, 1.0e-3 );
+
+	// the arm moves the payload: the shoulder pitch in DIRECT (brakes on)
+	s.Set( B_PANEL, L_BRAKES_ON, true );
+	s.Set( B_JOINT, L_DIRECT_PLUS, true );
+	fake::Data( s.sts ).forces.clear();
+	s.Run( 6.0 );
+	CHECK( Angle( s, SHOULDER_PITCH ) > 0.5 );
+	CHECK( maxForce() > 0.0 );
+}
+
+// ---- the scenario: what the director saves and loads (the same flow as clbkSaveState and clbkLoadStateEx of the vessel)
+
+namespace
+{
+	/** The text of the scenario that the director saves. */
+	std::string SaveScenario( Shuttle& s )
+	{
+		fake::File f;
+		s.director->SaveState( &f );
+		return f.text;
+	}
+
+	/** Loads a scenario text in the subsystems (the lines outside the subsystems are ignored). */
+	void LoadScenario( Shuttle& s, const std::string& text )
+	{
+		fake::File f;
+		f.text = text;
+		char* line;
+		while (oapiReadScenario_nextline( &f, line )) s.director->ParseScenarioLine( &f, line );
+	}
+}
+
+// the heat of the electrical system is saved and loaded: the excess temperature of the stack and the temperature of the regulator of a fuel cell, the temperature of every cable and its flags
+// (smoke, fire, burnt through: a burnt cable stays open)
+static void test_eps_heat_roundtrip( void )
+{
+	constexpr const char* FC_LINE = "FC 0 1 3000.0 100.0000 2.00000 0.25000 2.25000 0 0.0 70.00 204.00 0.0 35.50 41.25";
+	constexpr const char* CABLES_LINE = "CABLES 25.0:000 310.5:100 520.0:110 812.0:111 25.0:000 25.0:000 25.0:000 25.0:000 25.0:000 25.0:000 25.0:000 25.0:000 25.0:000 25.0:000 25.0:000";
+	std::string saved;
+	{
+		Shuttle a;
+		a.AddSystems();
+		eps::PowerSystem* e = a.AddEPS();
+		e->OnParseLine( FC_LINE );
+		e->OnParseLine( CABLES_LINE );
+		a.Realize();
+		saved = SaveScenario( a );
+	}
+	CHECK( saved.find( "35.50 41.25" ) != std::string::npos );
+	CHECK( saved.find( "310.5:100 520.0:110 812.0:111" ) != std::string::npos );
+	{
+		Shuttle b;
+		b.AddSystems();
+		eps::PowerSystem* e = b.AddEPS();
+		LoadScenario( b, saved );
+		b.Realize();
+		const epsmodel::Eps& m = e->Model();
+		CHECK_NEAR( m.fc[0].overheatF, 35.5, 1.0e-6 );
+		CHECK_NEAR( m.fc[0].regT, 41.25, 1.0e-6 );
+		CHECK_NEAR( m.br[1].tempC, 310.5, 1.0e-6 );
+		CHECK( m.br[1].smoke && !m.br[1].fire && !m.br[1].burnt );
+		CHECK( m.br[2].smoke && m.br[2].fire && !m.br[2].burnt );
+		CHECK( m.br[3].burnt && !m.br[3].closed );// a burnt cable stays open
+		CHECK( m.br[1].rTemp > 1.0 );
+		// and it is saved again as it was
+		const std::string again = SaveScenario( b );
+		CHECK( again.find( "35.50 41.25" ) != std::string::npos );
+		CHECK( again.find( "310.5:100 520.0:110 812.0:111" ) != std::string::npos );
+	}
+}
+
+// what is saved is what is loaded: the angles of the joints, the faults, the shoulder brace, the grapple
+static void test_rms_scenario_roundtrip( void )
+{
+	std::string saved;
+	double angles[6];
+	{
+		Shuttle a;
+		RMS* rms = a.AddRMS();
+		rms->OnParseLine( "ANGLES 10 20 -30 15 -5 40" );
+		rms->OnParseLine( "JOINT_FAULT 2 1 -1" );
+		rms->OnParseLine( "SHOULDER_BRACE 0.25" );
+		a.Realize();
+		a.Run( 1.0 );
+		for (int i = 0; i < 6; i++) angles[i] = Angle( a, i );
+		saved = SaveScenario( a );
+	}
+	CHECK( saved.find( "@SUBSYSTEM PORT_RMS" ) != std::string::npos );
+	CHECK( saved.find( "JOINT_FAULT 2 1 -1" ) != std::string::npos );
+	CHECK( saved.find( "SHOULDER_BRACE 0.25" ) != std::string::npos );
+
+	Shuttle b;
+	b.AddRMS();
+	LoadScenario( b, saved );
+	b.Realize();
+	b.Run( 1.0 );
+	for (int i = 0; i < 6; i++) CHECK_NEAR( Angle( b, i ), angles[i], 1.0e-3 );
+	CHECK( fabs( angles[SHOULDER_PITCH] ) > 1.0 );// (the joints are not at zero: the comparison means something)
+	// a second save is the same text
+	CHECK( SaveScenario( b ) == saved );
+}
+
+// SPEC 94 and DISP 95 of the GPC software survive the save and the load (the arm hands them to the software when it starts)
+static void test_rms_pdrs_displays_survive_reload( void )
+{
+	// the defaults are not what the test enters
+	CHECK( pdrs::DefaultControl().softstop_ena );
+	CHECK( pdrs::DefaultControl().autobrake_ena );
+
+	std::string saved;
+	{
+		Shuttle a;
+		RMS* rms = a.AddRMS();
+		a.Realize();
+		pdrs::Logic logic;
+		rms->SetGpcLogic( &logic );
+		CHECK( rms->UsingGpc() );
+		CHECK( logic.ItemInput( 8, "" ) );// SOFT STOP INH
+		CHECK( logic.ItemInput( 10, "" ) );// AUTO BRAKE INH
+		saved = SaveScenario( a );
+		rms->SetGpcLogic( NULL );
+	}
+	CHECK( saved.find( "PDRS_SPEC94" ) != std::string::npos );
+	CHECK( saved.find( "PDRS_DISP95" ) != std::string::npos );
+
+	Shuttle b;
+	RMS* rms = b.AddRMS();
+	LoadScenario( b, saved );
+	b.Realize();
+	pdrs::Logic logic;
+	rms->SetGpcLogic( &logic );
+	CHECK( !logic.GetControl().softstop_ena );
+	CHECK( !logic.GetControl().autobrake_ena );
+	rms->SetGpcLogic( NULL );
+}
+
+// after the jettison the orbiter is lighter by the mass of the arm, and the stowed arm does not count in the center of mass
+static void test_rms_jettison_mass( void )
+{
+	Shuttle s;
+	RMS* rms = s.AddRMS();
+	s.Realize();
+	const double before = rms->GetSubsystemMass();
+	massprops::Point arm, armStowed, payload;
+	rms->GetMassPoints( arm, armStowed, payload );
+	CHECK_NEAR( armStowed.m, -massprops::ARM_MASS, 1.0e-9 );
+
+	rms->OnParseLine( "PYRO_STATE 0 0 0 0 0 0 0 0 1" );// jettisoned
+	CHECK_NEAR( before - rms->GetSubsystemMass(), massprops::ARM_MASS, 1.0e-9 );
+	rms->GetMassPoints( arm, armStowed, payload );
+	CHECK_NEAR( armStowed.m, 0.0, 1.0e-9 );
+	CHECK( !rms->Movable() );
+}
+
+// ---- the electrical power system
+
+// the network is solved in every step; what is saved is what is loaded
+static void test_eps_runs_and_roundtrips( void )
+{
+	std::string saved;
+	{
+		Shuttle a;
+		eps::PowerSystem* e = a.AddEPS();
+		a.Realize();
+		a.Run( 5.0 );
+		CHECK( e->Model().converged );
+		saved = SaveScenario( a );
+	}
+	CHECK( saved.find( "@SUBSYSTEM EPS" ) != std::string::npos );
+
+	Shuttle b;
+	b.AddEPS();
+	LoadScenario( b, saved );
+	CHECK( SaveScenario( b ) == saved );
+}
+
+// a switch of the panel R1 writes one event to the log of the electrical power system when it is operated (not in every step)
+static void test_eps_logs_switch_events_once( void )
+{
+	Shuttle s;
+	s.AddSystems();
+	s.AddEPS();
+	s.Realize();
+	s.Run( 1.0 );
+	char bundle[32];
+	const int line = epslines::SW_FCBUS_ON;// FC/MAIN BUS A, up
+	sprintf_s( bundle, sizeof( bundle ), "%s%d", epslines::SW_BUNDLE_NAME, line / epslines::LINES_PER_BUNDLE );
+	const unsigned short l = (unsigned short)(line % epslines::LINES_PER_BUNDLE);
+	s.Set( bundle, l, true );
+	s.Run( 3.0 );
+	s.Set( bundle, l, false );
+	s.Run( 3.0 );
+	int on = 0, converge = 0;
+	for (const std::string& e : fake::FlightLogLines( "eps" ))
+	{
+		if (e.find( "SWITCH FC/MAIN BUS A ON" ) != std::string::npos) on++;
+		if (e.find( "did not converge" ) != std::string::npos) converge++;
+	}
+	CHECK( on == 1 );
+	CHECK( converge <= 1 );
+}
+
+namespace
+{
+	/** A switch of the panel R1 by its line of epslines::SwitchLine. */
+	void EpsSwitch( const Shuttle& s, int line, bool on )
+	{
+		char bundle[32];
+		sprintf_s( bundle, sizeof( bundle ), "%s%d", epslines::SW_BUNDLE_NAME, epslines::BundleOf( line ) );
+		s.Set( bundle, (unsigned short)epslines::LineOf( line ), on );
+	}
+
+	constexpr double FC_START_HOLD_S = 8.0;// the lever stays up until the coolant pump has its pressure (the log says how long: loads::START_HOLD)
+	constexpr double FC_SETTLE_S = 30.0;
+}
+
+// the vessel starts with the three fuel cells on their buses: the cells burn reactants from the tanks of the PRSD; FC/MAIN BUS OFF of one cell kills its bus only,
+// and the cell that is stopped and started again (the lever up for the time of the start) comes back
+static void test_eps_fuel_cells_feed_the_buses_and_use_reactants( void )
+{
+	Shuttle s;
+	s.AddSystems();
+	eps::PowerSystem* e = s.AddEPS();
+	s.Realize();
+	s.Run( FC_SETTLE_S );
+	for (int n = epsmodel::N_MNA; n <= epsmodel::N_MNC; n++) CHECK( e->BusPowered( n ) );
+	CHECK( e->Model().converged );
+
+	const double m0 = s.prsd()->GetSubsystemMass();
+	s.Run( 120.0 );
+	CHECK( s.prsd()->GetSubsystemMass() < m0 );// the cells burn reactants
+
+	EpsSwitch( s, epslines::SW_FCBUS_OFF, true );// FC/MAIN BUS A OFF
+	s.Run( 2.0 );
+	EpsSwitch( s, epslines::SW_FCBUS_OFF, false );
+	s.Run( 5.0 );
+	CHECK( !e->BusPowered( epsmodel::N_MNA ) );
+	CHECK( e->BusPowered( epsmodel::N_MNB ) );
+	CHECK( e->BusPowered( epsmodel::N_MNC ) );
+
+	EpsSwitch( s, epslines::SW_FCBUS_ON, true );
+	s.Run( 2.0 );
+	EpsSwitch( s, epslines::SW_FCBUS_ON, false );
+	s.Run( 5.0 );
+	CHECK( e->BusPowered( epsmodel::N_MNA ) );// the cell is still running: the bus is back
+
+	// stop the cell A and start it again
+	EpsSwitch( s, epslines::SW_FC_STOP, true );
+	s.Run( 2.0 );
+	EpsSwitch( s, epslines::SW_FC_STOP, false );
+	s.Run( 5.0 );
+	CHECK( !e->BusPowered( epsmodel::N_MNA ) );
+	EpsSwitch( s, epslines::SW_FC_START, true );
+	s.Run( FC_START_HOLD_S );
+	EpsSwitch( s, epslines::SW_FC_START, false );
+	s.Run( FC_SETTLE_S );
+	CHECK( e->BusPowered( epsmodel::N_MNA ) );
+}
+
+namespace
+{
+	struct MissionBalance
+	{
+		double kwh;// energy of the cells
+		double lossKwh, loadKwh;// energy lost in the feeders and the branches, and used by the loads
+		double o2, h2, water;// [lb] used by the cells
+		bool tanksNotEmpty;
+	};
+
+	/** The vessel on orbit with its loads and the three cells running for the time asked, in steps of the length asked (the network does not depend on the step). */
+	MissionBalance RunMission( double seconds, double step )
+	{
+		Shuttle s;
+		s.AddSystems();
+		eps::PowerSystem* e = s.AddEPS();
+		s.Realize();
+		s.Run( FC_SETTLE_S );
+		double joules = 0.0, lossJoules = 0.0, loadJoules = 0.0;
+		for (double t = 0.0; t < seconds; t += step)
+		{
+			s.Step( step );
+			joules += e->Model().GeneratedPower() * step;
+			lossJoules += (e->Model().FeederLoss() + e->Model().BranchLoss()) * step;
+			loadJoules += e->Model().LoadPower() * step;
+		}
+		MissionBalance b = {joules / 3.6e6, lossJoules / 3.6e6, loadJoules / 3.6e6, 0.0, 0.0, 0.0, s.prsd()->HasReactants()};
+		for (int c = 0; c < 3; c++)
+		{
+			b.o2 += e->Model().fc[c].o2Used;
+			b.h2 += e->Model().fc[c].h2Used;
+			b.water += e->Model().fc[c].waterMade;
+		}
+		return b;
+	}
+}
+
+// the fuel cells over a mission of 12 days on orbit (the energy, the mean power and the reactants of the vessel with its loads): the reactants follow the chemistry (oxygen to hydrogen 7.94
+// by mass, the water made is their sum) and the use per kWh is the one of the planning of the flights (Spacelab 1, NTRS 19760025144 4.1: 0.089-0.091 lb of hydrogen per kWh; STS-101: 0.086);
+// the reactants of the five tank sets are enough, and the result does not depend on the step of the simulation
+static void test_eps_energy_and_reactants_over_a_mission( void )
+{
+	constexpr double MISSION_S = 12.0 * 86400.0;
+	constexpr double H2_PER_KWH_MIN = 0.080, H2_PER_KWH_MAX = 0.105;// [lb/kWh] the planning value 0.09 and the model with the voltage of the cells under load
+	constexpr double O2_TO_H2 = 7.937;// [-] 15.999 / (2 * 1.008) by mass
+	constexpr double MEAN_KW_MIN = 8.0, MEAN_KW_MAX = 20.0;// the vessel on orbit with all its loads (the real flights: 12-16 kW)
+	constexpr double STEP_INVARIANCE = 0.01;// [-] the energy of two days in steps of 10 s and of 120 s
+	constexpr double LOSS_SHARE_MIN = 0.025, LOSS_SHARE_MAX = 0.065;// of the energy of the loads
+	const MissionBalance b = RunMission( MISSION_S, 30.0 );
+	const double meanKw = b.kwh / (MISSION_S / 3600.0);
+	CHECK( (meanKw > MEAN_KW_MIN) && (meanKw < MEAN_KW_MAX) );
+	// the line losses: 5 percent of the energy of the loads in the real vehicle (Spacelab 1, NTRS 19760025144 table 4.1: 193 kWh of 3527 kWh at the load bus); the model has the cables of the DC feeders
+	// (the 1.4 V of a feeder at its design current gives 3.4 percent), and not the AC cables behind the inverters (the rest of the real figure)
+	const double lossShare = b.lossKwh / b.loadKwh;
+	CHECK( (lossShare > LOSS_SHARE_MIN) && (lossShare < LOSS_SHARE_MAX) );
+	CHECK( (b.h2 / b.kwh > H2_PER_KWH_MIN) && (b.h2 / b.kwh < H2_PER_KWH_MAX) );
+	CHECK_NEAR( b.o2 / b.h2, O2_TO_H2, O2_TO_H2 * 0.01 );
+	CHECK_NEAR( b.water, b.o2 + b.h2, (b.o2 + b.h2) * 0.01 );
+	CHECK( b.tanksNotEmpty );
+	const MissionBalance fine = RunMission( 2.0 * 86400.0, 10.0 ), coarse = RunMission( 2.0 * 86400.0, 120.0 );
+	CHECK_NEAR( fine.kwh, coarse.kwh, fine.kwh * STEP_INVARIANCE );
+	CHECK_NEAR( fine.h2, coarse.h2, fine.h2 * STEP_INVARIANCE );
+}
+
+namespace
+{
+	std::vector<std::string> SplitLines( const std::string& text )
+	{
+		std::vector<std::string> lines;
+		size_t pos = 0;
+		while (pos < text.size())
+		{
+			size_t end = text.find( '\n', pos );
+			if (end == std::string::npos) end = text.size();
+			lines.push_back( text.substr( pos, end - pos ) );
+			pos = end + 1;
+		}
+		return lines;
+	}
+}
+
+// the state of all the subsystems of the vessel after a minute of running is saved and loaded: what is loaded is saved again as it was (a subsystem that loses a value
+// in the scenario, or writes a value that it does not read, fails here)
+static void test_vessel_state_roundtrip( void )
+{
+	std::string saved;
+	{
+		Shuttle a;
+		a.AddVessel();
+		a.Realize();
+		a.Run( 60.0 );
+		saved = SaveScenario( a );
+	}
+	CHECK( saved.size() > 1000 );
+	Shuttle b;
+	b.AddVessel();
+	LoadScenario( b, saved );
+	const std::string again = SaveScenario( b );
+	const std::vector<std::string> before = SplitLines( saved ), after = SplitLines( again );
+	CHECK( before.size() == after.size() );
+	int different = 0;
+	for (size_t i = 0; (i < before.size()) && (i < after.size()); i++)
+	{
+		if (before[i] == after[i]) continue;
+		if (different++ < 10) printf( "  line %d: [%s] saved, [%s] after loading\n", (int)i, before[i].c_str(), after[i].c_str() );
+	}
+	CHECK( different == 0 );
+}
+
+namespace
+{
+	/**
+	 * True if a line of the log of Orbiter says that a scenario has the state of a subsystem that this vessel does not have: the stand makes the subsystems that every mission has (the
+	 * defaults of the mission), and a scenario of a mission with an arm, a docking system or a payload has the state of the subsystems that the mission file adds.
+	 */
+	bool MissionSubsystemNotFound( const std::string& line )
+	{
+		static const char* const MISSION_SUBSYSTEMS[] = {"PORT_RMS", "STBD_MPM_PL", "ODS", "TunnelAdapterAssembly", "DeployedAssembly", "ElectronicsAssembly1", "ElectronicsAssembly2", "DragChute",
+			"InternalAirlock", "ASE_IUS", "CISS", "SPDS", "Payload_Latch_", "Engine"};
+		if (line.find( "not found during scenario loading" ) == std::string::npos) return false;
+		for (const char* name : MISSION_SUBSYSTEMS)
+			if (line.find( std::string( "Subsystem " ) + name ) != std::string::npos) return true;
+		return false;
+	}
+}
+
+// every scenario of the repository loads in the subsystems of the vessel (the lines of the subsystems are read as the game reads them) and the vessel runs for 30 s: no NaN in the buses of
+// the electrical power system, no error in the log of Orbiter, the network of the electrical power system has a solution in every step
+static void test_all_scenarios_load_and_run( void )
+{
+	constexpr double RUN_S = 30.0;
+	constexpr int MIN_SCENARIOS = 40;
+	CHECK( g_root != NULL );// the root of the repository is the argument of the program (run_tests.ps1 gives it)
+	if (g_root == NULL) return;
+	const std::filesystem::path folder = std::filesystem::path( g_root ) / "Scenarios";
+	int loaded = 0;
+	std::error_code ec;
+	std::vector<std::filesystem::path> files;
+	for (const auto& entry : std::filesystem::recursive_directory_iterator( folder, ec ))
+		if (entry.is_regular_file() && (entry.path().extension() == ".scn")) files.push_back( entry.path() );
+	for (const std::filesystem::path& file : files)
+	{
+		std::ifstream in( file, std::ios::binary );
+		std::string text( (std::istreambuf_iterator<char>( in )), std::istreambuf_iterator<char>() );
+		text.erase( std::remove( text.begin(), text.end(), '\r' ), text.end() );// Orbiter reads the lines of a file with CRLF without the CR
+		if (text.find( "@SUBSYSTEM" ) == std::string::npos) continue;// a scenario without the state of the vessel
+		Shuttle s;
+		s.AddVessel();
+		LoadScenario( s, text );
+		s.Realize();
+		s.Run( RUN_S );
+		loaded++;
+		const eps::PowerSystem* power = dynamic_cast<eps::PowerSystem*>(s.director->GetSubsystemByName( "EPS" ));
+		CHECK( power != NULL );
+		if (power == NULL) continue;
+		bool finite = true;
+		for (int n = 0; n < epsmodel::NODE_COUNT; n++) finite = finite && std::isfinite( power->BusVoltage( n ) );
+		bool errors = false;
+		for (const std::string& l : fake::Log())
+		{
+			if (l.find( "[ERROR]" ) == std::string::npos) continue;
+			if (MissionSubsystemNotFound( l )) continue;
+			if (!errors) printf( "  scenario %s: %s\n", file.filename().string().c_str(), l.c_str() );
+			errors = true;
+		}
+		bool diverged = false;
+		for (const std::string& l : fake::FlightLogLines( "eps" )) diverged = diverged || (l.find( "did not converge" ) != std::string::npos);
+		if (!finite || errors || diverged) printf( "  scenario %s: finite %d, errors in the log %d, network without a solution %d\n", file.filename().string().c_str(), finite, errors, diverged );
+		CHECK( finite );
+		CHECK( !errors );
+		CHECK( !diverged );
+	}
+	CHECK( loaded >= MIN_SCENARIOS );
+}
+
+// the time of a step of all the subsystems of the vessel (the budget of a frame: the subsystems must not take the frame rate away): with every system on, then with the switches of the panel R1
+// operated all the time (the network of the electrical power system has to be solved again after each operation). The limit is large (the build with the AddressSanitizer is several times slower
+// and the stand has no Orbiter); the time is printed to see a change
+static void test_step_time_of_the_vessel( void )
+{
+	constexpr int STEPS = 2000;
+	constexpr double STEP_S = 0.05;
+	constexpr double LIMIT_MS = 5.0;// [ms] a step; a frame at 60 per second is 16.7 ms
+	Shuttle s;
+	s.AddVessel();
+	s.Realize();
+	s.Run( 5.0 );
+	auto ms = [&]( bool operate ) {
+		const auto t0 = std::chrono::steady_clock::now();
+		for (int i = 0; i < STEPS; i++)
+		{
+			if (operate && (i % 20 == 0)) EpsSwitch( s, (i / 20) % epslines::SW_LINES, ((i / 20) % 2) == 0 );
+			s.Step( STEP_S );
+		}
+		return std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - t0 ).count() / STEPS;
+	};
+	const double quiet = ms( false );
+	const double busy = ms( true );
+	printf( "  step of the vessel: %.3f ms (%.3f ms with a switch of the panel R1 every second)\n", quiet, busy );
+	CHECK( quiet < LIMIT_MS );
+	CHECK( busy < LIMIT_MS );
+}
+
+// the record of the liftoff for the Shuttle FDO MFD (LaunchRecord.h): the date and the time from the Modified Julian Date, and the file of the FDO (the time and the name of the vessel are set, the
+// rest of the file stays, the line ends are kept)
+static void test_launch_record_for_the_fdo( void )
+{
+	// the real liftoffs (the T0 of the files of the missions): STS-126 2008-11-15 00:55:39 (day 320 of a leap year), STS-1 1981-04-12 12:00:03, STS-31 1990-04-24 12:33:51;
+	// the last day of a leap year, and a time that rounds up to the midnight of the new year
+	struct Case { double mjd; int year, day, hour, minute; double second; };
+	const Case cases[] = {
+		{54785.03864583333, 2008, 320, 0, 55, 39.0},
+		{44706.50003472222, 1981, 102, 12, 0, 3.0},
+		{48005.523506944446, 1990, 114, 12, 33, 51.0},
+		{51909.5, 2000, 366, 12, 0, 0.0},
+		{51910.0 - 1.0e-12, 2001, 1, 0, 0, 0.0}};
+	for (const Case& c : cases)
+	{
+		const launchrecord::LaunchDate t = launchrecord::FromMjd( c.mjd );
+		CHECK( t.year == c.year );
+		CHECK( t.dayOfYear == c.day );
+		CHECK( t.hour == c.hour );
+		CHECK( t.minute == c.minute );
+		CHECK_NEAR( t.second, c.second, 0.005 );
+	}
+
+	// the file of the FDO of the mission with a plan: the date and the vessel are replaced at the top, the target and the table of the maneuvers stay
+	const std::string plan = "LAUNCHDATE0 1981\r\nLAUNCHDATE1 102\r\nLAUNCHDATE2 12\r\nLAUNCHDATE3 0\r\nLAUNCHDATE4 4\r\nSHUTTLE Columbia\r\nTARGET ISS\r\nNONSPHERICAL 1\r\nSTART_MCT\r\nOMS-2 6 8 1800.000000\r\nEND_MCT\r\n";
+	const launchrecord::LaunchDate sts31 = launchrecord::FromMjd( 48005.523506944446 );
+	const std::string expected = "LAUNCHDATE0 1990\r\nLAUNCHDATE1 114\r\nLAUNCHDATE2 12\r\nLAUNCHDATE3 33\r\nLAUNCHDATE4 51.00\r\nSHUTTLE Discovery\r\nTARGET ISS\r\nNONSPHERICAL 1\r\nSTART_MCT\r\nOMS-2 6 8 1800.000000\r\nEND_MCT\r\n";
+	CHECK( launchrecord::ApplyLaunch( plan, sts31, "Discovery" ) == expected );
+	CHECK( launchrecord::ApplyLaunch( expected, sts31, "Discovery" ) == expected );// again: the same file
+	std::string withoutName = expected;
+	withoutName.replace( withoutName.find( "SHUTTLE Discovery" ), 17, "SHUTTLE Columbia" );
+	CHECK( launchrecord::ApplyLaunch( withoutName, sts31, "" ) == withoutName );// no name: the old line stays
+	// a file with line ends of Unix keeps them; a new file has the line ends of Windows like the files of the FDO
+	std::string lf = plan;
+	for (size_t p = lf.find( "\r\n" ); p != std::string::npos; p = lf.find( "\r\n", p )) lf.erase( p, 1 );
+	CHECK( launchrecord::ApplyLaunch( lf, sts31, "Discovery" ).find( '\r' ) == std::string::npos );
+	CHECK( launchrecord::ApplyLaunch( "", sts31, "Discovery" ) == "LAUNCHDATE0 1990\r\nLAUNCHDATE1 114\r\nLAUNCHDATE2 12\r\nLAUNCHDATE3 33\r\nLAUNCHDATE4 51.00\r\nSHUTTLE Discovery\r\n" );
+
+	// the name of the file
+	CHECK( launchrecord::FdoFileName( "STS-31" ) == "./Config/MFD/ShuttleFDOMFD/STS-31.txt" );
+	CHECK( launchrecord::FdoFileName( "" ) == "./Config/MFD/ShuttleFDOMFD/LastLaunch.txt" );
+	CHECK( launchrecord::FdoFileName( "a/b\\c:d" ) == "./Config/MFD/ShuttleFDOMFD/a_b_c_d.txt" );
+
+	// the file on the disk: a new one, then the same one with the plan kept; no folder of the FDO: nothing is made
+	const std::filesystem::path folder = std::filesystem::temp_directory_path() / "ssv_launch_record_test";
+	std::error_code ec;
+	std::filesystem::remove_all( folder, ec );
+	CHECK( !launchrecord::WriteFdoFile( (folder / "STS-31.txt").string(), 48005.523506944446, "Discovery" ) );
+	CHECK( !std::filesystem::exists( folder / "STS-31.txt" ) );
+	std::filesystem::create_directories( folder, ec );
+	const std::string path = (folder / "STS-31.txt").string();
+	CHECK( launchrecord::WriteFdoFile( path, 48005.523506944446, "Discovery" ) );
+	{
+		std::ofstream out( path, std::ios::binary | std::ios::app );
+		out << "TARGET ISS\r\n";
+	}
+	CHECK( launchrecord::WriteFdoFile( path, 48005.523506944446 + 1.0, "Discovery" ) );// the next day
+	std::ifstream in( path, std::ios::binary );
+	const std::string text( (std::istreambuf_iterator<char>( in )), std::istreambuf_iterator<char>() );
+	CHECK( text == "LAUNCHDATE0 1990\r\nLAUNCHDATE1 115\r\nLAUNCHDATE2 12\r\nLAUNCHDATE3 33\r\nLAUNCHDATE4 51.00\r\nSHUTTLE Discovery\r\nTARGET ISS\r\n" );
+	in.close();
+	std::filesystem::remove_all( folder, ec );
+
+	// the file for the other add-ons
+	const std::string timeFile = (folder / "LaunchTime.txt").string();
+	std::filesystem::create_directories( folder, ec );
+	CHECK( launchrecord::WriteLaunchTimeFile( timeFile, 48005.5235070570 ) );
+	std::ifstream timeIn( timeFile );
+	std::string line;
+	std::getline( timeIn, line );
+	CHECK( line == "LAUNCH_MJD 48005.5235070570" );
+	CHECK( !launchrecord::WriteLaunchTimeFile( timeFile, -1.0 ) );// no time: nothing is written
+	timeIn.close();
+	std::filesystem::remove_all( folder, ec );
+}
+
+// the master timing unit: the GMT runs from the start, the MET is zero and does not run until the boosters are ignited (StartMET, RSLS); the displays show the GMT before the liftoff and the
+// MET after (Atlantis::GetGPCClock chooses by IsMETCounting)
+static void test_mtu_gmt_runs_and_met_starts_at_the_ignition( void )
+{
+	constexpr double RUN_S = 125.0;// two minutes and five seconds
+	Shuttle s;
+	s.AddVessel();
+	s.Realize();
+	dps::MasterTimingUnit* mtu = dynamic_cast<dps::MasterTimingUnit*>(s.director->GetSubsystemByName( "MTU" ));
+	CHECK( mtu != NULL );
+	if (mtu == NULL) return;
+	auto seconds = [&]( bool met ) {
+		return met ? (mtu->GetMETMin( 0 ) * 60 + mtu->GetMETSec( 0 )) : (mtu->GetGMTMin( 0 ) * 60 + mtu->GetGMTSec( 0 ));
+	};
+	s.Run( 1.0 );
+	CHECK( !mtu->IsMETCounting() );
+	const int gmt0 = seconds( false );
+	s.Run( RUN_S );
+	CHECK( !mtu->IsMETCounting() );
+	CHECK( seconds( true ) == 0 );// the MET waits for the ignition
+	CHECK( ((seconds( false ) - gmt0 + 3600) % 3600) == (int)RUN_S );// the GMT runs
+	mtu->StartMET();
+	s.Run( 1.0 );
+	CHECK( mtu->IsMETCounting() );
+	const int met0 = seconds( true );
+	s.Run( RUN_S );
+	CHECK( (seconds( true ) - met0) == (int)RUN_S );// the MET runs from the ignition
+}
+
+// the primary C&W is powered from the essential buses (C&W A: ESS 1BC, C&W B: ESS 2CA; Crew Training C&W USA006019, 4.4.3), not from the main buses: the loss of the main bus A puts on its own
+// lamps (MAIN BUS UNDERVOLT, AC VOLTAGE) and not the whole panel F7 (the loss of the supply A lights all the lamps)
+static void test_primary_cw_is_powered_from_the_essential_buses( void )
+{
+	constexpr int MAX_LAMPS_OF_A_BUS = 6;// the lamps of the main bus A that is lost
+	constexpr int MIN_LAMPS_OF_A_LOST_SUPPLY = 30;// 39 lamps of the panel, all but the back up lamp
+	Shuttle s;
+	s.AddVessel();
+	eps::PowerSystem* e = s.AddEPS();
+	s.Realize();
+	s.Set( "CW_SW_2", 11, true );// the cb C&W A and C&W B of the panel O13
+	s.Set( "CW_SW_2", 12, true );
+	for (int k = 0; k < 3; k++) EpsSwitch( s, epslines::SW_ESS_FC + k, true );// ESS BUS SOURCE FC 1, 2, 3 ON
+	s.Run( FC_SETTLE_S );
+	auto lit = [&]() {
+		int n = 0;
+		for (unsigned short i = 0; i < 16; i++) n += ((s.Get( "CW_ANNUNCIATOR_A", i ) > 2.5f) ? 1 : 0) + ((s.Get( "CW_ANNUNCIATOR_B", i ) > 2.5f) ? 1 : 0);
+		for (unsigned short i = 0; i < 8; i++) n += (s.Get( "CW_ANNUNCIATOR_C", i ) > 2.5f) ? 1 : 0;
+		return n;
+	};
+	const int before = lit();
+	EpsSwitch( s, epslines::SW_FCBUS_OFF, true );// FC/MAIN BUS A OFF
+	s.Run( 2.0 );
+	EpsSwitch( s, epslines::SW_FCBUS_OFF, false );
+	s.Run( 5.0 );
+	CHECK( !e->BusPowered( epsmodel::N_MNA ) );
+	CHECK( e->BusPowered( epsmodel::N_ESS1BC ) );
+	const int afterBusLoss = lit();
+	if (afterBusLoss > (before + MAX_LAMPS_OF_A_BUS)) printf( "  lamps of the panel F7: %d before, %d after the loss of the main bus A\n", before, afterBusLoss );
+	CHECK( afterBusLoss <= (before + MAX_LAMPS_OF_A_BUS) );
+	// the test is not empty: the loss of the supply A (the cb out) lights the lamps
+	s.Set( "CW_SW_2", 11, false );
+	s.Run( 2.0 );
+	CHECK( lit() >= MIN_LAMPS_OF_A_LOST_SUPPLY );
+	// but the lamps themselves are powered from ESS 1BC: without that bus the panel is dark (not all lit)
+	s.Set( "CW_SW_2", 11, true );
+	EpsSwitch( s, epslines::SW_ESS_FC, false );// ESS BUS SOURCE FC 1 OFF
+	EpsSwitch( s, epslines::SW_ESS_MN, false );// ESS BUS SOURCE MN B/C OFF
+	s.Run( 5.0 );
+	CHECK( !e->BusPowered( epsmodel::N_ESS1BC ) );
+	CHECK( lit() == 0 );
+}
+
+// a class 3 alarm (the use of the OMS propellant by the RCS above the limit, rcsjets::OMSRCS_ALARM_MSG) reaches the cabin the way the software of the GPC does: SM ALERT lamp and the tone to the
+// C&W, the message on the fault line of the CRT; the key ACK puts out the lamp and the tone, the message stays in the list of the faults
+static void test_class3_alarm_lights_sm_alert_and_the_message( void )
+{
+	constexpr double TONE_TIME_S = 1.0;// SM_TONE_DURATION by default
+	constexpr unsigned short CLASS_3 = 3;
+	Shuttle s;
+	s.AddVessel();
+	s.Realize();
+	for (unsigned short l = 0; l < 16; l++) s.Set( "MDM_Power", l, true );
+	s.gncGpc->SetMajorMode( 201 );
+	s.Run( 2.0 );
+	auto lamp = [&]() {return s.Get( "ACA2_4", 8 ) > 2.5f;};// the command of the lamp SM ALERT
+	auto tone = [&]() {return s.Get( "GPC_CW_CMD_A", 8 ) > 2.5f;};// the command of the tone (the GPC 1 side)
+	CHECK( !lamp() && !tone() );
+	CHECK( s.gncGpc->PostFault( rcsjets::OMSRCS_ALARM_MSG, CLASS_3 ) );
+	s.Run( 0.5 );
+	CHECK( lamp() );
+	CHECK( tone() );
+	char line[64] = {0};
+	s.gncGpc->ReadCOMPOOL_C( SCP_FAULT_MSG_LINE, line, 43 );
+	CHECK( strstr( line, "OMS RCS I/C" ) != NULL );
+	// the tone is of a limited duration, the lamp stays
+	s.Run( TONE_TIME_S + 1.0 );
+	CHECK( lamp() );
+	CHECK( !tone() );
+	// ACK
+	s.gncGpc->WriteCOMPOOL_IS( SCP_ACK_KEY, 1 );
+	s.Run( 0.5 );
+	s.gncGpc->WriteCOMPOOL_IS( SCP_ACK_KEY, 0 );
+	s.Run( 0.5 );
+	CHECK( !lamp() );
+	CHECK( !tone() );
+	CHECK( s.gncGpc->ReadCOMPOOL_IS( SCP_FAULT_DISPBUF_CNT ) >= 1 );
+	// the queue is of five messages: a sixth is lost (as in the software), and the full queue is emptied by the software
+	unsigned int posted = 0;
+	for (int i = 0; i < 8; i++) if (s.gncGpc->PostFault( "    TEST", CLASS_3 )) posted++;
+	CHECK( posted == 5 );
+	s.Run( 0.5 );
+	CHECK( s.gncGpc->PostFault( "    TEST", CLASS_3 ) );
+}
+
+// an MDM is powered by two main buses (COM 2.6): it keeps its power when one is lost, loses it when both are lost (and the outputs go to zero), gets it back a second after the voltage returns;
+// the breaker (the switch of the panel O6) is the other condition
+static void test_mdms_are_powered_by_two_main_buses( void )
+{
+	Shuttle s;
+	s.AddVessel();
+	eps::PowerSystem* e = s.AddEPS();
+	s.Realize();
+	for (unsigned short l = 0; l < 16; l++) s.Set( "MDM_Power", l, true );
+	for (int k = 0; k < 3; k++) EpsSwitch( s, epslines::SW_ESS_FC + k, true );
+	s.Run( FC_SETTLE_S );
+	auto powered = [&]( const char* name ) {
+		dps::SimpleMDM* m = dynamic_cast<dps::SimpleMDM*>( s.director->GetSubsystemByName( name ) );
+		CHECK( m != NULL );
+		return (m != NULL) && m->IsPowered();
+	};
+	auto pulse = [&]( int line ) {// a momentary switch
+		EpsSwitch( s, line, true );
+		s.Run( 2.0 );
+		EpsSwitch( s, line, false );
+		s.Run( 5.0 );
+	};
+	CHECK( e->BusPowered( epsmodel::N_MNA ) && e->BusPowered( epsmodel::N_MNB ) && e->BusPowered( epsmodel::N_MNC ) );
+	for (const char* name : {"SimpleMDM_FF1", "SimpleMDM_FF2", "SimpleMDM_FF3", "SimpleMDM_FA1", "SimpleMDM_OF1", "SimpleMDM_OF3", "SimpleMDM_OA1", "SimpleMDM_PF1", "SimpleMDM_PF2"}) CHECK( powered( name ) );
+	// the main bus A is lost: every MDM has another main bus
+	pulse( epslines::SW_FCBUS_OFF + 0 );
+	CHECK( !e->BusPowered( epsmodel::N_MNA ) );
+	for (const char* name : {"SimpleMDM_FF1", "SimpleMDM_FF3", "SimpleMDM_OF1", "SimpleMDM_OF3", "SimpleMDM_PF1"}) CHECK( powered( name ) );
+	// and B: the MDMs fed by A and B lose the power, the ones that have C keep it
+	pulse( epslines::SW_FCBUS_OFF + 1 );
+	CHECK( !e->BusPowered( epsmodel::N_MNB ) && e->BusPowered( epsmodel::N_MNC ) );
+	for (const char* name : {"SimpleMDM_FF1", "SimpleMDM_FA1", "SimpleMDM_OF1", "SimpleMDM_OF2", "SimpleMDM_PF1"}) CHECK( !powered( name ) );
+	for (const char* name : {"SimpleMDM_FF2", "SimpleMDM_FF3", "SimpleMDM_FF4", "SimpleMDM_FA2", "SimpleMDM_FA3", "SimpleMDM_FA4", "SimpleMDM_OF3", "SimpleMDM_PF2", "SimpleMDM_OA1", "SimpleMDM_OA2", "SimpleMDM_OA3"}) CHECK( powered( name ) );// OA1, OA2, OA3 have the bus C too// the pairs of the schematic: FF4 B and C, FA4 C and A
+	bool lost = false;
+	for (const std::string& l : fake::FlightLogLines( "eps" )) lost |= (l.find( "electronics supply LOST" ) != std::string::npos);
+	CHECK( lost );// the loss is in the log
+	// the voltage returns: the MDMs are back
+	pulse( epslines::SW_FCBUS_ON + 0 );
+	pulse( epslines::SW_FCBUS_ON + 1 );
+	CHECK( e->BusPowered( epsmodel::N_MNA ) && e->BusPowered( epsmodel::N_MNB ) );
+	for (const char* name : {"SimpleMDM_FF1", "SimpleMDM_FA1", "SimpleMDM_OF1", "SimpleMDM_PF1", "SimpleMDM_OA1"}) CHECK( powered( name ) );
+	// B and C are lost, A stays: the MDMs fed by B and C only go dark (FF4, FF2, PF2, FA2, OA2), the ones that have A keep it (FA4, FF3, OA1, OA3)
+	pulse( epslines::SW_FCBUS_OFF + 1 );
+	pulse( epslines::SW_FCBUS_OFF + 2 );
+	CHECK( e->BusPowered( epsmodel::N_MNA ) && !e->BusPowered( epsmodel::N_MNB ) && !e->BusPowered( epsmodel::N_MNC ) );
+	for (const char* name : {"SimpleMDM_FF4", "SimpleMDM_FF2", "SimpleMDM_PF2", "SimpleMDM_FA2", "SimpleMDM_OA2"}) CHECK( !powered( name ) );
+	for (const char* name : {"SimpleMDM_FA4", "SimpleMDM_FF3", "SimpleMDM_OA1", "SimpleMDM_OA3", "SimpleMDM_OF3"}) CHECK( powered( name ) );
+	pulse( epslines::SW_FCBUS_ON + 1 );
+	pulse( epslines::SW_FCBUS_ON + 2 );
+	// the breaker of the panel: with the voltage there, FF1 is off when its switch is OFF
+	s.Set( "MDM_Power", 0, false );
+	s.Run( 0.5 );
+	CHECK( !powered( "SimpleMDM_FF1" ) && powered( "SimpleMDM_FF2" ) );
+}
+
+// the GPC finds an MDM that does not answer (its power is lost): two returns of the command word without an answer in a row are a failure of the communication (the bit of the MDM in the
+// word of the faults, the message I/O ERROR of class 3 with the SM ALERT), one is not (a good answer clears the first strike). The failure stays until the I/O RESET, also when the power is back
+// (DPS Workbook, 3.2.10 and 3.2.12). The GNC GPC checks the MDMs FF and FA
+static void test_gpc_detects_a_lost_mdm( void )
+{
+	constexpr double GPC_STEP_S = 0.05;
+	struct Case { const char* name; unsigned short word; unsigned int mask; unsigned short power; const char* message; };
+	const Case cases[] = {
+		{"FF1", SCP_COMMFAULT_WORD_1, 0x00000001, 0, "I/O ERROR  FF1"},
+		{"FA1", SCP_COMMFAULT_WORD_1, 0x00001000, 4, "I/O ERROR  FA1"}};
+	for (const Case& c : cases)
+	{
+		Shuttle s;
+		s.AddVessel();
+		s.AddEPS();
+		s.Realize();
+		for (unsigned short l = 0; l < 16; l++) s.Set( "MDM_Power", l, true );
+		for (int k = 0; k < 3; k++) EpsSwitch( s, epslines::SW_ESS_FC + k, true );
+		s.Run( FC_SETTLE_S );
+		s.gncGpc->SetMajorMode( 201 );
+		s.Run( 5.0 );
+		auto faulted = [&]() { return (s.gncGpc->ReadCOMPOOL_ID( c.word ) & c.mask) != 0; };
+		auto line = [&]() { char text[64] = {0}; s.gncGpc->ReadCOMPOOL_C( SCP_FAULT_MSG_LINE, text, 43 ); return std::string( text ); };
+		CHECK( !faulted() );
+		CHECK( line().find( "I/O ERROR" ) == std::string::npos );
+
+		// no answer in one step only: not a failure; and again later (the answer in between clears the first strike)
+		for (int k = 0; k < 2; k++)
+		{
+			s.Set( "MDM_Power", c.power, false );
+			s.Step( GPC_STEP_S );
+			s.Set( "MDM_Power", c.power, true );
+			s.Run( 1.0 );
+			CHECK( !faulted() );
+		}
+
+		// lost: the failure is found in a moment, with the message
+		s.Set( "MDM_Power", c.power, false );
+		s.Run( 0.5 );
+		CHECK( faulted() );
+		CHECK( line().find( c.message ) != std::string::npos );
+
+		// the power is back: the failure stays until the I/O RESET
+		s.Set( "MDM_Power", c.power, true );
+		s.Run( 5.0 );
+		CHECK( faulted() );
+		s.gncGpc->IORESET();
+		s.Run( 1.0 );
+		CHECK( !faulted() );// the MDM answers again
+
+		// lost again: found again
+		s.Set( "MDM_Power", c.power, false );
+		s.Run( 0.5 );
+		CHECK( faulted() );
+	}
+}
+
+// the displays of the cockpit are on the main buses of the schematic so that one lost bus leaves each crew position a display (the design of the redundancy)
+static void test_displays_survive_the_loss_of_one_main_bus( void )
+{
+	for (int lost = 0; lost < 3; lost++)
+	{
+		auto alive = [&]( int id ) {return vc::MDU_MAIN_BUS[id] != lost;};
+		CHECK( alive( vc::MDUID_CDR1 ) || alive( vc::MDUID_CDR2 ) );
+		CHECK( alive( vc::MDUID_PLT1 ) || alive( vc::MDUID_PLT2 ) );
+		CHECK( alive( vc::MDUID_MFD1 ) || alive( vc::MDUID_MFD2 ) );
+	}
+	for (int id = 0; id < vc::MDU_COUNT; id++) CHECK( (vc::MDU_MAIN_BUS[id] >= 0) && (vc::MDU_MAIN_BUS[id] <= 2) );
+}
+
+// the annunciator lights have power from the bus that the bus select switch picks, while it has its voltage
+static void test_annunciators_follow_the_main_bus_of_their_switch( void )
+{
+	Shuttle s;
+	s.AddVessel();
+	s.AddEPS();
+	s.Realize();
+	for (int k = 0; k < 3; k++) EpsSwitch( s, epslines::SW_ESS_FC + k, true );
+	s.Run( FC_SETTLE_S );
+	auto pulse = [&]( int line ) {
+		EpsSwitch( s, line, true );
+		s.Run( 2.0 );
+		EpsSwitch( s, line, false );
+		s.Run( 5.0 );
+	};
+	s.Set( "ACA1_1", 0, true );// the command of a light of the ACA 1
+	s.Set( "ACA", 1, true );// ACA 1: bus select on MN A
+	s.Run( 1.0 );
+	CHECK( s.Get( "ACA1_1", 1 ) > 0.5f );
+	pulse( epslines::SW_FCBUS_OFF + 0 );// the main bus A is lost: the light is dark with the switch on MN A
+	CHECK( s.Get( "ACA1_1", 1 ) < 0.5f );
+	s.Set( "ACA", 1, false );
+	s.Set( "ACA", 0, true );// the switch to MN B: the bus has its voltage
+	s.Run( 1.0 );
+	CHECK( s.Get( "ACA1_1", 1 ) > 0.5f );
+	pulse( epslines::SW_FCBUS_ON + 0 );
+}
+
+// the loads follow the phase of the flight: the avionics of the ascent and of the entry is on in those phases only, the whole vehicle has the 26.7 kW of the liftoff, the entry is
+// over the orbit, and with a fuel cell lost the load over 18 kW is an event of the log
+static void test_loads_follow_the_phase_of_the_flight( void )
+{
+	constexpr double LIFTOFF_W = 26700.0;// the power of the whole vehicle at the liftoff (PLAN 16.1)
+	constexpr double LIFTOFF_TOLERANCE = 0.04;
+	Shuttle s;
+	s.AddVessel();
+	eps::PowerSystem* e = s.AddEPS();
+	s.Realize();
+	for (unsigned short l = 0; l < 16; l++) s.Set( "MDM_Power", l, true );
+	for (int g = 1; g <= 5; g++)
+	{
+		char n[16];
+		sprintf_s( n, sizeof( n ), "O6_GPC%d", g );
+		s.Set( n, 0, true );
+		s.Set( n, 5, true );
+	}
+	for (int k = 0; k < 3; k++) EpsSwitch( s, epslines::SW_ESS_FC + k, true );
+	const unsigned int mms[epsitems::PH_COUNT] = {102, 105, 201, 302, 304};
+	double total[epsitems::PH_COUNT];
+	for (int p = 0; p < epsitems::PH_COUNT; p++)
+	{
+		fake::SetMajorMode( mms[p] );
+		s.Run( 30.0 );
+		double avionics = 0.0;
+		for (const char* bus : {"MNA", "MNB", "MNC"}) avionics += e->ConsumerPower( std::string( "ASCENT AND ENTRY AVIONICS " ) + bus );
+		CHECK( std::fabs( avionics - epsitems::PHASE_AVIONICS_W[p] ) < 1.0e-6 );
+		total[p] = e->Model().LoadPower();
+	}
+	CHECK( std::fabs( total[epsitems::PH_ASCENT] - LIFTOFF_W ) < (LIFTOFF_TOLERANCE * LIFTOFF_W) );
+	CHECK( (total[epsitems::PH_ASCENT] > total[epsitems::PH_ENTRY]) && (total[epsitems::PH_ENTRY] > total[epsitems::PH_ORBIT]) );
+	// a fuel cell is stopped on the ascent: two cells carry the vehicle, the load is over the 18 kW of the rule, the event comes after the hold
+	fake::SetMajorMode( 102 );
+	EpsSwitch( s, epslines::SW_FC_STOP + 2, true );
+	s.Run( 2.0 );
+	EpsSwitch( s, epslines::SW_FC_STOP + 2, false );
+	s.Run( 120.0 );
+	bool event = false;
+	for (const std::string& l : fake::FlightLogLines( "eps" )) event |= (l.find( "POWERDOWN REQUIRED" ) != std::string::npos);
+	CHECK( event );
+	fake::SetMajorMode( 201 );
+}
+
+static void test_mdm_loads_follow_their_buses( void )
+{
+	Shuttle s;
+	s.AddVessel();
+	eps::PowerSystem* e = s.AddEPS();
+	s.Realize();
+	for (unsigned short l = 0; l < 16; l++) s.Set( "MDM_Power", l, true );
+	for (int k = 0; k < 3; k++) EpsSwitch( s, epslines::SW_ESS_FC + k, true );
+	s.Run( FC_SETTLE_S );
+	auto input = [&]( const char* id, int in ) {return e->ConsumerPower( std::string( "MDM " ) + id + " INPUT " + std::to_string( in ) );};
+	auto total = [&]( const char* id ) {return input( id, 1 ) + input( id, 2 );};
+	auto pulse = [&]( int line ) {
+		EpsSwitch( s, line, true );
+		s.Run( 2.0 );
+		EpsSwitch( s, line, false );
+		s.Run( 5.0 );
+	};
+	// the power of each MDM is the one of JSC-12561 (item numbers 07030100 and so on), half from each input
+	CHECK( std::fabs( total( "FF1" ) - 59.0 ) < 1e-6 && std::fabs( total( "FF4" ) - 59.0 ) < 1e-6 && std::fabs( total( "FA2" ) - 54.0 ) < 1e-6 );
+	CHECK( std::fabs( total( "OF4" ) - 40.0 ) < 1e-6 && std::fabs( total( "OA2" ) - 42.0 ) < 1e-6 && std::fabs( total( "PF2" ) - 57.0 ) < 1e-6 );
+	CHECK( std::fabs( input( "FF4", 1 ) - 29.5 ) < 1e-6 && std::fabs( input( "FF4", 2 ) - 29.5 ) < 1e-6 );
+	// the main bus B is lost: FF4 (B and C) takes everything from C, FF1 (A and B) from A; the load on the lost bus is off, not a dropout
+	pulse( epslines::SW_FCBUS_OFF + 1 );
+	CHECK( !e->BusPowered( epsmodel::N_MNB ) );
+	CHECK( input( "FF4", 1 ) == 0.0 && std::fabs( input( "FF4", 2 ) - 59.0 ) < 1e-6 );
+	CHECK( std::fabs( input( "FF1", 1 ) - 59.0 ) < 1e-6 && input( "FF1", 2 ) == 0.0 );
+	CHECK( std::fabs( total( "OA1" ) - 41.0 ) < 1e-6 );// the second input of OA1 takes C now
+	// B and C are lost: the MDMs that have only B and C take nothing; the ones with A keep their power
+	pulse( epslines::SW_FCBUS_OFF + 2 );
+	CHECK( total( "FF4" ) == 0.0 && total( "OA2" ) == 0.0 );
+	CHECK( std::fabs( total( "FA4" ) - 56.0 ) < 1e-6 && std::fabs( total( "OA3" ) - 43.0 ) < 1e-6 );
+	// a switch OFF takes the MDM off the buses
+	pulse( epslines::SW_FCBUS_ON + 1 );
+	pulse( epslines::SW_FCBUS_ON + 2 );
+	s.Set( "MDM_Power", 0, false );
+	s.Run( 1.0 );
+	CHECK( total( "FF1" ) == 0.0 && std::fabs( total( "FF2" ) - 60.0 ) < 1e-6 );
+}
+
+// ---- the APUs and the water spray boilers
+
+namespace
+{
+	constexpr const char* B_APU1 = "R2_To_APU1";// switches of the panel R2 for the APU 1
+	constexpr const char* B_WSB1 = "WSB1";
+	constexpr unsigned short L_APU_RUN = 0, L_APU_CNTLR_PWR = 1, L_APU_FUEL_VALVES = 2;
+	constexpr unsigned short L_WSB_READY = 0, L_WSB_POWER = 1, L_WSB_CNTLR_A = 2, L_WSB_CNTLR_B = 3, L_WSB_N2 = 4;
+	constexpr double APU_RUNNING_MIN_PCT = 90.0;// [%] the speed of an APU that runs (the nominal one is 100%)
+	constexpr double APU_STOPPED_MAX_PCT = 10.0;
+
+	/** The boiler 1 ready for the start of the APU 1 (power, N2 supply and a controller). */
+	void ReadyWsb1( const Shuttle& s )
+	{
+		s.Set( B_WSB1, L_WSB_POWER, true );
+		s.Set( B_WSB1, L_WSB_CNTLR_A, true );
+		s.Set( B_WSB1, L_WSB_N2, true );
+	}
+
+	/** The switches for the start of the APU 1, without the RUN switch. */
+	void ArmApu1( const Shuttle& s )
+	{
+		s.Set( B_APU1, L_APU_CNTLR_PWR, true );
+		s.Set( B_APU1, L_APU_FUEL_VALVES, true );
+	}
+}
+
+// the boiler is ready when it has power, N2 and a controller (A or B): the line is written in every step
+static void test_wsb_ready_logic( void )
+{
+	Shuttle s;
+	s.AddSystems();
+	s.Realize();
+	for (int mask = 0; mask < 16; mask++)
+	{
+		const bool power = (mask & 1) != 0, a = (mask & 2) != 0, b = (mask & 4) != 0, n2 = (mask & 8) != 0;
+		s.Set( B_WSB1, L_WSB_POWER, power );
+		s.Set( B_WSB1, L_WSB_CNTLR_A, a );
+		s.Set( B_WSB1, L_WSB_CNTLR_B, b );
+		s.Set( B_WSB1, L_WSB_N2, n2 );
+		s.Step( 0.05 );
+		const bool expected = power && n2 && (a || b);
+		CHECK( (s.Get( B_WSB1, L_WSB_READY ) > 2.5f) == expected );
+	}
+}
+
+// the APU does not start until the boiler is ready, then it runs at its speed and burns the fuel; with the RUN switch off it stops
+static void test_apu_start_needs_ready_boiler( void )
+{
+	Shuttle s;
+	s.AddSystems();
+	s.Realize();
+	APU* apu = s.apu( 1 );
+	const double fuel0 = apu->GetFuelLevel();
+	ArmApu1( s );
+	s.Set( B_APU1, L_APU_RUN, true );
+	s.Run( 30.0 );
+	CHECK_NEAR( apu->GetAPUSpeed(), 0.0, 1.0e-9 );// the boiler is not ready
+	CHECK_NEAR( apu->GetFuelLevel(), fuel0, 1.0e-9 );
+
+	ReadyWsb1( s );
+	s.Run( 30.0 );
+	CHECK( apu->GetAPUSpeed() > APU_RUNNING_MIN_PCT );
+	CHECK( apu->GetFuelLevel() < fuel0 );
+	CHECK( apu->GetHydraulicPressure() > 0.0 );
+
+	const double fuel1 = apu->GetFuelLevel();
+	s.Run( 20.0 );
+	CHECK( apu->GetFuelLevel() < fuel1 );// it burns while it runs
+
+	s.Set( B_APU1, L_APU_RUN, false );
+	s.Run( 60.0 );
+	CHECK( apu->GetAPUSpeed() < APU_STOPPED_MAX_PCT );
+}
+
+namespace
+{
+	/** A destroyed APU 1 that leaks and burns (the lines of the scenario of the training), in the air of the sea level. */
+	void BurnApu1( Shuttle& s )
+	{
+		APU* apu = s.apu( 1 );
+		apu->OnParseLine( "Failed 1" );
+		apu->OnParseLine( "Leak 1.0 0.0 1" );
+		apu->OnParseLine( "Fire 1" );
+		fake::Data( s.sts ).atmPressure = 101325.0;
+	}
+}
+
+// the fire of a destroyed APU burns what is in the compartment: with the fuel valve closed it burns out the oil and the insulation (50 s), not at once and not for ever
+static void test_apu_fire_burns_out_the_fuel_of_the_bay( void )
+{
+	Shuttle s;
+	s.AddSystems();
+	s.Realize();
+	BurnApu1( s );
+	APU* apu = s.apu( 1 );
+	s.Run( 1.0 );
+	CHECK( apu->IsBurning() );
+	s.Run( 38.0 );
+	CHECK( apu->IsBurning() );// 39 s: 1.56 lb of 2 lb burned
+	s.Run( 20.0 );
+	CHECK( !apu->IsBurning() );
+	CHECK( fake::LogContains( "nothing left to burn" ) );
+}
+
+// the fire in the air burns and goes out without air (no fire on orbit, a vessel that climbs out of the air), and with the leak open it burns while the vessel flies
+static void test_apu_fire_needs_air_and_a_leak_keeps_it( void )
+{
+	Shuttle s;
+	s.AddSystems();
+	s.Realize();
+	BurnApu1( s );
+	APU* apu = s.apu( 1 );
+	ArmApu1( s );// the fuel valves open: the leak goes on
+	s.Run( 200.0 );
+	CHECK( apu->IsBurning() );// longer than the oil lasts, the leak feeds it
+	fake::Data( s.sts ).atmPressure = 1000.0;// the air is gone
+	s.Run( 2.0 );
+	CHECK( !apu->IsBurning() );
+	CHECK( fake::LogContains( "no air" ) );
+}
+
+// the vessel stands on the ground and burns: the ground fire crew comes after 3 minutes and puts the fire out (even with the leak); in the air nobody comes
+static void test_apu_fire_ground_crew_comes_to_a_standing_vessel( void )
+{
+	Shuttle s;
+	s.AddSystems();
+	s.Realize();
+	BurnApu1( s );
+	APU* apu = s.apu( 1 );
+	ArmApu1( s );
+	fake::VesselData& v = fake::Data( s.sts );
+	v.groundContact = true;
+	v.groundspeed = 80.0;// rolling out
+	s.Run( 100.0 );
+	CHECK( apu->IsBurning() );// the crew does not come to a vessel that rolls (the leak lasts while there are about 350 lb in the tank)
+	v.groundspeed = 0.0;
+	s.Run( 170.0 );
+	CHECK( apu->IsBurning() );
+	s.Run( 20.0 );
+	CHECK( !apu->IsBurning() );
+	CHECK( fake::LogContains( "ground fire crew" ) );
+}
+
+// the explosion of a training scenario ("Explode <s>"): the APU runs, explodes at its time (flash and debris are seen only then), and the leak starts; the second APU is not destroyed
+static void test_apu_training_explosion_comes_at_its_time( void )
+{
+	Shuttle s;
+	s.AddSystems();
+	s.Realize();
+	APU* apu = s.apu( 1 );
+	apu->OnParseLine( "Explode 5.0" );
+	ArmApu1( s );
+	s.Run( 4.0 );
+	CHECK( !apu->IsFailed() );
+	CHECK( SaveScenario( s ).find( "Explode " ) != std::string::npos );
+	s.Run( 2.0 );
+	CHECK( apu->IsFailed() );
+	CHECK( apu->IsLeaking() );
+	CHECK( fake::LogContains( "explosion of the training scenario" ) );
+	CHECK( !s.apu( 2 )->IsFailed() );
+	CHECK( !s.apu( 3 )->IsFailed() );
+	CHECK( SaveScenario( s ).find( "Explode " ) == std::string::npos );// done: it does not come again after a reload
+}
+
+// the time that is left to the explosion survives the save: 3 s of 5 after a reload at 2 s
+static void test_apu_training_explosion_survives_reload( void )
+{
+	std::string saved;
+	{
+		Shuttle a;
+		a.AddSystems();
+		a.apu( 1 )->OnParseLine( "Explode 5.0" );
+		a.Realize();
+		a.Run( 2.0 );
+		saved = SaveScenario( a );
+		CHECK( !a.apu( 1 )->IsFailed() );
+	}
+	Shuttle b;
+	b.AddSystems();
+	LoadScenario( b, saved );
+	b.Realize();
+	b.Run( 2.0 );
+	CHECK( !b.apu( 1 )->IsFailed() );// 4 s in all
+	b.Run( 2.0 );
+	CHECK( b.apu( 1 )->IsFailed() );
+}
+
+// what is left to burn survives the save of the scenario: a fire that burned 20 s of 50 reloads with 30 s to go
+static void test_apu_fire_fuel_survives_reload( void )
+{
+	std::string saved;
+	{
+		Shuttle a;
+		a.AddSystems();
+		a.Realize();
+		BurnApu1( a );
+		a.Run( 20.0 );
+		CHECK( a.apu( 1 )->IsBurning() );
+		saved = SaveScenario( a );
+	}
+	CHECK( saved.find( "Bay " ) != std::string::npos );
+	Shuttle b;
+	b.AddSystems();
+	LoadScenario( b, saved );
+	b.Realize();
+	fake::Data( b.sts ).atmPressure = 101325.0;
+	b.Run( 1.0 );
+	CHECK( b.apu( 1 )->IsBurning() );
+	b.Run( 20.0 );
+	CHECK( b.apu( 1 )->IsBurning() );// 21 s after the reload: 9 s left
+	b.Run( 15.0 );
+	CHECK( !b.apu( 1 )->IsBurning() );
+}
+
+// the flight log of the hydraulics gets a line when the state of the APU changes, not in every step
+static void test_apu_log_lines_on_change( void )
+{
+	Shuttle s;
+	s.AddSystems();
+	s.Realize();
+	ReadyWsb1( s );
+	ArmApu1( s );
+	s.Set( B_APU1, L_APU_RUN, true );
+	s.Run( 60.0 );
+	const std::vector<std::string> lines = fake::FlightLogLines( "hyd" );
+	int starts = 0;
+	for (const std::string& l : lines) if ((l.find( "APU id=1" ) != std::string::npos) && (l.find( "state=START" ) != std::string::npos)) starts++;
+	CHECK( starts >= 1 );
+	CHECK( lines.size() > 1 );
+	if (lines.size() >= 30) for (const std::string& l : lines) printf( "  %s\n", l.c_str() );
+	CHECK( lines.size() < 30 );// 60 s are 1200 steps
+}
+
+// what is saved is what is loaded: a running APU keeps running
+static void test_apu_scenario_roundtrip( void )
+{
+	std::string saved;
+	double speed = 0.0, fuel = 0.0;
+	{
+		Shuttle a;
+		a.AddSystems();
+		a.Realize();
+		ReadyWsb1( a );
+		ArmApu1( a );
+		a.Set( B_APU1, L_APU_RUN, true );
+		a.Run( 40.0 );
+		speed = a.apu( 1 )->GetAPUSpeed();
+		fuel = a.apu( 1 )->GetFuelLevel();
+		saved = SaveScenario( a );
+	}
+	CHECK( speed > APU_RUNNING_MIN_PCT );
+	CHECK( saved.find( "@SUBSYSTEM APU1" ) != std::string::npos );
+	CHECK( saved.find( "@SUBSYSTEM WSB1" ) != std::string::npos );
+
+	Shuttle b;
+	b.AddSystems();
+	LoadScenario( b, saved );
+	CHECK( SaveScenario( b ) == saved );
+	b.Realize();
+	CHECK_NEAR( b.apu( 1 )->GetAPUSpeed(), speed, 1.0 );
+	CHECK_NEAR( b.apu( 1 )->GetFuelLevel(), fuel, 0.1 );
+}
+
+// ---- the airframe: aerosurfaces, landing gear, doors
+
+namespace
+{
+	constexpr const char* B_AERO_CMD = "AEROSURFACE_CMD";
+	constexpr const char* B_AERO_POS = "AEROSURFACE_POS";
+	constexpr unsigned short L_AERO_ELEVON_LOB = 0, L_AERO_BODY_FLAP = 6;
+	constexpr const char* B_GEAR = "LANDING_GEAR";
+	constexpr unsigned short L_GEAR_ARM = 0, L_GEAR_DEPLOY = 2, L_GEAR_NLG_DOWN = 6, L_GEAR_LMG_DOWN = 8, L_GEAR_RMG_DOWN = 10, L_GEAR_NLG_NO_WOW = 11;
+	constexpr unsigned short L_APU_PUMP_NORM = 3;
+	constexpr double HYD_NORMAL_MIN_PSI = 2800.0;// the pressure of a system that holds the surfaces (Atlantis::HydraulicsOK)
+	constexpr double GEAR_DEPLOY_MAX_S = 30.0;
+	constexpr double NLG_WOW_PITCH = -4.0 * PI / 180.0;// [rad] the nose gear takes the weight when the nose is down to this (LandingGear.cpp: -3.5 deg)
+
+	/** The three APUs running with the main pumps in NORM: the three hydraulic systems at their pressure. */
+	void StartHydraulics( Shuttle& s )
+	{
+		for (int i = 1; i <= 3; i++)
+		{
+			char wsb[8], r2[16];
+			sprintf_s( wsb, sizeof( wsb ), "WSB%d", i );
+			sprintf_s( r2, sizeof( r2 ), "R2_To_APU%d", i );
+			s.Set( wsb, L_WSB_POWER, true );
+			s.Set( wsb, L_WSB_CNTLR_A, true );
+			s.Set( wsb, L_WSB_N2, true );
+			s.Set( r2, L_APU_CNTLR_PWR, true );
+			s.Set( r2, L_APU_FUEL_VALVES, true );
+			s.Set( r2, L_APU_RUN, true );
+		}
+		s.Run( 30.0 );
+		for (int i = 1; i <= 3; i++)
+		{
+			char r2[16];
+			sprintf_s( r2, sizeof( r2 ), "R2_To_APU%d", i );
+			s.Set( r2, L_APU_PUMP_NORM, true );
+		}
+		s.Run( 30.0 );
+	}
+}
+
+// the elevons follow the command only with the pressure of the hydraulic systems
+static void test_aerosurfaces_need_hydraulic_pressure( void )
+{
+	float dead = 0.0f, alive = 0.0f;
+	{
+		Shuttle s;
+		s.AddSystems();
+		s.AddAirframe();
+		s.Realize();
+		s.Run( 5.0 );
+		const float start = s.Get( B_AERO_POS, L_AERO_ELEVON_LOB );
+		s.Bundle( B_AERO_CMD )->SetDiscrete( L_AERO_ELEVON_LOB, 5.0f );
+		s.Run( 10.0 );
+		dead = s.Get( B_AERO_POS, L_AERO_ELEVON_LOB ) - start;// no APU is running
+	}
+	{
+		Shuttle s;
+		s.AddSystems();
+		s.AddAirframe();
+		s.Realize();
+		StartHydraulics( s );
+		CHECK( s.apu( 1 )->GetHydraulicPressure() > HYD_NORMAL_MIN_PSI );
+		const float start = s.Get( B_AERO_POS, L_AERO_ELEVON_LOB );
+		s.Bundle( B_AERO_CMD )->SetDiscrete( L_AERO_ELEVON_LOB, 5.0f );
+		s.Run( 10.0 );
+		alive = s.Get( B_AERO_POS, L_AERO_ELEVON_LOB ) - start;
+	}
+	CHECK_NEAR( dead, 0.0f, 1.0e-4f );
+	CHECK( alive > 0.1f );
+}
+
+// the positions of the aerosurfaces reach the data that the displays show (GNC SYS SUMM 1 and the SPI page of the MEDS read them): the feedback of the surfaces of the vessel is read by the
+// software of the GPC (the PFB SOPs of the elevons, the rudder, the speed brake and the body flap) in the entry major mode and written to the COMPOOL in degrees; the ranges of the
+// feedback are in the documents (the stand does not move the surfaces here: the software of the FCS drives their commands; the positions of the feedback are the ones of the vessel at rest) (the elevons -36.5 to +21.1 deg of the outboard and +21.3 of the inboard ones, the rudder +-27.6 deg, the speed brake -9.9 to +98.6 deg, the body flap -16.6 to +27.5 deg)
+static void test_aerosurface_positions_reach_the_displays( void )
+{
+	constexpr double ELEVON_MIN = -36.5, ELEVON_OB_MAX = 21.1, ELEVON_IB_MAX = 21.3;// [deg]
+	constexpr double RUDDER_LIMIT = 27.6;// [deg]
+	constexpr double SPEEDBRAKE_MIN = -9.9, SPEEDBRAKE_MAX = 98.6;// [deg]
+	constexpr double BODY_FLAP_MIN = -16.6, BODY_FLAP_MAX = 27.5;// [deg]
+	constexpr double FEEDBACK_FULL_V = 5.0;
+	constexpr double TOLERANCE_DEG = 0.2;// the COMPOOL has floats
+	constexpr unsigned short SURFACE_LINES = 7;// the four elevons, the rudder, the speed brake and the body flap
+	Shuttle s;
+	s.AddVessel();
+	s.Realize();
+	for (unsigned short l = 0; l < 16; l++)
+	{
+		s.Set( "MDM_Power", l, true );
+		s.Set( "DDU_POWER", l, true );
+	}
+	s.gncGpc->SetMajorMode( 304 );
+	StartHydraulics( s );
+	s.Run( 5.0 );
+	s.Run( 15.0 );
+	double v[SURFACE_LINES];
+	for (unsigned short l = 0; l < SURFACE_LINES; l++) v[l] = s.Get( B_AERO_POS, l );
+	auto span = [&]( double volts, double lo, double hi ) { return ((volts / FEEDBACK_FULL_V) * (hi - lo)) + lo; };
+	struct Item { const char* name; double shown; double expected; };
+	const Item items[SURFACE_LINES] = {
+		{"left outboard elevon", s.gncGpc->ReadCOMPOOL_SS( SCP_LOB_ELVN_POS_FDBK ), span( v[0], ELEVON_MIN, ELEVON_OB_MAX )},
+		{"left inboard elevon", s.gncGpc->ReadCOMPOOL_SS( SCP_LIB_ELVN_POS_FDBK ), span( v[1], ELEVON_MIN, ELEVON_IB_MAX )},
+		{"right inboard elevon", s.gncGpc->ReadCOMPOOL_SS( SCP_RIB_ELVN_POS_FDBK ), span( v[2], ELEVON_MIN, ELEVON_IB_MAX )},
+		{"right outboard elevon", s.gncGpc->ReadCOMPOOL_SS( SCP_ROB_ELVN_POS_FDBK ), span( v[3], ELEVON_MIN, ELEVON_OB_MAX )},
+		{"rudder", s.gncGpc->ReadCOMPOOL_SS( SCP_DRFB ), span( v[4], -RUDDER_LIMIT, RUDDER_LIMIT )},
+		{"speed brake", s.gncGpc->ReadCOMPOOL_SS( SCP_DSBFB_DEG ), (std::max)( 0.0, span( v[5], SPEEDBRAKE_MIN, SPEEDBRAKE_MAX ) )},
+		{"body flap", s.gncGpc->ReadCOMPOOL_SS( SCP_DBFOFB ), span( v[6], BODY_FLAP_MIN, BODY_FLAP_MAX )}};
+	for (const Item& it : items)
+	{
+		if (fabs( it.shown - it.expected ) > TOLERANCE_DEG) printf( "  %s: the software shows %.2f deg, the surface is at %.2f deg\n", it.name, it.shown, it.expected );
+		CHECK( fabs( it.shown - it.expected ) <= TOLERANCE_DEG );
+	}
+}
+
+// the body flap is driven by its rate command, and the contact points of the vessel are redefined when it moves
+static void test_body_flap_moves_and_updates_contact_points( void )
+{
+	Shuttle s;
+	s.AddSystems();
+	s.AddAirframe();
+	s.Realize();
+	StartHydraulics( s );
+	const int before = fake::Outputs().touchdownUpdates;
+	const float start = s.Get( B_AERO_POS, L_AERO_BODY_FLAP );
+	s.Bundle( B_AERO_CMD )->SetDiscrete( L_AERO_BODY_FLAP, 5.0f );
+	s.Run( 5.0 );
+	CHECK( s.Get( B_AERO_POS, L_AERO_BODY_FLAP ) > start );
+	CHECK( fake::Outputs().touchdownUpdates > before );
+}
+
+namespace
+{
+	/** A vessel with the landing gear up (the scenario of the approach). */
+	void GearUp( Shuttle& s )
+	{
+		s.gear->OnParseLine( "NLG 0" );
+		s.gear->OnParseLine( "LMG 0" );
+		s.gear->OnParseLine( "RMG 0" );
+		s.gear->OnParseLine( "ARM 0" );
+		s.gear->OnParseLine( "DOWN 0" );
+	}
+}
+
+// the gear comes down only when it is armed and the deploy is commanded; it stays down
+static void test_landing_gear_deploy_needs_arm( void )
+{
+	Shuttle s;
+	s.AddSystems();
+	s.AddAirframe();
+	GearUp( s );
+	s.Realize();
+	s.Set( B_GEAR, L_GEAR_DEPLOY, true );// DEPLOY without ARM
+	s.Run( GEAR_DEPLOY_MAX_S );
+	CHECK( s.Get( B_GEAR, L_GEAR_NLG_DOWN ) < 2.5f );
+
+	s.Set( B_GEAR, L_GEAR_ARM, true );
+	s.Run( GEAR_DEPLOY_MAX_S );
+	CHECK( s.Get( B_GEAR, L_GEAR_NLG_DOWN ) > 2.5f );
+	CHECK( s.Get( B_GEAR, L_GEAR_LMG_DOWN ) > 2.5f );
+	CHECK( s.Get( B_GEAR, L_GEAR_RMG_DOWN ) > 2.5f );
+
+	// the switches back: the gear stays down (the command is latched)
+	s.Set( B_GEAR, L_GEAR_DEPLOY, false );
+	s.Set( B_GEAR, L_GEAR_ARM, false );
+	s.Run( 5.0 );
+	CHECK( s.Get( B_GEAR, L_GEAR_NLG_DOWN ) > 2.5f );
+}
+
+// the nose gear has weight on wheels only on the ground with the nose down
+static void test_landing_gear_weight_on_wheels( void )
+{
+	Shuttle s;
+	s.AddSystems();
+	s.AddAirframe();
+	s.Realize();
+	// the gear down: deployed (it is up at the start)
+	s.Set( B_GEAR, L_GEAR_ARM, true );
+	s.Set( B_GEAR, L_GEAR_DEPLOY, true );
+	s.Run( GEAR_DEPLOY_MAX_S );
+	s.Run( 2.0 );
+	fake::VesselData& d = fake::Data( s.sts );
+	d.groundContact = false;
+	d.pitch = 0.0;
+	s.Run( 1.0 );
+	CHECK( s.Get( B_GEAR, L_GEAR_NLG_NO_WOW ) > 2.5f );// in the air
+
+	d.groundContact = true;
+	d.pitch = 0.0;// on the ground, nose up: the main gear only
+	s.Run( 1.0 );
+	CHECK( s.Get( B_GEAR, L_GEAR_NLG_NO_WOW ) > 2.5f );
+
+	d.pitch = NLG_WOW_PITCH;
+	s.Run( 1.0 );
+	CHECK( s.Get( B_GEAR, L_GEAR_NLG_NO_WOW ) < 2.5f );
+}
+
+// the gear and the surfaces keep their state in the scenario
+static void test_airframe_scenario_roundtrip( void )
+{
+	std::string saved;
+	{
+		Shuttle a;
+		a.AddSystems();
+		a.AddAirframe();
+		GearUp( a );
+		a.Realize();
+		a.gear->OnParseLine( "NLG 0.4" );
+		saved = SaveScenario( a );
+	}
+	Shuttle b;
+	b.AddSystems();
+	b.AddAirframe();
+	LoadScenario( b, saved );
+	CHECK( SaveScenario( b ) == saved );
+	CHECK( saved.find( "NLG 0.4" ) != std::string::npos );
+}
+
+namespace
+{
+	constexpr const char* B_PROBES = "AIR_DATA_PROBES_FMC";
+	constexpr unsigned short L_LEFT_PROBE_STOW = 0, L_LEFT_PROBE_DEPLOY = 2, L_LEFT_PROBE_MOTOR_1 = 4;
+	constexpr double PROBE_TRAVEL_S = 40.0;// one motor takes 30 s (AirDataProbes.cpp)
+	constexpr double TVC_PITCH_CMD_DEG = 5.0, TVC_YAW_CMD_DEG = -3.0;
+	constexpr double TVC_SETTLE_S = 10.0;
+}
+
+// the probes deploy with the power of their motor and stow with the reverse; the indications follow the position
+static void test_air_data_probes_deploy_and_stow( void )
+{
+	Shuttle s;
+	s.AddSystems();
+	s.AddAirframe();
+	s.Realize();
+	s.Run( 1.0 );
+	CHECK( s.Get( B_PROBES, L_LEFT_PROBE_STOW ) > 2.5f );// stowed at the start
+	CHECK( s.Get( B_PROBES, L_LEFT_PROBE_DEPLOY ) < 2.5f );
+
+	s.Bundle( B_PROBES )->SetDiscrete( L_LEFT_PROBE_MOTOR_1, 5.0f );
+	s.Run( 5.0 );
+	CHECK( s.Get( B_PROBES, L_LEFT_PROBE_STOW ) < 2.5f );// in transit: neither indication
+	CHECK( s.Get( B_PROBES, L_LEFT_PROBE_DEPLOY ) < 2.5f );
+	s.Run( PROBE_TRAVEL_S );
+	CHECK( s.Get( B_PROBES, L_LEFT_PROBE_DEPLOY ) > 2.5f );
+	CHECK( s.Get( B_PROBES, L_LEFT_PROBE_STOW ) < 2.5f );
+
+	s.Bundle( B_PROBES )->SetDiscrete( L_LEFT_PROBE_MOTOR_1, -5.0f );
+	s.Run( PROBE_TRAVEL_S );
+	CHECK( s.Get( B_PROBES, L_LEFT_PROBE_STOW ) > 2.5f );
+}
+
+// the gimbal of the main engines follows the command only with the pressure of the hydraulic systems that feed each actuator
+static void test_mps_tvc_gimbals_with_hydraulics( void )
+{
+	std::pair<double, double> dead, alive;
+	{
+		Shuttle s;
+		s.AddSystems();
+		s.AddAirframe();
+		s.Realize();
+		s.tvc->Command( 0, TVC_PITCH_CMD_DEG, TVC_YAW_CMD_DEG );
+		s.Run( TVC_SETTLE_S );
+		dead = fake::Outputs().gimbal[0];
+	}
+	{
+		Shuttle s;
+		s.AddSystems();
+		s.AddAirframe();
+		s.Realize();
+		StartHydraulics( s );
+		s.tvc->Command( 0, TVC_PITCH_CMD_DEG, TVC_YAW_CMD_DEG );
+		s.Run( TVC_SETTLE_S );
+		alive = fake::Outputs().gimbal[0];
+	}
+	CHECK_NEAR( dead.first, 0.0, 1.0e-9 );
+	CHECK_NEAR( dead.second, 0.0, 1.0e-9 );
+	CHECK_NEAR( alive.first, TVC_PITCH_CMD_DEG, 0.01 );
+	CHECK_NEAR( alive.second, TVC_YAW_CMD_DEG, 0.01 );
+}
+
+// the drag chute: deployed by the crew, it grows with the time, and when it is jettisoned the vessel of the chute is created and the drag goes
+static void test_drag_chute_deploy_and_jettison( void )
+{
+	Shuttle s;
+	s.AddSystems();
+	s.AddAirframe();
+	s.Realize();
+	s.chute->AddAero();
+	CHECK( fake::Data( s.sts ).dragElements.size() == 1 );
+	const double* area = fake::Data( s.sts ).dragElements[0].area;
+	CHECK_NEAR( *area, 0.0, 1.0e-9 );
+
+	// the rollout at 80 m/s (the chute is jettisoned automatically below 60 kt and it fails above 230 kt)
+	fake::Data( s.sts ).airspeed = fake::Data( s.sts ).groundspeed = 80.0;
+	s.Set( "DRAG_CHUTE", 2, true );// DPY
+	s.Run( 20.0 );
+	CHECK_NEAR( *area, 1.0, 1.0e-6 );// fully inflated
+	CHECK( fake::CreatedVessels().empty() );
+
+	s.Set( "DRAG_CHUTE", 4, true );// JETT
+	s.Run( 1.0 );
+	CHECK_NEAR( *area, 0.0, 1.0e-9 );
+	CHECK( fake::CreatedVessels().size() == 1 );
+	if (!fake::CreatedVessels().empty())
+	{
+		CHECK( fake::CreatedVessels()[0].classname == "SSV_DragChute" );
+		CHECK( fake::CreatedVessels()[0].name == "Atlantis-DragChute" );
+	}
+}
+
+// ---- the payload MPM
+
+namespace
+{
+	constexpr const char* B_PLMPM_1 = "STBD_MPM_CTRL_1";
+	constexpr unsigned short L_MPM_SHLD_STOW_IND = 0, L_MPM_SHLD_DEPLOY_IND = 5, L_MPM_MOTOR_1_PWR = 10, L_MPM_SHLD_IND_PWR = 11;
+	constexpr double MPM_TRAVEL_S = 80.0;// one motor takes 68 s (MPM.h)
+}
+
+// the MPM stows with the reverse of its motor and deploys with the motor; the microswitches follow its position when they have power
+static void test_payload_mpm_stows_and_deploys( void )
+{
+	Shuttle s;
+	s.AddPayloadMpm();
+	s.Realize();
+	s.Set( B_PLMPM_1, L_MPM_SHLD_IND_PWR, true );
+	s.Run( 1.0 );
+	CHECK( s.Get( B_PLMPM_1, L_MPM_SHLD_DEPLOY_IND ) > 2.5f );// deployed at the start
+	CHECK( s.Get( B_PLMPM_1, L_MPM_SHLD_STOW_IND ) < 2.5f );
+
+	s.Bundle( B_PLMPM_1 )->SetDiscrete( L_MPM_MOTOR_1_PWR, -5.0f );
+	s.Run( MPM_TRAVEL_S );
+	CHECK( s.Get( B_PLMPM_1, L_MPM_SHLD_STOW_IND ) > 2.5f );
+	CHECK( s.Get( B_PLMPM_1, L_MPM_SHLD_DEPLOY_IND ) < 2.5f );
+
+	s.Bundle( B_PLMPM_1 )->SetDiscrete( L_MPM_MOTOR_1_PWR, 5.0f );
+	s.Run( MPM_TRAVEL_S );
+	CHECK( s.Get( B_PLMPM_1, L_MPM_SHLD_DEPLOY_IND ) > 2.5f );
+
+	// on the ground the MPM does not move (it is designed for zero g)
+	fake::SetFlightState( s.sts, fake::STATE_PRELAUNCH );
+	s.Bundle( B_PLMPM_1 )->SetDiscrete( L_MPM_MOTOR_1_PWR, -5.0f );
+	s.Run( MPM_TRAVEL_S );
+	CHECK( s.Get( B_PLMPM_1, L_MPM_SHLD_DEPLOY_IND ) > 2.5f );
+}
+
+static void test_payload_mpm_scenario_roundtrip( void )
+{
+	std::string saved;
+	{
+		Shuttle a;
+		a.AddPayloadMpm();
+		a.Realize();
+		a.Bundle( B_PLMPM_1 )->SetDiscrete( L_MPM_MOTOR_1_PWR, -5.0f );
+		a.Run( 20.0 );// half way
+		saved = SaveScenario( a );
+	}
+	Shuttle b;
+	b.AddPayloadMpm();
+	LoadScenario( b, saved );
+	CHECK( SaveScenario( b ) == saved );
+	CHECK( saved.find( "MPM_ROLLOUT" ) != std::string::npos );
+}
+
+// ---- the active latches of the payload bay, the payload deployment system, the doors
+
+namespace
+{
+	constexpr const char* B_LATCH = "PL_1_SEL_LATCH_1";
+	constexpr unsigned short L_LATCH_LATCHED = 0, L_LATCH_RELEASED = 1, L_LATCH_MOTOR_1 = 2, L_LATCH_IND_A = 3;
+	constexpr double LATCH_TRAVEL_S = 90.0;// the latch needs less than this to go from one end to the other
+}
+
+// the latch closes with the reverse of its motor and opens with the motor; the indications (with their power) follow it
+static void test_active_latch_closes_and_opens( void )
+{
+	Shuttle s;
+	s.AddActiveLatch();
+	s.Realize();
+	s.Set( B_LATCH, L_LATCH_IND_A, true );
+	s.Run( 1.0 );
+	CHECK( s.Get( B_LATCH, L_LATCH_RELEASED ) > 2.5f );// released at the start
+	CHECK( s.Get( B_LATCH, L_LATCH_LATCHED ) < 2.5f );
+
+	s.Bundle( B_LATCH )->SetDiscrete( L_LATCH_MOTOR_1, -5.0f );
+	s.Run( LATCH_TRAVEL_S );
+	CHECK( s.Get( B_LATCH, L_LATCH_LATCHED ) > 2.5f );
+	CHECK( s.Get( B_LATCH, L_LATCH_RELEASED ) < 2.5f );
+
+	s.Bundle( B_LATCH )->SetDiscrete( L_LATCH_MOTOR_1, 5.0f );
+	s.Run( LATCH_TRAVEL_S );
+	CHECK( s.Get( B_LATCH, L_LATCH_RELEASED ) > 2.5f );
+}
+
+static void test_active_latch_scenario_roundtrip( void )
+{
+	std::string saved;
+	{
+		Shuttle a;
+		a.AddActiveLatch();
+		a.Realize();
+		a.Bundle( B_LATCH )->SetDiscrete( L_LATCH_MOTOR_1, -5.0f );
+		a.Run( 3.0 );// in transit
+		saved = SaveScenario( a );
+	}
+	Shuttle b;
+	b.AddActiveLatch();
+	LoadScenario( b, saved );
+	b.Realize();// (the latches that are installed are known when the payload is loaded in Realize)
+	CHECK( SaveScenario( b ) == saved );
+	CHECK( saved.find( "LATCH_STATE_1" ) != std::string::npos );
+}
+
+// the payload deployment system and the doors run and keep their state in the scenario (smoke test: all the motors off, nothing moves)
+static void test_spds_and_doors_run_and_roundtrip( void )
+{
+	std::string saved;
+	{
+		Shuttle a;
+		a.AddSystems();
+		a.AddAirframe();
+		a.AddSpds();
+		a.Realize();
+		a.Run( 10.0 );
+		CHECK( a.spds->GetSubsystemMass() > 0.0 );
+		saved = SaveScenario( a );
+	}
+	CHECK( saved.find( "@SUBSYSTEM VentDoors" ) != std::string::npos );
+	Shuttle b;
+	b.AddSystems();
+	b.AddAirframe();
+	b.AddSpds();
+	LoadScenario( b, saved );
+	CHECK( SaveScenario( b ) == saved );
+}
+
+// ---- the payload bay doors
+
+namespace
+{
+	constexpr const char* B_PLBD_PORT = "PLBD_PORT_PDU";
+	constexpr const char* B_PLBD_STBD = "PLBD_STBD_PDU";
+	constexpr const char* B_PLBD_CL_1 = "PLBD_CL_1";
+	constexpr const char* B_PLBD_BLKHD_1 = "PLBD_BLKHD_1";
+	constexpr unsigned short L_PDU_MOTOR_1 = 0;
+	constexpr unsigned short L_CL_ACTUATOR[4] = {0, 3, 6, 9};// the four gangs of the centerline latches
+	constexpr unsigned short L_BLKHD_ACTUATOR[4] = {0, 3, 6, 9};// stbd forward, stbd aft, port forward, port aft
+	constexpr double LATCH_GANG_OPEN_S = 70.0;// the slowest gang takes 59 s (single motor)
+	constexpr double DOOR_MOVE_S = 40.0;// of the 125 s that a door takes
+
+	/** The value of a line of the scenario of a subsystem ("KEY value"); NaN if there is none. */
+	double SavedValue( const std::string& text, const char* subsystem, const char* key )
+	{
+		const size_t start = text.find( std::string( "@SUBSYSTEM " ) + subsystem + "\n" );
+		if (start == std::string::npos) return NAN;
+		const size_t end = text.find( "@ENDSUBSYSTEM", start );
+		const size_t k = text.find( std::string( "\n" ) + key + " ", start );
+		if ((k == std::string::npos) || (k > end)) return NAN;
+		return atof( text.c_str() + k + 1 + strlen( key ) + 1 );
+	}
+
+	/** The latches of the doors open (the motors of the gangs run to the open end). */
+	void OpenDoorLatches( Shuttle& s )
+	{
+		for (int i = 0; i < 4; i++)
+		{
+			s.Bundle( B_PLBD_CL_1 )->SetDiscrete( L_CL_ACTUATOR[i], 5.0f );
+			s.Bundle( B_PLBD_BLKHD_1 )->SetDiscrete( L_BLKHD_ACTUATOR[i], 5.0f );
+		}
+		s.Run( LATCH_GANG_OPEN_S );
+	}
+}
+
+// the doors open only when their latches are open, the starboard door goes first, and nothing moves on the ground
+static void test_payload_bay_doors_interlocks( void )
+{
+	Shuttle s;
+	s.AddPayloadBay();
+	s.Realize();
+	s.Bundle( B_PLBD_STBD )->SetDiscrete( L_PDU_MOTOR_1, 5.0f );
+	s.Bundle( B_PLBD_PORT )->SetDiscrete( L_PDU_MOTOR_1, 5.0f );
+	s.Run( DOOR_MOVE_S );
+	std::string t = SaveScenario( s );
+	CHECK_NEAR( SavedValue( t, "PayloadBay", "DOOR_STBD" ), 0.0, 1.0e-9 );// the latches hold the doors
+	CHECK_NEAR( SavedValue( t, "PayloadBay", "DOOR_PORT" ), 0.0, 1.0e-9 );
+
+	OpenDoorLatches( s );
+	s.Run( DOOR_MOVE_S );
+	t = SaveScenario( s );
+	CHECK( SavedValue( t, "PayloadBay", "DOOR_LATCH_CL_1_4" ) > 0.5 );
+	CHECK( SavedValue( t, "PayloadBay", "DOOR_STBD" ) > 0.1 );
+	CHECK( SavedValue( t, "PayloadBay", "DOOR_PORT" ) > 0.1 );// the starboard door has gone first, so the port door follows
+
+	// on the ground the doors do not move (they are designed for zero g)
+	const double stbd = SavedValue( t, "PayloadBay", "DOOR_STBD" );
+	fake::SetFlightState( s.sts, fake::STATE_PRELAUNCH );
+	s.Run( DOOR_MOVE_S );
+	CHECK_NEAR( SavedValue( SaveScenario( s ), "PayloadBay", "DOOR_STBD" ), stbd, 1.0e-9 );
+}
+
+// the port door does not open before the starboard door (it is under it)
+static void test_payload_bay_port_door_waits_for_starboard( void )
+{
+	Shuttle s;
+	s.AddPayloadBay();
+	s.Realize();
+	OpenDoorLatches( s );
+	s.Bundle( B_PLBD_PORT )->SetDiscrete( L_PDU_MOTOR_1, 5.0f );
+	s.Run( DOOR_MOVE_S );
+	CHECK_NEAR( SavedValue( SaveScenario( s ), "PayloadBay", "DOOR_PORT" ), 0.0, 1.0e-9 );
+}
+
+static void test_payload_bay_scenario_roundtrip( void )
+{
+	std::string saved;
+	{
+		Shuttle a;
+		a.AddPayloadBay();
+		a.Realize();
+		OpenDoorLatches( a );
+		a.Bundle( B_PLBD_STBD )->SetDiscrete( L_PDU_MOTOR_1, 5.0f );
+		a.Run( 20.0 );
+		saved = SaveScenario( a );
+	}
+	CHECK( SavedValue( saved, "PayloadBay", "DOOR_STBD" ) > 0.05 );
+	Shuttle b;
+	b.AddPayloadBay();
+	LoadScenario( b, saved );
+	b.Realize();
+	CHECK( SaveScenario( b ) == saved );
+}
+
+// ---- the RCS feed
+
+// with the valves where the vessel starts every jet has a tank; with all the valves closed none has one, and the vessel is told about each change
+static void test_rcs_feed_follows_valves( void )
+{
+	Shuttle s;
+	s.AddSystems();
+	s.Realize();
+	s.Step( 0.05 );
+	RCSFeed* rf = s.rcsFeed();
+	std::map<int, int>& feed = fake::Outputs().jetFeed;
+	CHECK( (int)feed.size() == rcsjets::COUNT );
+	for (int j = 0; j < rcsjets::COUNT; j++) CHECK( rf->GetJetSource( j ) != rcsvalves::SRC_NONE );
+
+	// the switches to CLOSE (the valves take 1.5 s)
+	for (int sw = 0; sw < rcsvalves::SW_COUNT; sw++)
+	{
+		if (!rcsvalves::HasValve( sw )) continue;
+		char bundle[32];
+		sprintf_s( bundle, sizeof( bundle ), "RCSFEED_SW_%d", rcsvalves::BundleOf( sw ) );
+		s.Set( bundle, (unsigned short)rcsvalves::LineClose( sw ), true );
+	}
+	s.Run( 3.0 );
+	int fed = 0;
+	for (int j = 0; j < rcsjets::COUNT; j++) if (rf->GetJetSource( j ) != rcsvalves::SRC_NONE) fed++;
+	CHECK( fed == 0 );
+	for (const auto& f : feed) CHECK( f.second == rcsvalves::SRC_NONE );
+	for (int sw = 0; sw < rcsvalves::SW_COUNT; sw++) if (rcsvalves::HasValve( sw )) CHECK_NEAR( rf->GetValve( sw ), 0.0, 1.0e-9 );
+}
+
+// the valves in the scenario come back, and the jets get their tanks in the first step
+static void test_rcs_feed_scenario_roundtrip( void )
+{
+	std::string saved;
+	{
+		Shuttle a;
+		a.AddSystems();
+		a.Realize();
+		for (int sw = 0; sw < rcsvalves::SW_COUNT; sw++)
+		{
+			if (!rcsvalves::HasValve( sw )) continue;
+			char bundle[32];
+			sprintf_s( bundle, sizeof( bundle ), "RCSFEED_SW_%d", rcsvalves::BundleOf( sw ) );
+			a.Set( bundle, (unsigned short)rcsvalves::LineClose( sw ), true );
+		}
+		a.Run( 3.0 );
+		saved = SaveScenario( a );
+	}
+	Shuttle b;
+	b.AddSystems();
+	LoadScenario( b, saved );
+	CHECK( SaveScenario( b ) == saved );
+	b.Realize();
+	b.Step( 0.05 );
+	for (int j = 0; j < rcsjets::COUNT; j++) CHECK( b.rcsFeed()->GetJetSource( j ) == rcsvalves::SRC_NONE );
+}
+
+// ---- the PRSD
+
+// the fuel cells take the reactants from the tanks, and the mass of the vessel follows
+static void test_prsd_reactants( void )
+{
+	Shuttle s;
+	s.AddSystems();
+	s.Realize();
+	s.Run( 1.0 );
+	eps::PRSD* prsd = s.prsd();
+	CHECK( prsd->HasReactants() );
+	const double m0 = prsd->GetSubsystemMass();
+	prsd->ConsumeReactants( 1.0, 0.125 );
+	CHECK_NEAR( m0 - prsd->GetSubsystemMass(), 1.125, 1.0e-6 );
+	prsd->ConsumeReactants( 1.0e6, 1.0e6 );// more than the tanks have
+	CHECK( !prsd->HasReactants() );
+	CHECK( prsd->GetSubsystemMass() >= 0.0 );
+}
+
+static void test_prsd_scenario_roundtrip( void )
+{
+	std::string saved;
+	double mass = 0.0;
+	{
+		Shuttle a;
+		a.AddSystems();
+		a.Realize();
+		a.Run( 1.0 );
+		a.prsd()->ConsumeReactants( 20.0, 2.5 );
+		mass = a.prsd()->GetSubsystemMass();
+		saved = SaveScenario( a );
+	}
+	Shuttle b;
+	b.AddSystems();
+	LoadScenario( b, saved );
+	b.Realize();
+	CHECK_NEAR( b.prsd()->GetSubsystemMass(), mass, 1.0e-3 );
+	CHECK( SaveScenario( b ) == saved );
+}
+
+// ---- the cabin lighting
+
+namespace
+{
+	constexpr const char* B_CABIN_SW = "CABIN_LTG_SW";
+	constexpr const char* B_CABIN_KNOB = "CABIN_LTG_KNOB";
+	constexpr float KNOB_FULL_VOLTS = 5.0f;
+	constexpr double LIGHT_SETTLE_S = 20.0;// the lamps follow their switches with a fade
+}
+
+// a floodlight follows its switch and its knob; no AC power, no light; the emergency lighting does not need the AC power
+static void test_cabin_lighting_follows_switches( void )
+{
+	Shuttle s;
+	s.AddSystems();
+	s.Realize();
+	CabinLighting* cl = s.cabinLighting();
+	s.Run( LIGHT_SETTLE_S );
+	CHECK_NEAR( cl->GetFloodLevel( CabinLighting::FLOOD_MS ), 0.0, 1.0e-6 );
+
+	s.Set( B_CABIN_SW, CabinLighting::SW_MS_ON, true );
+	s.Bundle( B_CABIN_KNOB )->SetDiscrete( CabinLighting::KNOB_MS, KNOB_FULL_VOLTS );
+	s.Run( LIGHT_SETTLE_S );
+	const double on = cl->GetFloodLevel( CabinLighting::FLOOD_MS );
+	CHECK( on > 0.5 );
+
+	s.Bundle( B_CABIN_KNOB )->SetDiscrete( CabinLighting::KNOB_MS, KNOB_FULL_VOLTS / 2.0f );
+	s.Run( LIGHT_SETTLE_S );
+	const double half = cl->GetFloodLevel( CabinLighting::FLOOD_MS );
+	CHECK( half < on );
+	CHECK( half > 0.0 );
+
+	cl->SetPowerFactor( 0.0 );// the inverters are lost
+	s.Run( LIGHT_SETTLE_S );
+	CHECK_NEAR( cl->GetFloodLevel( CabinLighting::FLOOD_MS ), 0.0, 1.0e-6 );
+	CHECK_NEAR( cl->GetMeanPanelScale(), 0.0, 1.0e-6 );
+
+	s.Set( B_CABIN_SW, CabinLighting::SW_EMERGENCY, true );
+	s.Run( LIGHT_SETTLE_S );
+	CHECK( cl->GetFloodLevel( CabinLighting::FLOOD_CDR_GLARE ) > 0.5 );
+}
+
+// ---- the systems together: the electrical power system loaded by the others
+
+namespace
+{
+	/** Current of the three fuel cells together [A]. */
+	double FuelCellCurrent( const eps::PowerSystem* e )
+	{
+		double a = 0.0;
+		for (int k = 0; k < 3; k++) a += e->Model().fc[k].current;
+		return a;
+	}
+}
+
+// the floodlights of the cabin are loads of the AC buses: with them on the cells give more current; with the inverters off the lights go out
+static void test_cabin_lighting_loads_the_electrical_system( void )
+{
+	Shuttle s;
+	s.AddSystems();
+	eps::PowerSystem* e = s.AddEPS();
+	s.Realize();
+	s.Run( FC_SETTLE_S );
+	const double dark = FuelCellCurrent( e );
+	CHECK( dark > 0.0 );
+
+	s.Set( B_CABIN_SW, CabinLighting::SW_CDR_GLARE_BRIGHT, true );
+	s.Set( B_CABIN_SW, CabinLighting::SW_PLT_GLARE_BRIGHT, true );
+	s.Set( B_CABIN_SW, CabinLighting::SW_MS_ON, true );
+	s.Set( B_CABIN_SW, CabinLighting::SW_PS_ON, true );
+	s.Set( B_CABIN_SW, CabinLighting::SW_OS_ON, true );
+	for (int k = CabinLighting::KNOB_MS; k <= CabinLighting::KNOB_OS; k++) s.Bundle( B_CABIN_KNOB )->SetDiscrete( (unsigned short)k, KNOB_FULL_VOLTS );
+	s.Run( FC_SETTLE_S );
+	CHECK( s.cabinLighting()->GetFloodLevel( CabinLighting::FLOOD_CDR_GLARE ) > 0.5 );
+	CHECK( FuelCellCurrent( e ) > dark );
+
+	// the switches of the inverters need the control power (the breakers AC CONTR closed): INV/AC BUS 1, 2, 3 to OFF takes all the AC buses off: no AC power, no light
+	for (int cb = 0; cb < 9; cb++) EpsSwitch( s, epslines::CB_AC_CONTR + cb, true );
+	s.Run( 2.0 );
+	for (int bus = 0; bus < 3; bus++) EpsSwitch( s, epslines::SW_INVAC_OFF + bus, true );
+	s.Run( 2.0 );
+	for (int bus = 0; bus < 3; bus++) EpsSwitch( s, epslines::SW_INVAC_OFF + bus, false );
+	s.Run( FC_SETTLE_S );
+	CHECK_NEAR( s.cabinLighting()->GetFloodLevel( CabinLighting::FLOOD_CDR_GLARE ), 0.0, 1.0e-3 );
+}
+
+// the numbers of a running APU against the documentation: the speed of the primary controller is the normal speed of the model (103 percent, APUModel.h, from the
+// workbook of the APU: 100 percent is the speed that the controller holds, 113 the high speed), and the main pump gives 3000 psi (+-10 percent) with the switch in NORM
+static void test_apu_numbers_match_the_documentation( void )
+{
+	Shuttle s;
+	s.AddSystems();
+	s.Realize();
+	StartHydraulics( s );
+	for (int i = 1; i <= 3; i++)
+	{
+		CHECK_NEAR( s.apu( i )->GetAPUSpeed(), apumodel::SPEED_NORM_PCT, 1.5 );
+		CHECK_NEAR( s.apu( i )->GetHydraulicPressure(), 3000.0, 300.0 );
+		CHECK( s.apu( i )->GetAPUSpeed() < apumodel::SPEED_HIGH_PCT );// no overspeed light
+		CHECK( !s.apu( i )->IsFailed() );
+	}
+}
+
+// the landing in sequence (the systems together): the APUs give the pressure, the gear comes down, the vessel touches down (the nose gear takes weight when the nose is down), the
+// drag chute is deployed on the rollout and jettisoned when the vessel is slow, and the aerosurfaces still follow the commands with the three systems
+static void test_landing_sequence( void )
+{
+	Shuttle s;
+	s.AddSystems();
+	s.AddAirframe();
+	s.gear->OnParseLine( "NLG 0" );
+	s.gear->OnParseLine( "LMG 0" );
+	s.gear->OnParseLine( "RMG 0" );
+	s.Realize();
+	s.chute->AddAero();
+	StartHydraulics( s );
+	for (int i = 1; i <= 3; i++) CHECK( s.apu( i )->GetHydraulicPressure() > HYD_NORMAL_MIN_PSI );
+
+	// the approach: the gear is armed and deployed
+	fake::VesselData& d = fake::Data( s.sts );
+	d.airspeed = d.groundspeed = 100.0;// [m/s] (approach speed of the order of 190 kt, 100 m/s is the touchdown)
+	CHECK( s.Get( B_GEAR, L_GEAR_NLG_DOWN ) < 2.5f );
+	s.Set( B_GEAR, L_GEAR_ARM, true );
+	s.Set( B_GEAR, L_GEAR_DEPLOY, true );
+	s.Run( GEAR_DEPLOY_MAX_S );
+	CHECK( s.Get( B_GEAR, L_GEAR_NLG_DOWN ) > 2.5f );
+	CHECK( s.Get( B_GEAR, L_GEAR_LMG_DOWN ) > 2.5f );
+	CHECK( s.Get( B_GEAR, L_GEAR_RMG_DOWN ) > 2.5f );
+	CHECK( s.Get( B_GEAR, L_GEAR_NLG_NO_WOW ) > 2.5f );// in the air
+
+	// the touchdown: main gear first, the nose gear when the nose comes down
+	d.groundContact = true;
+	d.pitch = 0.0;
+	s.Run( 2.0 );
+	CHECK( s.Get( B_GEAR, L_GEAR_NLG_NO_WOW ) > 2.5f );
+	d.pitch = NLG_WOW_PITCH;
+	s.Run( 2.0 );
+	CHECK( s.Get( B_GEAR, L_GEAR_NLG_NO_WOW ) < 2.5f );
+
+	// the rollout: the chute out at 100 m/s (below the limit of deployment of 165 kt = 85 m/s it is deployed automatically; here the crew does it), it is inflated, then
+	// jettisoned when the vessel is slower than 60 kt
+	const double* area = d.dragElements[0].area;
+	s.Set( "DRAG_CHUTE", 2, true );
+	s.Run( 20.0 );
+	CHECK_NEAR( *area, 1.0, 1.0e-6 );
+	d.groundspeed = d.airspeed = 20.0;// [m/s] below 60 kt
+	s.Run( 2.0 );
+	CHECK_NEAR( *area, 0.0, 1.0e-9 );
+	CHECK( fake::CreatedVessels().size() == 1 );
+
+	// the surfaces still answer
+	const float start = s.Get( B_AERO_POS, L_AERO_ELEVON_LOB );
+	s.Bundle( B_AERO_CMD )->SetDiscrete( L_AERO_ELEVON_LOB, 5.0f );
+	s.Run( 10.0 );
+	CHECK( s.Get( B_AERO_POS, L_AERO_ELEVON_LOB ) > start );
+}
+
+// a running APU is a load of the buses
+static void test_apu_loads_the_electrical_system( void )
+{
+	Shuttle s;
+	s.AddSystems();
+	eps::PowerSystem* e = s.AddEPS();
+	s.Realize();
+	s.Run( FC_SETTLE_S );
+	const double idle = FuelCellCurrent( e );
+
+	ReadyWsb1( s );
+	ArmApu1( s );
+	s.Set( B_APU1, L_APU_RUN, true );
+	s.Run( 40.0 );
+	CHECK( s.apu( 1 )->GetAPUSpeed() > APU_RUNNING_MIN_PCT );
+	CHECK( FuelCellCurrent( e ) > idle );
+}
+
+// the whole vessel as Atlantis makes it (all its subsystems, the GPCs with their software, the buses): it is realized and runs without a crash or a failed assertion
+static void test_whole_vessel_runs( void )
+{
+	Shuttle s;
+	s.AddVessel();
+	s.Realize();
+	s.Run( 3.0 );
+	CHECK( s.gncGpc != NULL );
+	CHECK( s.smGpc != NULL );
+	CHECK( s.Bundle( "APU_INJ_WATER" ) != NULL );// (the default mission has no arm)
+}
+
+// the arm with the real GPC: the software of the arm (PDRS_SOP) runs in SM OPS 2 (MM 201) and finds the arm through the vessel; END EFF moves the end effector
+static void test_arm_with_the_real_gpc_in_sm_ops2( void )
+{
+	Shuttle s;
+	s.AddVessel();
+	RMS* rms = s.AddRMS();
+	rms->OnParseLine( "ANGLES 0 40 -80 40 0 0" );
+	s.Realize();
+	s.Run( 1.0 );
+	CHECK( !rms->UsingGpc() || s.smGpc->GetMajorMode() == 0 );// (the software attaches to the arm in its first step; in any mode)
+	s.smGpc->SetMajorMode( 201 );
+	s.Run( 2.0 );
+	CHECK( s.smGpc->GetMajorMode() == 201 );
+	CHECK( rms->UsingGpc() );
+
+	s.Set( B_RMS, L_RMS_SELECT, true );
+	s.Set( B_PANEL, L_POWER_PRIMARY, true );
+	s.Set( B_MODE, L_MODE_END_EFF, true );
+	s.Run( 1.0 );
+	s.Set( B_PANEL, L_ENTER, true );
+	s.Run( 1.0 );
+	s.Set( B_PANEL, L_ENTER, false );
+	s.Run( 1.0 );
+	const VECTOR3 p0 = EEPosition( s );
+	s.Bundle( B_HC )->SetDiscrete( L_THC_X, THC_FULL );
+	s.Run( 5.0 );
+	CHECK( length( EEPosition( s ) - p0 ) > 1.0e-3 );
+}
+
+// before the GPC is in SM OPS 2 the software of the arm does not run: END EFF does not move the arm
+static void test_arm_does_not_move_before_sm_ops2( void )
+{
+	Shuttle s;
+	s.AddVessel();
+	RMS* rms = s.AddRMS();
+	rms->OnParseLine( "ANGLES 0 40 -80 40 0 0" );
+	s.Realize();
+	s.Set( B_RMS, L_RMS_SELECT, true );
+	s.Set( B_PANEL, L_POWER_PRIMARY, true );
+	s.Set( B_MODE, L_MODE_END_EFF, true );
+	s.Run( 1.0 );
+	s.Set( B_PANEL, L_ENTER, true );
+	s.Run( 1.0 );
+	s.Set( B_PANEL, L_ENTER, false );
+	s.Run( 1.0 );
+	CHECK( s.smGpc->GetMajorMode() != 201 );
+	const VECTOR3 p0 = EEPosition( s );
+	s.Bundle( B_HC )->SetDiscrete( L_THC_X, THC_FULL );
+	s.Run( 5.0 );
+	CHECK( length( EEPosition( s ) - p0 ) < 1.0e-6 );
+}
+
+// every major mode of the GNC GPC and of the SM GPC runs for a while with all its software, the displays' data and the buses (the software of the mode is active, the one of the others
+// is not): no crash, no failed assertion, no access outside of the arrays (the AddressSanitizer), and the GPC reaches the mode
+static void test_every_major_mode_runs( void )
+{
+	const unsigned short gncModes[] = {101, 102, 103, 104, 105, 106, 201, 202, 301, 302, 303, 304, 305, 601, 602, 603, 801, 901};
+	const unsigned short smModes[] = {201, 202};
+	Shuttle s;
+	s.AddVessel();
+	s.Realize();
+	for (unsigned short l = 0; l < 16; l++)
+	{
+		s.Set( "MDM_Power", l, true );
+		s.Set( "DDU_POWER", l, true );
+	}
+	for (unsigned short mm : gncModes)
+	{
+		// the flight state that the vessel has in each phase (the air data of the software are not zero in the atmosphere)
+		fake::VesselData& v = fake::Data( s.sts );
+		const bool atmosphere = (mm >= 304 && mm <= 305) || (mm >= 601 && mm <= 603);
+		const bool terminal = (mm >= 602);
+		v.altitude = terminal ? 12000.0 : (atmosphere ? 90000.0 : 300000.0);
+		v.airspeed = v.groundspeed = terminal ? 300.0 : (atmosphere ? 7500.0 : 7700.0);
+		v.mach = terminal ? 1.0 : (atmosphere ? 25.0 : 0.0);
+		v.dynPressure = atmosphere ? 1000.0 : 0.0;
+		v.atmPressure = atmosphere ? 20.0 : 0.0;
+		constexpr double EARTH_RADIUS = 6.378e6;// [m]
+		v.gpos = _V( EARTH_RADIUS + v.altitude, 0.0, 0.0 );
+		v.gvel = _V( 0.0, v.airspeed, 0.0 );
+		s.gncGpc->SetMajorMode( mm );
+		s.Run( 4.0 );
+		CHECK( s.gncGpc->GetMajorMode() == mm );
+	}
+	for (unsigned short mm : smModes)
+	{
+		s.smGpc->SetMajorMode( mm );
+		s.Run( 4.0 );
+		CHECK( s.smGpc->GetMajorMode() == mm );
+	}
+}
+
+// the entry software reads the state of the vessel and gets the navigation right: the velocity relative to the Earth that rotates (VE, ft/s) is the one of the vessel minus the
+// velocity of the ground under it (the vessel flies east at 7500 m/s over the equator: 7500 - 7.292e-5 * r = 7028 m/s)
+static void test_entry_software_navigation( void )
+{
+	constexpr double EARTH_RADIUS = 6.378e6;// [m]
+	constexpr double EARTH_RATE = 7.2921159e-5;// [rad/s]
+	constexpr double FT_PER_M = 3.280839895;
+	Shuttle s;
+	s.AddVessel();
+	s.Realize();
+	for (unsigned short l = 0; l < 16; l++)
+	{
+		s.Set( "MDM_Power", l, true );
+		s.Set( "DDU_POWER", l, true );
+	}
+	fake::VesselData& v = fake::Data( s.sts );
+	v.altitude = 90000.0;
+	v.gpos = _V( EARTH_RADIUS + v.altitude, 0.0, 0.0 );
+	v.gvel = _V( 0.0, 0.0, 7500.0 );// (the poles of the planets of Orbiter are on the y axis: at x the ground moves along +z)
+	v.airspeed = v.groundspeed = 7500.0;
+	s.gncGpc->SetMajorMode( 304 );
+	s.Run( 3.0 );
+	const double expectedVE = (7500.0 - (EARTH_RATE * (EARTH_RADIUS + v.altitude))) * FT_PER_M;
+	CHECK_NEAR( s.gncGpc->ReadCOMPOOL_SS( SCP_VE ), expectedVE, 0.01 * expectedVE );
+	const double expectedVI = 7500.0 * FT_PER_M;
+	CHECK_NEAR( s.gncGpc->ReadCOMPOOL_SS( SCP_VI ), expectedVI, 0.01 * expectedVI );
+}
+
+namespace
+{
+	constexpr double FT_PER_M = 3.280839895;
+	constexpr double FT_PER_NM = 6076.11549;
+	constexpr double PA_PER_PSF = 47.88026;// [Pa/psf]
+	constexpr double EARTH_PERIOD_S = 86164.0905;// [s] (the fake's)
+
+	void PowerGncDisplays( Shuttle& s )
+	{
+		for (unsigned short l = 0; l < 16; l++)
+		{
+			s.Set( "MDM_Power", l, true );
+			s.Set( "DDU_POWER", l, true );
+		}
+	}
+
+	/** Puts the vessel at a position [ft] and a velocity [ft/s] relative to the Earth, both in the ECEF frame of the software (the y and z of the Orbiter exchanged), altFt [ft] over the runway. */
+	void SetEcefState( Shuttle& s, const VECTOR3& pos, const VECTOR3& vel, double altFt )
+	{
+		fake::VesselData& v = fake::Data( s.sts );
+		v.gpos = _V( pos.x, pos.z, pos.y ) / FT_PER_M;
+		const double lon = atan2( v.gpos.z, v.gpos.x );
+		const VECTOR3 ground = _V( -sin( lon ), 0.0, cos( lon ) ) * (2.0 * PI / EARTH_PERIOD_S * hypot( v.gpos.x, v.gpos.z ));// the Earth turns under the vessel
+		v.gvel = (_V( vel.x, vel.z, vel.y ) / FT_PER_M) + ground;
+		v.altitude = altFt / FT_PER_M;
+		v.airspeed = v.groundspeed = length( vel ) / FT_PER_M;
+	}
+
+	/**
+	 * Puts the vessel on the great circle through the primary runway of the GPC: distNm [NM] before the threshold on the extended center line, altFt [ft] above it, flying
+	 * at the relative velocity veFps [ft/s] towards the runway, turned by headingOffsetDeg to the left (negative: to the right), sinking at sinkFps [ft/s]. The position is
+	 * built in the ECEF frame of the software (the runway position and the matrix to the runway frame of the COMPOOL).
+	 */
+	void PlaceOnApproach( Shuttle& s, double distNm, double altFt, double veFps, double headingOffsetDeg, double sinkFps )
+	{
+		const VECTOR3 rls = s.gncGpc->ReadCOMPOOL_VS( SCP_PRI_POS );// [ft] ECEF
+		const MATRIX3 g2r = s.gncGpc->ReadCOMPOOL_MS( SCP_PRI_G2R );
+		const VECTOR3 u0 = unit( rls );
+		const VECTOR3 h0 = _V( g2r.m11, g2r.m12, g2r.m13 );// the runway heading (its x axis)
+		const double theta = distNm * FT_PER_NM / length( rls );// [rad] the angle at the center of the Earth
+		const VECTOR3 u = (u0 * cos( theta )) - (h0 * sin( theta ));
+		VECTOR3 t = (u0 * sin( theta )) + (h0 * cos( theta ));// the direction of flight towards the runway
+		const double d = headingOffsetDeg * RAD;
+		t = (t * cos( d )) + (crossp( u, t ) * sin( d ));// turned to the left about the vertical
+		SetEcefState( s, u * (length( rls ) + altFt), (t * veFps) - (u * sinkFps), altFt );
+	}
+
+	/**
+	 * Puts the vessel at a position in the frame of the primary runway (x along the runway from the threshold, y to the right, in feet) altFt [ft] over the runway, flying
+	 * at (vxFps, vyFps) [ft/s] in the runway frame and sinking at sinkFps [ft/s].
+	 */
+	void PlaceInRunwayFrame( Shuttle& s, double xFt, double yFt, double altFt, double vxFps, double vyFps, double sinkFps )
+	{
+		const VECTOR3 rls = s.gncGpc->ReadCOMPOOL_VS( SCP_PRI_POS );
+		const MATRIX3 g2r = s.gncGpc->ReadCOMPOOL_MS( SCP_PRI_G2R );
+		VECTOR3 pos = rls + tmul( g2r, _V( xFt, yFt, 0.0 ) );
+		pos = unit( pos ) * (length( rls ) + altFt);
+		SetEcefState( s, pos, tmul( g2r, _V( vxFps, vyFps, 0.0 ) ) - (unit( pos ) * sinkFps), altFt );
+	}
+
+	/** The aerodynamic forces of the vessel: a drag acceleration [ft/s^2] and a lift over drag, in the mass of the vessel. */
+	void SetAerodynamics( Shuttle& s, double dragFps2, double lod )
+	{
+		fake::VesselData& v = fake::Data( s.sts );
+		const double dragN = dragFps2 / FT_PER_M * v.mass;
+		v.drag = _V( 0.0, 0.0, dragN );
+		v.lift = _V( 0.0, dragN * lod, 0.0 );
+		v.force = _V( 0.0, 0.0, 0.0 );
+	}
+
+	/** One cycle of the entry software (1.92 s) and a margin. */
+	void RunGuidanceCycles( Shuttle& s, int cycles )
+	{
+		s.Run( 2.0 * cycles + 0.2 );
+	}
+}
+
+namespace
+{
+	/** A state of the vessel in the entry (the inputs of the software of MM 304) and what the entry software gives for it. */
+	struct EntryState
+	{
+		double distNm = 1500.0;// [NM] before the runway threshold, on the extended center line
+		double altFt = 400000.0;// [ft]
+		double veFps = 20000.0;// [ft/s] velocity relative to the Earth
+		double offsetDeg = 0.0;// [deg] heading turned to the left of the course to the runway
+		double sinkFps = 100.0;// [ft/s]
+		double dragFps2 = 3.0;// [ft/s^2]
+		double lod = 1.0;// lift over drag
+		double rollDeg = 0.0;// [deg] bank angle (positive: right wing down)
+		double aoaDeg = 40.0;// [deg]
+	};
+
+	struct EntryOutputs
+	{
+		double trang, delaz, acmd1, alpcmd, rollcmd;// [NM], [deg], [deg], [deg], [deg]
+		unsigned short islect, egEnd;
+		unsigned short majorMode;
+	};
+
+	void SetEntryState( Shuttle& s, const EntryState& e )
+	{
+		PlaceOnApproach( s, e.distNm, e.altFt, e.veFps, e.offsetDeg, e.sinkFps );
+		SetAerodynamics( s, e.dragFps2, e.lod );
+		fake::VesselData& v = fake::Data( s.sts );
+		v.aoa = e.aoaDeg * RAD;
+		v.bank = -e.rollDeg * RAD;// (the software takes the roll as the opposite of the bank of Orbiter)
+	}
+
+	EntryOutputs ReadEntryOutputs( Shuttle& s )
+	{
+		EntryOutputs o;
+		o.trang = s.gncGpc->ReadCOMPOOL_SS( SCP_TRANG );
+		o.delaz = s.gncGpc->ReadCOMPOOL_SS( SCP_DELAZ ) * DEG;
+		o.acmd1 = s.gncGpc->ReadCOMPOOL_SS( SCP_ACMD1 );
+		o.alpcmd = s.gncGpc->ReadCOMPOOL_SS( SCP_ALPCMD );
+		o.rollcmd = s.gncGpc->ReadCOMPOOL_SS( SCP_ROLLCMD );
+		o.islect = s.gncGpc->ReadCOMPOOL_IS( SCP_ISLECT );
+		o.egEnd = s.gncGpc->ReadCOMPOOL_IS( SCP_EG_END );
+		o.majorMode = s.gncGpc->GetMajorMode();
+		return o;
+	}
+
+	/** Runs the entry software (MM 304) from a state for a number of cycles; the vessel is in the state from the first step. */
+	EntryOutputs RunEntryCase( const EntryState& e, int cycles = 2 )
+	{
+		Shuttle s;
+		s.AddVessel();
+		s.Realize();// (the data of the runways of the landing site software are made here)
+		PowerGncDisplays( s );
+		SetEntryState( s, e );
+		s.gncGpc->SetMajorMode( 304 );
+		RunGuidanceCycles( s, cycles );
+		return ReadEntryOutputs( s );
+	}
+}
+
+// the ground track of the entry (EGRT) against the geometry of the approach: for a vessel on the extended center line of the runway the range to go (TRANG) is the distance along
+// the great circle plus the length of the turn around the heading alignment cone (the same for every distance), and the heading error (DELAZ) is the heading of the vessel
+// against the course to the cone: negative when the vessel points to the left of it (the target is on the right), positive when to the right
+static void test_entry_ground_track_range_and_heading_error( void )
+{
+	constexpr double DISTANCES_NM[] = {1500.0, 1000.0, 600.0};
+	double trang[3];
+	for (int i = 0; i < 3; i++)
+	{
+		EntryState e;
+		e.distNm = DISTANCES_NM[i];
+		const EntryOutputs o = RunEntryCase( e );
+		trang[i] = o.trang;
+		CHECK( (o.trang - e.distNm > 10.0) && (o.trang - e.distNm < 30.0) );// the turn around the cone is some 19 NM (the cone is 6.7 NM before the threshold and 3 NM of radius, JSC)
+		CHECK_NEAR( o.delaz, 0.0, 0.5 );// on the center line pointing at the runway
+	}
+	CHECK_NEAR( trang[0] - trang[1], DISTANCES_NM[0] - DISTANCES_NM[1], 0.2 );
+	CHECK_NEAR( trang[1] - trang[2], DISTANCES_NM[1] - DISTANCES_NM[2], 0.2 );
+
+	for (double offset : {10.0, -10.0, 25.0, -25.0})
+	{
+		EntryState e;
+		e.offsetDeg = offset;
+		CHECK_NEAR( RunEntryCase( e ).delaz, -offset, 0.3 );
+	}
+}
+
+// the angle of attack command of the entry follows the schedule of the flight software (the I-loads: 40 deg above 12250 ft/s, then down to 31 deg at 7250 ft/s, 23 deg at
+// 5000 ft/s and 15.8 deg at 3000 ft/s) while the pre-entry phase (the load factor below 0.132 g) holds the command to the schedule
+static void test_entry_alpha_command_follows_the_schedule( void )
+{
+	struct { double ve, alpha; } schedule[] = {{24000.0, 40.0}, {15000.0, 40.0}, {12300.0, 40.0}, {10000.0, 38.18}, {7250.0, 31.04}, {5000.0, 22.96}, {3000.0, 15.79}};
+	for (const auto& p : schedule)
+	{
+		EntryState e;
+		e.veFps = p.ve;
+		e.dragFps2 = 1.5;// 3.0 ft/s^2 of load factor: pre-entry
+		const EntryOutputs o = RunEntryCase( e );
+		CHECK( o.islect == 1 );
+		CHECK_NEAR( o.acmd1, p.alpha, 0.05 );
+		CHECK_NEAR( o.alpcmd, p.alpha, 0.05 );
+	}
+}
+
+// the pre-entry phase flies the bank of the pre-entry (0 deg), and when the load factor passes 4.25 ft/s^2 (0.132 g) the guidance goes to the temperature control phase and commands the bank
+static void test_entry_preentry_ends_at_the_load_factor( void )
+{
+	Shuttle s;
+	s.AddVessel();
+	s.Realize();
+	PowerGncDisplays( s );
+	EntryState e;
+	e.dragFps2 = 1.5;
+	SetEntryState( s, e );
+	s.gncGpc->SetMajorMode( 304 );
+	RunGuidanceCycles( s, 2 );
+	EntryOutputs o = ReadEntryOutputs( s );
+	CHECK( o.islect == 1 );
+	CHECK_NEAR( o.rollcmd, 0.0, 0.01 );
+	CHECK( o.egEnd == 0 );
+
+	e.dragFps2 = 3.0;
+	SetEntryState( s, e );
+	RunGuidanceCycles( s, 2 );
+	o = ReadEntryOutputs( s );
+	CHECK( o.islect == 2 );
+	CHECK( fabs( o.rollcmd ) > 20.0 );
+	CHECK( fabs( o.rollcmd ) < 120.0 );
+}
+
+// the bank command follows the drag error and the range: more drag than the reference flies less bank (the lift goes up), less range to go flies more bank
+static void test_entry_bank_command_follows_drag_and_range( void )
+{
+	double previous = 1.0e9;
+	for (double drag : {2.5, 3.0, 4.0, 5.0})
+	{
+		EntryState e;
+		e.dragFps2 = drag;
+		const double bank = fabs( RunEntryCase( e ).rollcmd );
+		CHECK( bank < previous );
+		previous = bank;
+	}
+	previous = 0.0;
+	for (double dist : {1500.0, 1400.0, 1300.0})
+	{
+		EntryState e;
+		e.distNm = dist;
+		const double bank = fabs( RunEntryCase( e ).rollcmd );
+		CHECK( bank > previous );
+		previous = bank;
+	}
+}
+
+// limits of the roll command: above 8000 ft/s, with the heading error on the side that the bank turns towards, the vertical L/D is limited (the bank does not go past 180 - 15 deg
+// with the heading error small and 180 - 37 deg with it near the limit; with the error on the other side the limit does not hold, the reversal is what takes it), under 8000 ft/s the
+// roll command is limited to 70 deg
+static void test_entry_roll_command_limits( void )
+{
+	EntryState e;
+	e.distNm = 800.0;// far short of range: asks for the most bank
+	e.rollDeg = 30.0;// banked right, pointing to the left of the course: the target is on the right
+	e.offsetDeg = 2.0;
+	CHECK_NEAR( fabs( RunEntryCase( e ).rollcmd ), 165.0, 0.01 );
+	e.offsetDeg = 10.0;// the heading error is near the limit of the heading (10.5 deg): the bank is limited more
+	CHECK_NEAR( fabs( RunEntryCase( e ).rollcmd ), 143.0, 0.01 );
+	e.offsetDeg = -2.0;// the error on the other side: no limit of the vertical L/D
+	CHECK_NEAR( fabs( RunEntryCase( e ).rollcmd ), 180.0, 0.01 );
+
+	EntryState slow;
+	slow.veFps = 6000.0;
+	slow.distNm = 300.0;
+	slow.dragFps2 = 1.5 * 6.0;
+	slow.rollDeg = 60.0;
+	const EntryOutputs o = RunEntryCase( slow );
+	CHECK( fabs( o.rollcmd ) <= 70.01 );
+}
+
+// the bank reversal: under 23000 ft/s the bank direction is the one of the current bank; when the vessel points away from the course to the cone by more than the limit of the
+// heading error (10.5 deg) the guidance commands the bank to the other side, and with the heading error under the limit it keeps the side
+static void test_entry_bank_reversal( void )
+{
+	EntryState e;
+	e.veFps = 15000.0;
+	e.distNm = 1000.0;
+	e.rollDeg = 40.0;// banked right
+	e.offsetDeg = 5.0;// pointing a little to the left of the course: the target is on the right
+	CHECK( RunEntryCase( e ).rollcmd > 0.0 );
+	e.offsetDeg = 0.0;
+	CHECK( RunEntryCase( e ).rollcmd > 0.0 );
+	e.offsetDeg = -8.0;// to the right by less than the limit: the same side
+	CHECK( RunEntryCase( e ).rollcmd > 0.0 );
+	e.offsetDeg = -15.0;// to the right by more than the limit: reversal
+	CHECK( RunEntryCase( e ).rollcmd < 0.0 );
+	e.rollDeg = -40.0;// banked left, the same heading errors, the mirror image
+	e.offsetDeg = 15.0;
+	CHECK( RunEntryCase( e ).rollcmd > 0.0 );
+	e.offsetDeg = -5.0;
+	CHECK( RunEntryCase( e ).rollcmd < 0.0 );
+}
+
+// the end of the entry guidance: under the velocity of the TAEM (2500 ft/s) the entry software sets its end flag and the GPC goes to MM 305 (TAEM) by itself; above it, not
+static void test_entry_ends_at_the_taem_velocity( void )
+{
+	EntryState e;
+	e.distNm = 60.0;
+	e.altFt = 80000.0;
+	e.dragFps2 = 3.0;
+	e.veFps = 3000.0;
+	EntryOutputs o = RunEntryCase( e );
+	CHECK( o.egEnd == 0 );
+	CHECK( o.majorMode == 304 );
+	e.veFps = 2400.0;
+	o = RunEntryCase( e, 3 );
+	CHECK( o.egEnd == 1 );
+	CHECK( o.majorMode == 305 );
+}
+
+namespace
+{
+	/** A state of the vessel in the TAEM (the inputs of the software of MM 305). */
+	struct TaemState
+	{
+		bool runwayFrame = true;// the position is given in the frame of the runway (else on the great circle of the runway: distNm and offsetDeg)
+		double distNm = 60.0;// [NM] before the threshold (great circle)
+		double offsetDeg = 0.0;// [deg] heading turned to the left of the course (great circle)
+		double xFt = -300000.0, yFt = 3000.0;// [ft] in the runway frame, y to the right
+		double headingOffsetDeg = 0.0;// [deg] heading turned to the left of the runway heading (runway frame)
+		double vyFps = 0.0;// [ft/s] lateral velocity in the runway frame (added to the heading)
+		double altFt = 80000.0;// [ft]
+		double veFps = 2500.0;// [ft/s]
+		double sinkFps = 150.0;// [ft/s]
+		double mach = 2.5;
+		double qbarPsf = 270.0;
+		bool straightIn = false;// the straight-in approach (OVHD 0) instead of the overhead
+		double warmupS = 3.0;// [s] the simulation runs before the GPC goes to MM 305: the software of the TAEM starts in the flight, not in the first step
+	};
+
+	struct TaemOutputs
+	{
+		unsigned short iphase, tgEnd;
+		double phic, dsbc, nzc, dpsac, rpred, eow, herror, rcir, ve, h, xhac, rf, rturn, ysgn;
+	};
+
+	void SetTaemState( Shuttle& s, const TaemState& t )
+	{
+		if (t.runwayFrame)
+		{
+			const double d = t.headingOffsetDeg * RAD;
+			PlaceInRunwayFrame( s, t.xFt, t.yFt, t.altFt, t.veFps * cos( d ), (-t.veFps * sin( d )) + t.vyFps, t.sinkFps );
+		}
+		else PlaceOnApproach( s, t.distNm, t.altFt, t.veFps, t.offsetDeg, t.sinkFps );
+		SetAerodynamics( s, 1.0, 4.0 );
+		fake::VesselData& v = fake::Data( s.sts );
+		v.aoa = 10.0 * RAD;
+		v.mach = t.mach;
+		v.dynPressure = t.qbarPsf * PA_PER_PSF;
+		s.gncGpc->WriteCOMPOOL_IS( SCP_OVHD, t.straightIn ? 0 : 1 );
+	}
+
+	TaemOutputs ReadTaemOutputs( Shuttle& s )
+	{
+		TaemOutputs o;
+		o.iphase = s.gncGpc->ReadCOMPOOL_IS( SCP_IPHASE );
+		o.tgEnd = s.gncGpc->ReadCOMPOOL_IS( SCP_TG_END );
+		o.phic = s.gncGpc->ReadCOMPOOL_SS( SCP_PHIC_AT );
+		o.dsbc = s.gncGpc->ReadCOMPOOL_SS( SCP_DSBC_AT );
+		o.nzc = s.gncGpc->ReadCOMPOOL_SS( SCP_NZC );
+		o.dpsac = s.gncGpc->ReadCOMPOOL_SS( SCP_DPSAC );
+		o.rpred = s.gncGpc->ReadCOMPOOL_SS( SCP_RPRED );
+		o.eow = s.gncGpc->ReadCOMPOOL_SS( SCP_EOW );
+		o.herror = s.gncGpc->ReadCOMPOOL_SS( SCP_HERROR );
+		o.rcir = s.gncGpc->ReadCOMPOOL_SS( SCP_RCIR );
+		o.ve = s.gncGpc->ReadCOMPOOL_SS( SCP_VE );
+		o.h = s.gncGpc->ReadCOMPOOL_SD( SCP_H );
+		o.xhac = s.gncGpc->ReadCOMPOOL_SS( SCP_XHAC );
+		o.rf = s.gncGpc->ReadCOMPOOL_SS( SCP_RF );
+		o.rturn = s.gncGpc->ReadCOMPOOL_SS( SCP_RTURN );
+		o.ysgn = s.gncGpc->ReadCOMPOOL_SS( SCP_YSGN );
+		return o;
+	}
+
+	/** Runs the TAEM software (MM 305) from a state for a number of seconds. */
+	TaemOutputs RunTaemCase( const TaemState& t, double seconds = 3.0 )
+	{
+		Shuttle s;
+		s.AddVessel();
+		s.Realize();
+		PowerGncDisplays( s );
+		SetTaemState( s, t );
+		s.Run( t.warmupS );
+		s.gncGpc->SetMajorMode( 305 );
+		s.Run( seconds );
+		return ReadTaemOutputs( s );
+	}
+}
+
+// the acquisition phase of the TAEM (IPHASE 1) against the geometry: the heading error to the tangent of the HAC (DPSAC) is the heading from the vessel to the tangent point of the circle
+// of the cone, and the roll command is 2.5 times it up to the limit of the roll at the Mach (30 deg above Mach 1); the predicted range (RPRED) is the distance plus the turn around the cone,
+// and the energy over weight (EOW) is the altitude plus the kinetic energy over the weight
+static void test_taem_acquisition_heading_range_and_energy( void )
+{
+	constexpr double GRAVITY_FPS2 = G * FT_PER_M;// [ft/s^2] (the gravitational acceleration of the API of Orbiter, 9.81 m/s^2)
+	TaemState t;// 300000 ft before the threshold, 3000 ft to the right of the center line, overhead approach (the HAC on the left)
+	TaemOutputs o = RunTaemCase( t, 12.0 );// (the radius of the turn settles in some cycles)
+	CHECK( o.iphase == 1 );
+	CHECK( o.tgEnd == 0 );
+	CHECK_NEAR( o.ysgn, -1.0, 0.01 );// (overhead: the HAC on the side opposite to the vessel)
+	// the heading to the tangent point: the center of the cone at (XHAC, YSGN * RF), the circle of the turn (radius RTURN) on the left of the path
+	const double dx = o.xhac - t.xFt;
+	const double dy = (o.ysgn * o.rf) - t.yFt;
+	const double tangent = (atan2( dy, dx ) + asin( o.rturn / hypot( dx, dy ) )) * DEG;
+	CHECK_NEAR( o.dpsac, tangent, 0.05 );
+	CHECK_NEAR( o.phic, 2.5 * o.dpsac, 0.05 );
+	CHECK_NEAR( o.eow, (o.h + (o.ve * o.ve / (2.0 * GRAVITY_FPS2))), 5.0 );
+	CHECK_NEAR( o.dsbc, 65.0, 0.01 );// above Mach 0.95 the speed brake is at 65 deg
+	CHECK( o.rpred > hypot( t.xFt, t.yFt ) );// longer than the straight line to the threshold
+	CHECK( o.rpred < hypot( t.xFt, t.yFt ) + (30.0 * FT_PER_NM) );
+
+	// the heading of the vessel 5 deg more to the left (the vessel points further from the cone) increases the error by the same, the roll command follows (inside the limit)
+	t.headingOffsetDeg = 5.0;
+	TaemOutputs left = RunTaemCase( t );
+	CHECK_NEAR( left.dpsac - o.dpsac, 5.0, 0.1 );
+	CHECK_NEAR( left.phic, 2.5 * left.dpsac, 0.05 );
+	// and far from it the roll command is at the limit of Mach 2.5: 30 deg, to the side of the error
+	t.headingOffsetDeg = 40.0;
+	left = RunTaemCase( t );
+	CHECK_NEAR( left.phic, 30.0, 0.01 );
+	t.headingOffsetDeg = -40.0;
+	CHECK_NEAR( RunTaemCase( t ).phic, -30.0, 0.01 );
+
+	// the range: 100000 ft nearer is 100000 ft less to go
+	t.headingOffsetDeg = 0.0;
+	t.xFt = -200000.0;
+	CHECK_NEAR( o.rpred - RunTaemCase( t ).rpred, 100000.0, 300.0 );
+}
+
+// the speed brake command: 65 deg above Mach 0.95; under it, closed with the energy far under the reference (more than 10000 ft), open to the limit (98.6 deg) with the energy over,
+// and between them with the dynamic pressure: the more dynamic pressure the more speed brake
+static void test_taem_speed_brake_follows_energy_and_dynamic_pressure( void )
+{
+	TaemState t;
+	t.mach = 0.8;
+	t.veFps = 850.0;
+	t.distNm = 20.0;
+	t.runwayFrame = false;
+	t.altFt = 88000.0;// the energy over weight of the reference at 20 NM
+	double previous = -1.0;
+	double dsbc[3];
+	int i = 0;
+	for (double q : {150.0, 200.0, 250.0})
+	{
+		t.qbarPsf = q;
+		dsbc[i] = RunTaemCase( t, 15.0 ).dsbc;
+		CHECK( dsbc[i] >= previous );
+		previous = dsbc[i++];
+	}
+	CHECK_NEAR( dsbc[0], 0.0, 0.01 );
+	CHECK( (dsbc[1] > 1.0) && (dsbc[1] < 97.0) );
+	CHECK_NEAR( dsbc[2], 98.6, 0.01 );
+
+	t.qbarPsf = 300.0;
+	t.altFt = 40000.0;// energy far under the reference
+	CHECK_NEAR( RunTaemCase( t, 15.0 ).dsbc, 0.0, 0.01 );
+	t.altFt = 150000.0;// energy far over
+	CHECK_NEAR( RunTaemCase( t, 15.0 ).dsbc, 98.6, 0.01 );
+}
+
+// the normal acceleration command goes from the dynamic pressure at the limits: with the dynamic pressure far under the reference it pushes over (-0.5 g, to gain speed), far over it
+// pulls up (+0.5 g), and in the reference it is inside the limits; it never leaves [-0.5, 0.5] g
+static void test_taem_normal_acceleration_follows_dynamic_pressure( void )
+{
+	TaemState t;
+	t.straightIn = true;
+	t.xFt = -45000.0;
+	t.yFt = -300.0;
+	t.altFt = 12500.0;
+	t.veFps = 600.0;
+	t.mach = 0.55;
+	double previous = -1.0;
+	for (double q : {50.0, 150.0, 285.0, 450.0, 700.0})
+	{
+		t.qbarPsf = q;
+		const double nzc = RunTaemCase( t, 15.0 ).nzc;
+		CHECK( (nzc >= -0.5001) && (nzc <= 0.5001) );
+		CHECK( nzc >= previous );
+		previous = nzc;
+	}
+	t.qbarPsf = 50.0;
+	CHECK_NEAR( RunTaemCase( t, 15.0 ).nzc, -0.5, 0.001 );
+	t.qbarPsf = 700.0;
+	CHECK_NEAR( RunTaemCase( t, 15.0 ).nzc, 0.5, 0.001 );
+}
+
+// the TAEM software starts in the flight (the GPC goes from MM 304 to MM 305) with the readings of the vessel: the filter of the dynamic pressure starts from it and not from
+// 0 psf (that made the guidance push over at -0.5 g for 14 s until the filter caught up)
+static void test_taem_starts_with_the_dynamic_pressure_of_the_flight( void )
+{
+	TaemState t;
+	t.straightIn = true;
+	t.xFt = -45000.0;
+	t.yFt = -300.0;
+	t.altFt = 12500.0;
+	t.veFps = 600.0;
+	t.mach = 0.55;
+	t.qbarPsf = 285.0;
+	const double nzc = RunTaemCase( t, 2.0 ).nzc;
+	CHECK( nzc > -0.3 );// (in the reference the command is at -0.26 g from the first second, the push over of the filter at 0 psf was -0.5 g)
+}
+
+// the phases of the TAEM on the straight-in approach: the acquisition (IPHASE 1) far from the cone, the heading alignment (IPHASE 2) near it, the prefinal (IPHASE 3) once on the
+// center line; in the prefinal the roll command is the bank to the center line: 0.04 deg per ft of the lateral error and 0.4 deg per ft/s of the lateral rate, limited to 30 deg
+static void test_taem_phases_and_prefinal_roll( void )
+{
+	TaemState t;
+	t.straightIn = true;
+	t.altFt = 12500.0;
+	t.veFps = 600.0;
+	t.mach = 0.55;
+	t.qbarPsf = 285.0;
+	t.yFt = -300.0;
+	t.xFt = -60000.0;
+	CHECK( RunTaemCase( t, 12.0 ).iphase == 1 );
+	t.xFt = -50000.0;
+	CHECK( RunTaemCase( t, 12.0 ).iphase == 2 );
+	t.xFt = -45000.0;
+	TaemOutputs o = RunTaemCase( t, 12.0 );
+	CHECK( o.iphase == 3 );
+	CHECK_NEAR( o.phic, 12.0, 0.3 );// 300 ft to the left of the center line: bank to the right
+	t.yFt = 300.0;
+	CHECK_NEAR( RunTaemCase( t, 12.0 ).phic, -12.0, 0.3 );
+	t.yFt = 1500.0;
+	CHECK_NEAR( RunTaemCase( t, 12.0 ).phic, -30.0, 0.01 );// limit of the prefinal
+	t.yFt = 300.0;
+	t.vyFps = 20.0;// and moving to the right at 20 ft/s: 8 deg more to the left
+	CHECK_NEAR( RunTaemCase( t, 12.0 ).phic, -20.0, 0.5 );
+}
+
+// the TAEM guidance is mirror symmetric: the same state on the other side of the center line gives the opposite roll command and heading error, and the same everything else
+static void test_taem_is_mirror_symmetric( void )
+{
+	for (bool straightIn : {false, true})
+		for (double x : {-60000.0, -50000.0, -45000.0, -38000.0})
+		{
+			TaemState t;
+			t.straightIn = straightIn;
+			t.xFt = x;
+			t.altFt = 12500.0;
+			t.veFps = 600.0;
+			t.mach = 0.55;
+			t.qbarPsf = 285.0;
+			t.yFt = 300.0;
+			const TaemOutputs a = RunTaemCase( t, 12.0 );
+			t.yFt = -300.0;
+			const TaemOutputs b = RunTaemCase( t, 12.0 );
+			CHECK( a.iphase == b.iphase );
+			CHECK_NEAR( a.phic, -b.phic, 0.02 );
+			CHECK_NEAR( a.dpsac, -b.dpsac, 0.02 );
+			CHECK_NEAR( a.ysgn, -b.ysgn, 0.01 );
+			CHECK_NEAR( a.nzc, b.nzc, 0.001 );
+			CHECK_NEAR( a.dsbc, b.dsbc, 0.01 );
+			CHECK_NEAR( a.rpred, b.rpred, 5.0 );
+			CHECK_NEAR( a.herror, b.herror, 5.0 );
+		}
+}
+
+// the end of the TAEM: the prefinal ends and hands to the approach and landing guidance (TG_END) under 5000 ft over the runway; above it, with the errors of the profile large, it does not
+static void test_taem_ends_under_the_alignment_altitude( void )
+{
+	TaemState t;
+	t.straightIn = true;
+	t.xFt = -15000.0;
+	t.yFt = -100.0;
+	t.veFps = 500.0;
+	t.mach = 0.45;
+	t.qbarPsf = 250.0;
+	t.altFt = 6500.0;
+	TaemOutputs o = RunTaemCase( t, 6.0 );
+	CHECK( o.iphase == 3 );
+	CHECK( o.tgEnd == 0 );
+	t.altFt = 4500.0;
+	o = RunTaemCase( t, 6.0 );
+	CHECK( o.iphase == 3 );
+	CHECK( o.tgEnd == 1 );
+}
+
+namespace
+{
+	constexpr double KEAS_PER_SQRT_PSF = 17.18;// equivalent airspeed [kt] = 17.18 * sqrt(dynamic pressure [psf]) (the guidance's)
+	constexpr double RUNWAY_WHEELS_FT = 18.5;// [ft] the guidance counts the altitude of the wheels (the reference point is higher)
+	constexpr double STEEP_GS_DEG = -20.0;// [deg] the steep glide slope of the light vehicle
+	constexpr double GS_INTERCEPT_FT = -7500.0;// [ft] where the steep glide slope (nominal aimpoint) meets the runway plane
+	constexpr double AIM_POINT_FT = 1000.0;// [ft] the aimpoint on the runway
+	constexpr double V_REF_FPS = 506.3;// [ft/s] the reference equivalent airspeed (300 kt)
+	constexpr double GS_NZ_PER_FT = 0.0024 + 0.0024;// [g/ft] altitude error gain of the glide slope phase
+	constexpr double GS_NZ_PER_FPS = 0.012 + 0.012;// [g/(ft/s)] altitude rate error gain of the glide slope phase
+	constexpr double FPS_PER_KT = 1.6878099;// [ft/s per kt]
+	constexpr double ISA_LAPSE_PER_FT = 6.8756e-6;// [1/ft] the standard atmosphere's troposphere: density ratio = (1 - 6.8756e-6 * h) ^ 4.2559
+	constexpr double ISA_DENSITY_EXPONENT = 4.2559;
+
+	/** A state of the vessel in the approach and landing (the inputs of the software AL_UPP and of the autoland guidance). */
+	struct AlState
+	{
+		double xFt = -30000.0, yFt = 0.0;// [ft] in the frame of the primary runway (y to the right)
+		double altFt = 8200.0;// [ft] over the runway
+		double veFps = 0.0;// [ft/s] velocity relative to the Earth (0: the true airspeed of the equivalent airspeed at the altitude, no wind)
+		double gammaDeg = STEEP_GS_DEG;// [deg] flight path angle
+		double vyFps = 0.0;// [ft/s] lateral velocity
+		double keas = 300.0;// [kt] equivalent airspeed (from the dynamic pressure)
+		double headwindKt = 0.0;// [kt] true airspeed over the ground speed
+		unsigned short igs = 1;// glide slope (1 light, 2 heavy)
+		unsigned short igi = 1;// aimpoint (1 nominal, 2 close-in)
+		unsigned short sbSel = 1;// speed brake option (1 nominal, 2 short field, 3 ELS)
+
+		/** The true airspeed [ft/s] of an equivalent airspeed [kt] at an altitude [ft]. */
+		static double TasFps( double keas, double altFt )
+		{
+			return keas * FPS_PER_KT / sqrt( pow( 1.0 - (ISA_LAPSE_PER_FT * altFt), ISA_DENSITY_EXPONENT ) );
+		}
+
+		/** The height [ft] of the steep glide slope above the runway at x [ft]. */
+		static double SlopeHeightFt( double x )
+		{
+			return (fabs( x - AIM_POINT_FT ) - (AIM_POINT_FT - GS_INTERCEPT_FT)) * tan( -STEEP_GS_DEG * RAD );
+		}
+
+		/** The x [ft] where the steep glide slope is at the height h [ft] over the runway. */
+		static double SlopeX( double h )
+		{
+			return AIM_POINT_FT - (AIM_POINT_FT - GS_INTERCEPT_FT) - (h / tan( -STEEP_GS_DEG * RAD ));
+		}
+	};
+
+	struct AlOutputs
+	{
+		unsigned short pmode, fmode;
+		double nz, phic, rc, dsbc, herr, hdot, ve, vi, h, x, y, ydot;
+	};
+
+	/** The vessel in the approach and landing guidance: MM 305 after the end of the TAEM guidance (TG_END), the vessel is put in a state and the GPC runs. */
+	class AlRig
+	{
+		public:
+			Shuttle s;
+
+			explicit AlRig( const AlState& a, bool tgEnd = true )
+			{
+				s.AddVessel();
+				s.Realize();
+				PowerGncDisplays( s );
+				s.gncGpc->WriteCOMPOOL_IS( SCP_IGS, a.igs );
+				s.gncGpc->WriteCOMPOOL_IS( SCP_IGI, a.igi );
+				s.gncGpc->WriteCOMPOOL_IS( SCP_SB_SEL, a.sbSel );
+				Place( a );
+				s.Run( 3.0 );// (the software starts in the flight)
+				s.gncGpc->SetMajorMode( 305 );
+				if (tgEnd) s.gncGpc->WriteCOMPOOL_IS( SCP_TG_END, 1 );
+			}
+
+			void Place( const AlState& a )
+			{
+				const double gamma = a.gammaDeg * RAD;
+				const double tas = (a.veFps > 0.0) ? a.veFps : AlState::TasFps( a.keas, a.altFt );
+				const double ve = tas - (a.headwindKt * FPS_PER_KT);// (the ground speed is under the airspeed by the headwind)
+				PlaceInRunwayFrame( s, a.xFt, a.yFt, a.altFt, ve * cos( gamma ), a.vyFps, -ve * sin( gamma ) );
+				SetAerodynamics( s, 1.0, 4.0 );
+				fake::VesselData& v = fake::Data( s.sts );
+				v.dynPressure = pow( a.keas / KEAS_PER_SQRT_PSF, 2.0 ) * PA_PER_PSF;
+				v.airspeed = tas / FT_PER_M;
+			}
+
+			AlOutputs Read( void )
+			{
+				AlOutputs o;
+				o.pmode = s.gncGpc->ReadCOMPOOL_IS( SCP_PMODE );
+				o.fmode = s.gncGpc->ReadCOMPOOL_IS( SCP_FMODE );
+				o.nz = s.gncGpc->ReadCOMPOOL_SS( SCP_NZ_CMD );
+				o.phic = s.gncGpc->ReadCOMPOOL_SS( SCP_PHIC_AL );
+				o.rc = s.gncGpc->ReadCOMPOOL_SS( SCP_RC );
+				o.dsbc = s.gncGpc->ReadCOMPOOL_SS( SCP_DSBC_AL );
+				o.herr = s.gncGpc->ReadCOMPOOL_SS( SCP_HERR );
+				o.hdot = s.gncGpc->ReadCOMPOOL_SS( SCP_HDOT );
+				o.ve = s.gncGpc->ReadCOMPOOL_SS( SCP_VE );
+				o.vi = s.gncGpc->ReadCOMPOOL_SS( SCP_V_I );
+				o.h = s.gncGpc->ReadCOMPOOL_SD( SCP_H );
+				o.x = s.gncGpc->ReadCOMPOOL_SS( SCP_X );
+				o.y = s.gncGpc->ReadCOMPOOL_SS( SCP_Y );
+				o.ydot = s.gncGpc->ReadCOMPOOL_SS( SCP_YDOT );
+				return o;
+			}
+	};
+
+	/** Runs the guidance from a state for a number of seconds. */
+	AlOutputs RunAlCase( const AlState& a, double seconds = 3.0 )
+	{
+		AlRig rig( a );
+		rig.s.Run( seconds );
+		return rig.Read();
+	}
+
+	double Clamp( double v, double lo, double hi )
+	{
+		return (v < lo) ? lo : ((v > hi) ? hi : v);
+	}
+}
+
+// the autoland guidance waits for the end of the TAEM guidance: with TG_END 0 nothing is computed or commanded, with TG_END 1 it starts at the capture of the glide slope (PMODE 1)
+// and asks the body flap to trail
+static void test_autoland_starts_with_the_end_of_taem( void )
+{
+	AlState a;
+	AlRig rig( a, false );
+	rig.s.Run( 3.0 );
+	AlOutputs o = rig.Read();
+	CHECK( o.pmode == 0 );
+	CHECK_NEAR( o.nz, 0.0, 1e-6 );
+	CHECK_NEAR( o.dsbc, 0.0, 1e-6 );
+	CHECK( rig.s.gncGpc->ReadCOMPOOL_IS( SCP_RETRACT_BF ) == 0 );
+
+	rig.s.gncGpc->WriteCOMPOOL_IS( SCP_TG_END, 1 );
+	rig.s.Run( 1.0 );
+	o = rig.Read();
+	CHECK( o.pmode >= 1 );
+	CHECK( rig.s.gncGpc->ReadCOMPOOL_IS( SCP_RETRACT_BF ) == 1 );
+}
+
+// the navigation of the guidance in the frame of the runway: the altitude is over the runway minus the wheels (18.5 ft), x, y and the lateral rate come from the position and the
+// velocity, and the altitude rate is the vertical one
+static void test_autoland_navigation_in_the_runway_frame( void )
+{
+	AlState a;
+	a.xFt = -12000.0;
+	a.yFt = 250.0;
+	a.vyFps = -4.0;
+	a.altFt = 2500.0;
+	a.gammaDeg = -10.0;
+	a.veFps = 750.0;
+	const AlOutputs o = RunAlCase( a );
+	CHECK_NEAR( o.h, a.altFt - RUNWAY_WHEELS_FT, 0.5 );
+	CHECK_NEAR( o.x, a.xFt, 20.0 );
+	CHECK_NEAR( o.y, a.yFt, 5.0 );
+	CHECK_NEAR( o.ydot, a.vyFps, 0.3 );
+	CHECK_NEAR( o.hdot, a.veFps * sin( a.gammaDeg * RAD ), 1.0 );
+	CHECK_NEAR( o.ve, a.veFps, 1.0 );
+	CHECK_NEAR( o.vi, a.keas / MPS2KTS * MPS2FPS, 3.0 );
+	CHECK_NEAR( o.vi, V_REF_FPS, 3.0 );
+}
+
+// the glide slope capture (PMODE 1): the normal acceleration command is the altitude error (0.0048 g per ft, limited to 300 ft) plus the altitude rate error (0.024 g per ft/s),
+// limited to 1 g; above the reference it pushes down, under it pulls up; the altitude error is the reference slope (20 deg through the aim point) minus the altitude
+static void test_autoland_glide_slope_normal_acceleration( void )
+{
+	AlState a;
+	a.gammaDeg = -17.5;// (the flight path 2.5 deg off the slope keeps the capture: the transition needs less than 2 deg)
+	double previous = 2.0;
+	for (double dh : {-80.0, -40.0, -10.0, 10.0, 40.0, 80.0})
+	{
+		a.altFt = AlState::SlopeHeightFt( a.xFt ) + dh + RUNWAY_WHEELS_FT;
+		const AlOutputs o = RunAlCase( a );
+		CHECK( o.pmode == 1 );
+		CHECK_NEAR( o.herr, -dh, 5.0 );// (the altitude error is the reference minus the altitude: above the slope it is negative)
+		const double hdoter = (o.ve * sin( STEEP_GS_DEG * RAD )) - o.hdot;
+		const double expected = Clamp( (hdoter * GS_NZ_PER_FPS) + (Clamp( o.herr, -300.0, 300.0 ) * GS_NZ_PER_FT), -1.0, 1.0 );
+		CHECK_NEAR( o.nz, expected, 0.01 );
+		CHECK( o.nz < previous );// the higher above the slope the less (down)
+		previous = o.nz;
+	}
+	a.altFt = AlState::SlopeHeightFt( a.xFt ) + 2000.0;// far above: the command is limited to -1 g
+	CHECK_NEAR( RunAlCase( a ).nz, -1.0, 0.001 );
+	a.altFt = AlState::SlopeHeightFt( a.xFt ) - 2000.0;// far under: +1 g
+	a.gammaDeg = -22.0;
+	CHECK_NEAR( RunAlCase( a ).nz, 1.0, 0.001 );
+}
+
+// the transitions of the phases: the capture ends (PMODE 2, the steep glide slope) when the altitude is within 50 ft of the slope or the flight path is within 2 deg of it for 4 s;
+// the flare (PMODE 3) starts under 2000 ft, the circular pull up (FMODE 2) under 1700 ft, the exponential flare (FMODE 3) after x = -4902 ft; the final flare (PMODE 4) under 80 ft
+// when the altitude is under the line of the sink rate (or under 30 ft)
+static void test_autoland_phase_transitions( void )
+{
+	AlState a;
+	// on the slope: captured at once
+	a.altFt = AlState::SlopeHeightFt( a.xFt ) + RUNWAY_WHEELS_FT;
+	CHECK( RunAlCase( a ).pmode == 2 );
+	// 300 ft above it, the flight path 5 deg off: stays in the capture
+	a.altFt += 300.0;
+	a.gammaDeg = -15.0;
+	CHECK( RunAlCase( a, 8.0 ).pmode == 1 );
+	// the same with the flight path inside 2 deg: it waits for the 4 s
+	a.gammaDeg = -19.0;
+	CHECK( RunAlCase( a, 2.0 ).pmode == 1 );
+	CHECK( RunAlCase( a, 6.0 ).pmode == 2 );
+
+	// under 2000 ft: the flare phase, with the line of the circle
+	AlState f;
+	f.veFps = 500.0;
+	f.altFt = 2100.0;
+	f.xFt = AlState::SlopeX( f.altFt - RUNWAY_WHEELS_FT );
+	AlRig rig( f );
+	rig.s.Run( 3.0 );
+	CHECK( rig.Read().pmode == 2 );
+	f.altFt = 1990.0;
+	rig.Place( f );
+	rig.s.Run( 2.0 );
+	CHECK( rig.Read().pmode == 3 );
+	CHECK( rig.Read().fmode == 1 );
+	f.altFt = 1650.0;
+	rig.Place( f );
+	rig.s.Run( 2.0 );
+	CHECK( rig.Read().fmode == 2 );
+	f.xFt = -4000.0;
+	f.altFt = 1650.0;
+	rig.Place( f );
+	rig.s.Run( 2.0 );
+	CHECK( rig.Read().fmode == 3 );
+	CHECK( rig.Read().pmode == 3 );
+
+	// the final flare: at 60 ft and 10 ft/s sink the line is at 44 ft, no; at 40 ft yes; under 30 ft always
+	f.gammaDeg = -asin( 10.0 / f.veFps ) * DEG;
+	f.altFt = 60.0 + RUNWAY_WHEELS_FT;
+	f.xFt = -1500.0;
+	rig.Place( f );
+	rig.s.Run( 2.0 );
+	CHECK( rig.Read().pmode == 3 );
+	f.altFt = 40.0 + RUNWAY_WHEELS_FT;
+	rig.Place( f );
+	rig.s.Run( 2.0 );
+	CHECK( rig.Read().pmode == 4 );
+
+	AlRig low( f );
+	f.gammaDeg = 0.0;
+	f.altFt = 1650.0;
+	low.Place( f );
+	low.s.Run( 2.0 );
+	f.xFt = -4000.0;
+	low.Place( f );
+	low.s.Run( 2.0 );
+	CHECK( low.Read().fmode == 3 );
+	f.altFt = 25.0 + RUNWAY_WHEELS_FT;// level flight at 25 ft
+	low.Place( f );
+	low.s.Run( 2.0 );
+	CHECK( low.Read().pmode == 4 );
+}
+
+// the pull up (PMODE 3, before the closed loop): the guidance follows the circle of the radius R (25897 ft for the light vehicle with the nominal aimpoint): the normal acceleration
+// is V^2 / R / g when the flight path is far under the final one (-1.5 deg), and at the final flight path it is nothing
+static void test_autoland_pull_up_follows_the_circle( void )
+{
+	constexpr double RADIUS_FT = 25896.8;// [ft] light vehicle, nominal aimpoint
+	AlState a;
+	a.altFt = 1900.0;
+	a.xFt = -14000.0;
+	const AlOutputs o = RunAlCase( a, 15.0 );
+	CHECK( o.pmode == 3 );
+	CHECK( o.fmode == 1 );
+	const double expected = o.ve * o.ve / RADIUS_FT / (G * MPS2FPS);
+	CHECK_NEAR( o.nz, expected, 0.02 );
+	a.gammaDeg = -1.5;
+	a.altFt = 1900.0;
+	CHECK_NEAR( RunAlCase( a, 15.0 ).nz, 0.0, 0.02 );
+}
+
+// the final flare (PMODE 4): the command pulls up when the sink rate is greater than the reference (3 ft/s plus a part that decays with the height) and pushes down when it is less;
+// the command is limited to 1 g in every state
+static void test_autoland_final_flare_follows_the_sink_rate( void )
+{
+	AlState a;
+	a.xFt = -2000.0;
+	a.altFt = 25.0 + RUNWAY_WHEELS_FT;
+	a.veFps = 500.0;
+	a.keas = 200.0;
+	a.gammaDeg = -asin( 25.0 / a.veFps ) * DEG;
+	AlOutputs fast = RunAlCase( a, 6.0 );
+	CHECK( fast.pmode == 4 );
+	CHECK( fast.nz > 0.0 );
+	a.gammaDeg = -asin( 2.0 / a.veFps ) * DEG;
+	AlOutputs slow = RunAlCase( a, 6.0 );
+	CHECK( slow.pmode == 4 );
+	CHECK( slow.nz < fast.nz );
+
+	// never beyond 1 g, in the states over the whole approach
+	for (double alt : {20.0, 60.0, 400.0, 1500.0, 5000.0, 9000.0})
+		for (double gamma : {-25.0, -12.0, -3.0, 0.0})
+			for (double y : {-1500.0, 0.0, 800.0})
+			{
+				AlState s;
+				s.altFt = alt + RUNWAY_WHEELS_FT;
+				s.xFt = AlState::SlopeX( alt );
+				s.yFt = y;
+				s.gammaDeg = gamma;
+				const AlOutputs o = RunAlCase( s, 4.0 );
+				CHECK( std::isfinite( o.nz ) );
+				CHECK( (o.nz >= -1.0001) && (o.nz <= 1.0001) );
+				CHECK( std::isfinite( o.phic ) );
+				CHECK( std::isfinite( o.dsbc ) );
+				CHECK( (o.dsbc >= 0.0) && (o.dsbc <= 98.6001) );
+			}
+}
+
+// the roll command to the center line: 0.07 deg per ft of the lateral error (limited to 1000 ft) plus 0.7 deg per ft/s of the lateral rate, limited to 45 deg above 7500 ft and
+// 20 deg under it; mirror symmetric; zero in the flat turn; after the touchdown (WOWLON) the yaw rate command (rudder, 0.15 per deg of the roll command)
+static void test_autoland_roll_command_to_the_center_line( void )
+{
+	AlState a;
+	a.altFt = 4000.0;
+	a.xFt = AlState::SlopeX( a.altFt );
+	a.yFt = 100.0;
+	AlOutputs o = RunAlCase( a );
+	CHECK_NEAR( o.phic, -7.0, 0.1 );// 100 ft to the right: bank to the left
+	a.yFt = -100.0;
+	CHECK_NEAR( RunAlCase( a ).phic, 7.0, 0.1 );
+	a.yFt = 100.0;
+	a.vyFps = 2.0;// moving to the right
+	CHECK_NEAR( RunAlCase( a ).phic, -(((2.0 * 10.0) + 100.0) * 0.07), 0.1 );
+	a.vyFps = 0.0;
+	a.yFt = 600.0;// the limit under 7500 ft
+	CHECK_NEAR( RunAlCase( a ).phic, -20.0, 0.01 );
+	a.altFt = 9000.0;
+	a.xFt = AlState::SlopeX( a.altFt );
+	a.yFt = 1500.0;// the error is limited to 1000 ft: 70 deg, then the limit of 45 deg above 7500 ft
+	CHECK_NEAR( RunAlCase( a ).phic, -45.0, 0.01 );
+	a.yFt = 500.0;
+	CHECK_NEAR( RunAlCase( a ).phic, -35.0, 0.1 );
+
+	// flat turn
+	a.altFt = 4000.0;
+	a.xFt = AlState::SlopeX( a.altFt );
+	a.yFt = 100.0;
+	AlRig rig( a );
+	rig.s.gncGpc->WriteCOMPOOL_IS( SCP_FLATTURN, 1 );
+	rig.s.Run( 3.0 );
+	CHECK_NEAR( rig.Read().phic, 0.0, 1e-6 );
+	rig.s.gncGpc->WriteCOMPOOL_IS( SCP_FLATTURN, 0 );
+
+	// the touchdown: the roll command is the same, the yaw rate command is 0.15 of it
+	rig.s.Run( 3.0 );
+	CHECK_NEAR( rig.Read().rc, 0.0, 1e-6 );
+	rig.s.gncGpc->WriteCOMPOOL_IS( SCP_WOWLON, 1 );
+	rig.s.Run( 3.0 );
+	o = rig.Read();
+	CHECK_NEAR( o.rc, 0.15 * o.phic, 0.01 );
+	CHECK( o.rc < 0.0 );
+}
+
+// the speed brake in the approach: in phase 1 (down to 3000 ft) it tracks the reference airspeed (300 kt): 65 deg plus 2 deg per ft/s above it, within 0 and 98.6 deg; at 3000 ft the
+// predicted touchdown point (from the wind, the speed, the density altitude, the weight and the options) sets the command until 500 ft, limited to 80 deg; the short field and ELS
+// options add 1000 and 1500 ft of predicted displacement (0.0125 deg per ft for the light vehicle); at touchdown the speed brake opens fully (98.6 deg)
+static void test_autoland_speed_brake( void )
+{
+	AlState a;
+	a.altFt = 8000.0;
+	a.xFt = AlState::SlopeX( a.altFt );
+	AlOutputs o = RunAlCase( a );
+	CHECK_NEAR( o.dsbc, Clamp( 65.0 + (2.0 * (o.vi - V_REF_FPS)), 0.0, 98.6 ), 0.2 );
+	CHECK_NEAR( o.dsbc, 65.0, 2.0 );// (300 kt is the reference)
+	a.keas = 305.0;
+	o = RunAlCase( a );
+	CHECK_NEAR( o.dsbc, Clamp( 65.0 + (2.0 * (o.vi - V_REF_FPS)), 0.0, 98.6 ), 0.2 );
+	CHECK( o.dsbc > 75.0 );
+	a.keas = 295.0;
+	o = RunAlCase( a );
+	CHECK( o.dsbc < 55.0 );
+	a.keas = 330.0;
+	CHECK_NEAR( RunAlCase( a ).dsbc, 98.6, 0.001 );
+	a.keas = 250.0;
+	CHECK_NEAR( RunAlCase( a ).dsbc, 0.0, 0.001 );
+
+	// at 3000 ft the command comes from the predicted touchdown: the options of the speed brake change it by their displacement
+	a.keas = 300.0;
+	a.altFt = 2900.0;
+	a.xFt = AlState::SlopeX( a.altFt );
+	const double nominal = RunAlCase( a, 6.0 ).dsbc;
+	CHECK( (nominal > 0.0) && (nominal < 80.0) );
+	a.sbSel = 3;// ELS: +1500 ft
+	CHECK_NEAR( RunAlCase( a, 6.0 ).dsbc - nominal, 1500.0 * 0.0124776, 0.5 );
+	a.sbSel = 2;// short field: +1000 ft
+	CHECK_NEAR( RunAlCase( a, 6.0 ).dsbc - nominal, 1000.0 * 0.0124776, 0.5 );
+	a.sbSel = 1;
+	a.igi = 2;// close-in aimpoint: +1000 ft
+	CHECK_NEAR( RunAlCase( a, 6.0 ).dsbc - nominal, 1000.0 * 0.0124776, 0.5 );
+	a.igi = 1;
+	a.igs = 2;// the heavy vehicle: the slope of the command is 0.013376 per ft
+	const AlOutputs heavy = RunAlCase( a, 6.0 );
+	CHECK( heavy.dsbc != nominal );
+
+	// the command is fixed during the approach (no wind: it does not change in the phase)
+	AlRig rig( a );
+	rig.s.Run( 4.0 );
+	const double early = rig.Read().dsbc;
+	rig.s.Run( 6.0 );
+	CHECK_NEAR( rig.Read().dsbc, early, 0.5 );
+
+	// the touchdown: fully open
+	AlState g;
+	g.altFt = 400.0;
+	g.xFt = -2500.0;
+	g.gammaDeg = -1.5;
+	g.veFps = 400.0;
+	g.keas = 200.0;
+	AlRig low( g );
+	low.s.Run( 3.0 );
+	CHECK( low.Read().dsbc <= 50.001 );// the limit of the last phase
+	low.s.gncGpc->WriteCOMPOOL_IS( SCP_WOWLON, 1 );
+	low.s.Run( 2.0 );
+	CHECK_NEAR( low.Read().dsbc, 98.6, 0.001 );
+}
+
+// a wind (the true airspeed over the ground speed) moves the predicted touchdown: 10 kt of headwind is 857 ft further (85.7 ft per kt), 10.7 deg more of speed brake for the light
+// vehicle; and the filter of the wind starts at the true value: the first command of the phase has no jump even when the guidance starts under 3000 ft
+static void test_autoland_speed_brake_with_the_wind_and_at_start( void )
+{
+	AlState a;
+	a.altFt = 2900.0;
+	a.xFt = AlState::SlopeX( a.altFt );
+	AlRig calm( a );
+	calm.s.Run( 1.0 );
+	const double first = calm.Read().dsbc;// the first command of the phase (at the start)
+	calm.s.Run( 15.0 );
+	const double settled = calm.Read().dsbc;
+	CHECK_NEAR( first, settled, 1.0 );// (the filter of the wind started from a bad value and made the first command wrong)
+
+	a.headwindKt = 10.0;
+	const double windy = RunAlCase( a, 10.0 ).dsbc;
+	CHECK_NEAR( windy - settled, 85.714286 * 10.0 * 0.0124776, 1.0 );
+}
+
+// the OMS burn on the real GPC (OPS 2, MM 202, the OMS burn software): the engines are commanded at TIG once EXEC is pressed, push the vessel, and the software shuts them down when
+// the delta V is reached (5 ft/s from two engines of 6000 lbf, 100 t: 1.5 m/s in a few seconds); before TIG nothing burns
+static void test_oms_burn_on_the_real_gpc( void )
+{
+	constexpr double DV_FPS = 5.0;
+	constexpr double MPS_PER_FPS = 0.3048;
+	constexpr double TIG_AFTER_S = 20.0;
+	Shuttle s;
+	s.AddVessel();
+	s.Realize();
+	for (unsigned short l = 0; l < 16; l++)
+	{
+		s.Set( "MDM_Power", l, true );
+		s.Set( "DDU_POWER", l, true );
+	}
+	fake::VesselData& v = fake::Data( s.sts );
+	v.gpos = _V( 6.678e6, 0.0, 0.0 );
+	v.gvel = _V( 0.0, 0.0, 7700.0 );
+	s.omsDynamics = true;
+	for (const char* oms : {"LOMS", "ROMS"})
+	{
+		s.Set( oms, 0, true );// OMS ENG ARM
+		s.Set( oms, 3, true );// the engine valve
+	}
+	s.gncGpc->SetMajorMode( 202 );
+	s.Run( 3.0 );
+	dps::OMSBurnSoftware* oms = dynamic_cast<dps::OMSBurnSoftware*>(s.gncGpc->FindSoftware( "OMSBurnSoftware" ));
+	CHECK( oms != NULL );
+	if (oms == NULL) return;
+	const VECTOR3 v0 = v.gvel;
+	const double tig = s.gncGpc->ReadClock() + TIG_AFTER_S;
+	CHECK( oms->ItemInput( 1, "" ) );// both engines
+	oms->SetManeuverData( tig - s.gncGpc->ReadCOMPOOL_SD( SCP_T_MET_REF ), _V( DV_FPS, 0.0, 0.0 ) );// TIG (MET, s) and the delta V (LVLH, ft/s)
+	s.Run( 1.0 );
+	CHECK( oms->ItemInput( 22, "" ) );// LOAD: the targeting of the maneuver
+	s.Run( 8.0 );// EXEC is accepted from 15 s before TIG
+	oms->ExecPressed( 18 );// EXEC before TIG: the software waits for it
+	double maxThrust = 0.0;
+	bool before = false;
+	for (int i = 0; i < (int)(60.0 / 0.05); i++)
+	{
+		s.Step( 0.05 );
+		double t = 0.0;
+		for (const auto& e : fake::Outputs().omsThrust) t = (std::max)( t, e.second );
+		maxThrust = (std::max)( maxThrust, t );
+		if ((s.gncGpc->ReadClock() < tig) && (t > 0.0)) before = true;
+	}
+	CHECK( !before );// nothing burns before TIG
+	CHECK( maxThrust > 0.0 );// the engines were commanded
+	double last = 0.0;
+	for (const auto& e : fake::Outputs().omsThrust) last = (std::max)( last, e.second );
+	CHECK_NEAR( last, 0.0, 1.0e-9 );// and shut down
+	CHECK_NEAR( length( v.gvel - v0 ), DV_FPS * MPS_PER_FPS, 0.4 );
+}
+
+namespace
+{
+	struct OmsHold
+	{
+		double worstAtt;// [deg] the largest angle between the attitude and the one at TIG, while the engines burn
+		double worstRate;// [deg/s] the largest angular rate of the vessel in the second half of the burn
+		double burnTime;// [s] of the burn
+	};
+
+	/**
+	 * A burn of two OMS engines on the real GPC (OPS 2, MM 202) with the gimbal of the engines turning the vessel (Shuttle::omsTorque): the attitude and the rates in the burn at the time
+	 * acceleration asked, with steps as long as Orbiter makes them (the time acceleration over the frame rate).
+	 */
+	OmsHold RunOmsBurn( double acc, double fps, double dvFps, bool verbose = false, int* commandDelaySteps = NULL )
+	{
+		constexpr double TIG_AFTER_S = 20.0;
+		constexpr double DISTURB_AFTER_S = 40.0;// [s] of the burn: a turn of the vessel about the pitch axis, to see when the gimbal answers
+		constexpr double DISTURB_DEG = 4.0;
+		constexpr double GIMBAL_MOVED_DEG = 0.1;
+		constexpr int MAX_WAIT_STEPS = 40;
+		bool disturbed = false;
+		int waited = 0;
+		double pitchBefore = 0.0;
+		auto gimbalPitch = [&]() {
+			const auto g = fake::Outputs().omsGimbal.find( 0 );
+			return (g != fake::Outputs().omsGimbal.end()) ? g->second.first : 0.0;
+		};
+		Shuttle s;
+		s.AddVessel();
+		s.Realize();
+		for (unsigned short l = 0; l < 16; l++)
+		{
+			s.Set( "MDM_Power", l, true );
+			s.Set( "DDU_POWER", l, true );
+		}
+		fake::VesselData& v = fake::Data( s.sts );
+		v.gpos = _V( 6.678e6, 0.0, 0.0 );
+		v.gvel = _V( 0.0, 0.0, 7700.0 );
+		v.mass = 1.06e5;
+		v.pmi = _V( 120.2, 108.8, 13.5 );
+		s.omsDynamics = true;
+		s.omsTorque = true;
+		s.rcsDynamics = true;
+		for (const char* oms : {"LOMS", "ROMS"})
+		{
+			s.Set( oms, 0, true );// OMS ENG ARM
+			s.Set( oms, 3, true );// the engine valve
+		}
+		s.gncGpc->SetMajorMode( 202 );
+		s.Run( 3.0 );
+		dps::OMSBurnSoftware* oms = dynamic_cast<dps::OMSBurnSoftware*>(s.gncGpc->FindSoftware( "OMSBurnSoftware" ));
+		OmsHold r = {1.0e9, 1.0e9, 0.0};
+		CHECK( oms != NULL );
+		if (oms == NULL) return r;
+		const double tig = s.gncGpc->ReadClock() + TIG_AFTER_S;
+		CHECK( oms->ItemInput( 1, "" ) );
+		oms->SetManeuverData( tig - s.gncGpc->ReadCOMPOOL_SD( SCP_T_MET_REF ), _V( dvFps, 0.0, 0.0 ) );
+		s.Run( 1.0 );
+		CHECK( oms->ItemInput( 22, "" ) );
+		s.Run( 8.0 );
+		oms->ExecPressed( 18 );
+		while (s.gncGpc->ReadClock() < tig) s.Step( 0.05 );
+		const MATRIX3 R0 = v.grot;
+		const double dt = acc / fps;
+		oapiSetTimeAcceleration( acc );
+		r.worstAtt = 0.0;
+		r.worstRate = 0.0;
+		double t = 0.0;
+		bool burning = false;
+		for (; t < 150.0; t += dt)
+		{
+			s.Step( dt );
+			double th = 0.0;
+			for (const auto& e : fake::Outputs().omsThrust) th = (std::max)( th, e.second );
+			if (th > 0.0) burning = true;
+			if (burning && (th <= 0.0)) break;
+			if (!burning) continue;
+			if ((commandDelaySteps != NULL) && (t >= DISTURB_AFTER_S))
+			{
+				if (!disturbed)
+				{
+					const double c = cos( DISTURB_DEG * RAD ), sn = sin( DISTURB_DEG * RAD );
+					v.grot = mul( v.grot, _M( 1.0, 0.0, 0.0, 0.0, c, -sn, 0.0, sn, c ) );
+					disturbed = true;
+					pitchBefore = gimbalPitch();
+					*commandDelaySteps = -1;
+				}
+				else if ((*commandDelaySteps < 0) && (waited < MAX_WAIT_STEPS))
+				{
+					waited++;
+					if (fabs( gimbalPitch() - pitchBefore ) > GIMBAL_MOVED_DEG) *commandDelaySteps = waited;
+				}
+			}
+			const MATRIX3 R = v.grot;
+			const double tr = R0.m11 * R.m11 + R0.m21 * R.m21 + R0.m31 * R.m31 + R0.m12 * R.m12 + R0.m22 * R.m22 + R0.m32 * R.m32 + R0.m13 * R.m13 + R0.m23 * R.m23 + R0.m33 * R.m33;
+			const double a = acos( range( -1.0, (tr - 1.0) * 0.5, 1.0 ) ) * DEG;
+			r.worstAtt = (std::max)( r.worstAtt, a );
+			const double w = length( v.angularVel ) * DEG;
+			if (t > 20.0) r.worstRate = (std::max)( r.worstRate, w );
+			if (verbose && (fmod( t, 2.0 ) < dt))
+			{
+				const auto g = fake::Outputs().omsGimbal.find( 0 );
+				printf( "  t=%.1f att=%.2f w=%.3f,%.3f,%.3f gimbalL=%.2f,%.2f\n", t, a, v.angularVel.x * DEG, v.angularVel.y * DEG, v.angularVel.z * DEG, (g != fake::Outputs().omsGimbal.end()) ? g->second.first : 0.0, (g != fake::Outputs().omsGimbal.end()) ? g->second.second : 0.0 );
+			}
+		}
+		oapiSetTimeAcceleration( 1.0 );
+		r.burnTime = t;
+		return r;
+	}
+}
+
+// the loop of the gimbal is stable with a long step on the assumption that the gimbal answers a change of the attitude within omstvc::MAX_COMMAND_DELAY_STEPS steps (the DAP, the data bus of the
+// GPC and the actuator are one or two steps each): the stand turns the vessel by 4 deg in a burn and counts the steps to the first movement of the engine
+static void test_oms_command_delay_is_within_the_assumed_steps( void )
+{
+	struct Case { double acc; double fps; };
+	const Case cases[] = {{1.0, 20.0}, {10.0, 15.0}, {100.0, 50.0}};
+	for (const Case& c : cases)
+	{
+		int delay = -1;
+		RunOmsBurn( c.acc, c.fps, 60.0, false, &delay );
+		printf( "  OMS gimbal answers a turn of 4 deg after %d steps (x%.0f at %.0f fps, a step of %.2f s)\n", delay, c.acc, c.fps, c.acc / c.fps );
+		CHECK( delay >= 1 );
+		CHECK( delay <= omstvc::MAX_COMMAND_DELAY_STEPS );
+	}
+}
+
+// the PID of the loop of the gimbal changes its gains with the length of the step without a jump of the output of its integral (the compensation of the offset of the c.g. is kept when the
+// time acceleration changes)
+static void test_pid_bumpless_gains_keep_the_integral_output( void )
+{
+	constexpr double STEP_S = 0.05;
+	constexpr double TINY_STEP_S = 1.0e-6;// the output with an input of zero is the one of the integral term (the integral does not change in a step this short)
+	PIDControl pid( 5.0, 0.0, 0.5 );
+	for (int i = 0; i < 400; i++) pid.Step( 1.0, STEP_S );
+	const double before = pid.Step( 0.0, TINY_STEP_S );
+	CHECK( fabs( before ) > 1.0 );// the integral has something to keep
+	pid.SetGainsBumpless( 5.0 / 3.0, 0.0, 0.5 / 9.0 );// the step is three times longer: the gains of the loop of the OMS
+	CHECK_NEAR( pid.Step( 0.0, TINY_STEP_S ), before, fabs( before ) * 1.0e-4 );
+	pid.SetGainsBumpless( 5.0, 0.0, 0.5 );// and back
+	CHECK_NEAR( pid.Step( 0.0, TINY_STEP_S ), before, fabs( before ) * 1.0e-4 );
+	// the plain change of the gains is a jump (what the loop did before)
+	PIDControl plain( 5.0, 0.0, 0.5 );
+	for (int i = 0; i < 400; i++) plain.Step( 1.0, STEP_S );
+	plain.SetGains( 5.0 / 3.0, 0.0, 0.5 / 9.0 );
+	CHECK( fabs( plain.Step( 0.0, TINY_STEP_S ) - before ) > fabs( before ) * 0.5 );
+}
+
+// the gimbal of the OMS engines holds the attitude of the burn at every time acceleration with the thrust of the gimbal (the log of a flight at x10: the rates of the vessel swung by 0.1 deg/s
+// with a period of minutes; in the stand the loop swung with the long steps and turned the vessel by 100 deg at x30, until the loop was slowed down with the step, see OMSTVCLoop.h). The error
+// grows with the step (the loop is slower and the actuator moves the vessel for the whole step): a few degrees at the longest steps that the loop holds
+static void test_oms_burn_holds_attitude_at_every_time_acceleration( void )
+{
+	constexpr double ATT_LIMIT_DEG = 0.5;// up to the step of 0.7 s
+	constexpr double LONG_STEP_S = 0.7;
+	constexpr double ATT_LIMIT_LONG_STEP_DEG = 4.0;
+	constexpr double RATE_LIMIT_DEG_S = 0.15;
+	struct Case { double acc; double fps; };
+	const Case cases[] = {{1.0, 20.0}, {10.0, 15.0}, {10.0, 60.0}, {30.0, 15.0}, {100.0, 15.0}, {100.0, 60.0}, {300.0, 60.0}, {499.0, 60.0}, {500.0, 60.0}, {1000.0, 15.0}};
+	for (const Case& c : cases)
+	{
+		const double step = c.acc / c.fps;
+		const double attLimit = (step <= LONG_STEP_S) ? ATT_LIMIT_DEG : ATT_LIMIT_LONG_STEP_DEG;
+		const OmsHold h = RunOmsBurn( c.acc, c.fps, 60.0 );
+		if ((h.worstAtt > attLimit) || (h.worstRate > RATE_LIMIT_DEG_S)) printf( "  OMS burn x%.0f at %.0f fps: %.0f s, worst attitude %.2f deg (limit %.1f), worst rate %.3f deg/s\n", c.acc, c.fps, h.burnTime, h.worstAtt, attLimit, h.worstRate );
+		CHECK( h.worstAtt <= attLimit );
+		CHECK( h.worstRate <= RATE_LIMIT_DEG_S );
+		CHECK( h.burnTime > 20.0 );// the engines burned
+	}
+}
+
+// the network of the electrical power system is solved in every step whatever the switches: 300 random operations of the switches and of the breakers of the panel R1 (the
+// seed is fixed), with the cabin lights, the APUs and the arm as loads; the iteration always converges, the voltages are finite and between zero and the largest that
+// a source gives, and the cells and the buses never go below zero or above the limit of the model (the conditions that made the old log write in every step)
+static void test_eps_survives_random_switching( void )
+{
+	for (unsigned seed = 1; seed <= 4; seed++)
+	{
+		srand( seed );
+		Shuttle s;
+		s.AddSystems();
+		eps::PowerSystem* e = s.AddEPS();
+		s.Realize();
+		ReadyWsb1( s );
+		ArmApu1( s );
+		s.Set( B_APU1, L_APU_RUN, true );
+		s.Run( 5.0 );
+		int notConvergedSteps = 0;
+		for (int step = 0; step < 300; step++)
+		{
+			for (int k = 0; k < 3; k++)
+			{
+				const int line = rand() % epslines::SW_LINES;
+				EpsSwitch( s, line, (rand() % 2) == 0 );
+			}
+			for (int i = 0; i < 20; i++)// 1 s in steps of 0.05 s: the solution of each step is looked at
+			{
+				s.Step( 0.05 );
+				if (!e->Model().converged) notConvergedSteps++;
+			}
+			for (int n = 0; n < epsmodel::NODE_COUNT; n++)
+			{
+				const double v = e->BusVoltage( n );
+				CHECK( std::isfinite( v ) );
+				CHECK( (v >= 0.0) && (v <= epsmodel::V_MAX) );
+			}
+		}
+		// the network has a solution in every step (before the pseudo-transient iteration of the solver, Solve left up to 529 of 6000 steps of a seed without one, up to 1 s in a row:
+		// a bus that a source has left keeps a false root of the constant power loads at a high voltage, and a source at its limit of current has no steady state on the branch where Newton looked)
+		CHECK( notConvergedSteps == 0 );
+		// and so the log has no line of it
+		for (const std::string& l : fake::FlightLogLines( "eps" )) CHECK( l.find( "did not converge" ) == std::string::npos );
+	}
+}
+
+// the orbit DAP of the real GNC GPC (OPS 2, MM 201, DAP A, PRI) holds the attitude of the start of the mode: it nulls a rate that the vehicle has (the vehicle turns under the
+// commands of the DAP, see Shuttle::StepRcsDynamics) to inside the rate deadband, and the attitude stays inside the attitude deadband
+static void test_orbit_dap_nulls_rates_and_holds_attitude( void )
+{
+	constexpr double RATE_DEADBAND_DEG = 0.2;// [deg/s] DAP A, PRI (the DAP CONFIG display: ATT DB 5.0, RATE DB 0.2)
+	constexpr double ATT_DEADBAND_DEG = 5.0;// [deg]
+	constexpr double LIMIT_CYCLE_MARGIN_DEG = 4.0;// [deg] the rate that is left (inside the rate deadband) carries the attitude past the deadband until the jets correct it (as the LVLH hold below)
+	constexpr double START_RATE_DEG = 1.0;// [deg/s]
+	constexpr double NULL_TIME_S = 40.0;
+	for (int axis = 0; axis < 3; axis++)
+	{
+		for (int dir = -1; dir <= 1; dir += 2)
+		{
+			Shuttle s;
+			s.AddVessel();
+			s.Realize();
+			for (unsigned short l = 0; l < 16; l++)
+			{
+				s.Set( "MDM_Power", l, true );
+				s.Set( "DDU_POWER", l, true );
+			}
+			s.rcsDynamics = true;
+			s.gncGpc->SetMajorMode( 201 );
+			s.Run( 5.0 );
+			double w[3] = {0.0, 0.0, 0.0};
+			w[axis] = dir * START_RATE_DEG * RAD;
+			fake::Data( s.sts ).angularVel = _V( w[0], w[1], w[2] );
+			bool fired = false;
+			double maxAtt = 0.0;
+			for (int i = 0; i < (int)(NULL_TIME_S / 0.05); i++)
+			{
+				s.Step( 0.05 );
+				if (fabs( s.Get( "THRUSTER_CMD", (unsigned short)axis ) ) > 0.0f) fired = true;
+			}
+			const VECTOR3 end = fake::Data( s.sts ).angularVel;
+			const double e[3] = {end.x * DEG, end.y * DEG, end.z * DEG};
+			CHECK( fired );
+			for (int a = 0; a < 3; a++) CHECK( fabs( e[a] ) <= RATE_DEADBAND_DEG );
+			// the attitude: the matrix of the vessel against the one of the start (identity)
+			const MATRIX3 R = fake::Data( s.sts ).grot;
+			maxAtt = acos( range( -1.0, (R.m11 + R.m22 + R.m33 - 1.0) * 0.5, 1.0 ) ) * DEG;// the angle of the rotation
+			CHECK( maxAtt <= (ATT_DEADBAND_DEG + LIMIT_CYCLE_MARGIN_DEG) );
+		}
+	}
+}
+
+namespace
+{
+	/**
+	 * The orbit DAP in LVLH (the attitude of the start is held in the frame that turns with the orbit) on a circular orbit of 330 km. The first 400 s are in real time (the maneuver to
+	 * the frame), then the time acceleration is as asked and the steps are as long as Orbiter makes them (the time acceleration over the frame rate: 60 per second).
+	 * @param dapMode 0 = PRI, 2 = VERN
+	 * @param rotMode the modes of rotation of the three axes: "0 0 0" DISC RATE, "1 1 1" PULSE
+	 * @param valves the jets have the valves of the vessel (minimum on-time of a firing 0.08 s, delays of the valve)
+	 * @param firings if given: the firings of the valves from the end of the real time to the end of the run
+	 * @return the largest angle [deg] between the radius vector in the body frame and the one at the start, from the end of the real time to the end of the run
+	 */
+	double RunLvlhHold( double acc, int dapMode, double accSeconds, double settleSeconds = 400.0, bool verbose = false, double fps = 60.0, const char* rotMode = "0 0 0", bool valves = false, unsigned int* firings = NULL, double* propellantKg = NULL, int controlMode = 2, bool gravityGradient = false, double radius = 6.7e6 )
+	{
+		constexpr double MU = 3.986004418e14;
+		const double R = radius;
+		const double V = sqrt( MU / R );
+		const double W = V / R;// [rad/s] of the orbit
+		Shuttle s;
+		s.AddVessel();
+		dps::OrbitDAP* dap = dynamic_cast<dps::OrbitDAP*>(s.gncGpc->FindSoftware( "OrbitDAP" ));
+		if (dap == NULL)
+		{
+			CHECK( dap != NULL );
+			return 1.0e9;
+		}
+		char mode[16];
+		sprintf_s( mode, sizeof( mode ), "0 %d", dapMode );
+		dap->OnParseLine( "DAP_MODE", mode );
+		char control[8];
+		sprintf_s( control, sizeof( control ), "%d", controlMode );
+		dap->OnParseLine( "CONTROL_MODE", control );// 2 = LVLH, 1 = INRTL
+		dap->OnParseLine( "ROT_MODE", rotMode );// 0 = DISC RATE (holds the attitude), 1 = PULSE (holds the rate)
+		s.Realize();
+		for (unsigned short l = 0; l < 16; l++)
+		{
+			s.Set( "MDM_Power", l, true );
+			s.Set( "DDU_POWER", l, true );
+		}
+		fake::VesselData& v = fake::Data( s.sts );
+		double theta = 0.0;
+		auto place = [&]() {
+			v.gpos = _V( R * cos( theta ), 0.0, R * sin( theta ) );
+			v.gvel = _V( -V * sin( theta ), 0.0, V * cos( theta ) );
+		};
+		place();
+		s.rcsDynamics = true;
+		s.rcsValves = valves;
+		s.gravityGradient = gravityGradient;
+		s.gncGpc->SetMajorMode( 201 );
+		s.Run( 1.0 );
+		const VECTOR3 r0 = tmul( v.grot, v.gpos / length( v.gpos ) );// the radius vector in the body frame at the start
+		const MATRIX3 grot0 = v.grot;// the attitude at the start (the inertial hold)
+		oapiSetTimeAcceleration( 1.0 );
+		auto step = [&]( double dt ) {
+			s.Step( dt );
+			theta += W * dt;
+			place();
+		};
+		for (int i = 0; i < (int)(settleSeconds / 0.05); i++) step( 0.05 );
+		oapiSetTimeAcceleration( acc );
+		const unsigned int firings0 = s.rcsFirings;
+		const double propellant0 = s.rcsPropellantKg;
+		const double dt = acc / fps;// the frames per second
+		double worst = 0.0;
+		for (double t = 0.0; t < accSeconds; t += dt)
+		{
+			step( dt );
+			const VECTOR3 r = tmul( v.grot, v.gpos / length( v.gpos ) );
+			double e = acos( range( -1.0, dotp( r, r0 ), 1.0 ) ) * DEG;// LVLH: the angle of the radius vector in the body frame
+			if (controlMode == 1)// INRTL: the angle of the rotation from the attitude at the start
+			{
+				const double tr = grot0.m11 * v.grot.m11 + grot0.m21 * v.grot.m21 + grot0.m31 * v.grot.m31 + grot0.m12 * v.grot.m12 + grot0.m22 * v.grot.m22 + grot0.m32 * v.grot.m32 + grot0.m13 * v.grot.m13 + grot0.m23 * v.grot.m23 + grot0.m33 * v.grot.m33;
+				e = acos( range( -1.0, (tr - 1.0) * 0.5, 1.0 ) ) * DEG;
+			}
+			worst = (std::max)( worst, e );
+			if (verbose && (fmod( t, 300.0 ) < dt)) printf( "  t=%.0f err=%.2f\n", t, e );
+		}
+		oapiSetTimeAcceleration( 1.0 );
+		if (firings != NULL) *firings = s.rcsFirings - firings0;
+		if (propellantKg != NULL) *propellantKg = s.rcsPropellantKg - propellant0;
+		return worst;
+	}
+}
+
+// the orbit DAP holds the LVLH attitude (the frame turns with the orbit, 0.066 deg/s) at every time acceleration, with the steps that Orbiter makes at 15 to 60 frames per second: the error
+// stays near the attitude deadband (PRI: 5 deg, VERN: 1 deg; a margin for the limit cycle of the jets). The correction of an error beyond the deadband was under the dead zone of the rate
+// (the shortest firing of the primary jets in real time, or the long step at a high time acceleration): it was never fired, and the error grew by tens of degrees (the stand: 20 deg in 25 minutes at
+// x1, 55 deg at x100 with 15 frames per second; in the game: 35 deg at x100 and a hold that never ends)
+static void test_orbit_dap_holds_lvlh_at_every_time_acceleration( void )
+{
+	struct Case { double acc; double fps; };
+	const Case cases[] = {{1.0, 20.0}, {10.0, 15.0}, {100.0, 15.0}, {100.0, 60.0}, {300.0, 15.0}, {1000.0, 60.0}};
+	for (int mode : {0, 2})
+	{
+		const double limit = (mode == 0) ? (5.0 + 4.0) : (1.0 + 2.0);
+		for (const Case& c : cases)
+		{
+			const double worst = RunLvlhHold( c.acc, mode, 2400.0, 1500.0, false, c.fps );
+			if (worst > limit) printf( "  LVLH %s x%.0f at %.0f fps: worst error %.2f deg (limit %.1f)\n", (mode == 0) ? "PRI" : "VERN", c.acc, c.fps, worst, limit );
+			CHECK( worst <= limit );
+		}
+	}
+}
+
+// the hold with the valves of the jets (the command is kept for the minimum on-time of 0.08 s and the valve has its delays, as in the game): the error stays near the deadband, and the
+// jets do not chatter (a firing every step in both directions): the number of firings over 40 minutes of the hold is printed and checked against the budget
+static void test_orbit_dap_lvlh_hold_with_the_valves_of_the_jets( void )
+{
+	constexpr double HOLD_SECONDS = 2400.0;
+	constexpr unsigned int FRAME_RATE_FIRINGS_FACTOR = 2;// the firings at 20 and 60 frames per second differ at most by this factor
+	for (int mode : {0, 2})
+	{
+		const double limit = (mode == 0) ? (5.0 + 4.0) : (1.0 + 2.0);
+		unsigned int firingsAt[2] = {0, 0};
+		const double rates[2] = {20.0, 60.0};
+		for (int f = 0; f < 2; f++)
+		{
+			const double worst = RunLvlhHold( 1.0, mode, HOLD_SECONDS, 1500.0, false, rates[f], "0 0 0", true, &firingsAt[f] );
+			printf( "  LVLH %s at %.0f fps with the valves: worst error %.2f deg, %u firings in %.0f s\n", (mode == 0) ? "PRI" : "VERN", rates[f], worst, firingsAt[f], HOLD_SECONDS );
+			CHECK( worst <= limit );
+		}
+		// the hold does not depend on the frame rate: with steps shorter than the minimum on-time of the valve (0.08 s) the DAP sees the rate that the firing of the last steps is still giving;
+		// if its limits are finer than the rate of one firing, it fires in both directions again and again (the stand: 48 firings at 20 fps and 425 at 60 fps, with the torque of the jets 1.4 times
+		// the one that the DAP expected)
+		CHECK( firingsAt[1] <= (FRAME_RATE_FIRINGS_FACTOR * firingsAt[0]) );
+		CHECK( firingsAt[0] <= (FRAME_RATE_FIRINGS_FACTOR * firingsAt[1]) );
+	}
+}
+
+// the propellant of the real orbit DAP over an hour of the attitude hold (the vernier jets in LVLH, with the valves of the jets): the figure of the real flights is the planning of the JSC (1977,
+// Table II, NTRS 19770011252): 0.7 lb/hr at 100 nmi in LVLH (0.6 at 200 nmi, 0.4 at 500 nmi), with the disturbances of the real flight (the gravity gradient, venting, the crew) that the stand does
+// not have. The real DAP of the stand used 5-6 lb/hr (about 320 firings in an hour: the rate of the correction of an error fell with the error and the jets followed it with a pulse every 0.3 s) and
+// uses 0.3 to 0.45 lb/hr now (the simple model of the math tests: 1.28 lb/hr; the vernier jets of STS-116 used 4.3 lb/hr as the mean of all the 12 days with the maneuvers). The use is below the
+// planning figure because the stand has no disturbances; it stays within a factor of three below and of 2.5 above, and it does not depend much on the frame rate
+static void test_orbit_dap_vernier_lvlh_hold_propellant_use( void )
+{
+	constexpr double HOLD_SECONDS = 3600.0;
+	constexpr double LB_PER_KG = 2.2046226;
+	constexpr double REAL_LB_PER_HOUR = 0.7;// the planning figure, 100 nmi
+	constexpr double MIN_FACTOR = 0.3, MAX_FACTOR = 2.5;// of the real figure: no jets fired in the hold at all, or a chatter that burns more than twice as much
+	constexpr double FRAME_RATE_FACTOR = 2.0;// the use at 20 and at 60 frames per second (a few firings: the use steps with each of them)
+	const double fps[2] = {20.0, 60.0};
+	double lbPerHour[2] = {0.0, 0.0};
+	for (int f = 0; f < 2; f++)
+	{
+		double kg = 0.0;
+		unsigned int firings = 0;
+		const double worst = RunLvlhHold( 1.0, 2, HOLD_SECONDS, 1500.0, false, fps[f], "0 0 0", true, &firings, &kg );
+		lbPerHour[f] = kg * LB_PER_KG / (HOLD_SECONDS / 3600.0);
+		printf( "  LVLH VERN hold at %.0f fps over %.0f h: %.2f lb/hr (the planning figure %.1f lb/hr), %u firings, worst error %.2f deg\n", fps[f], HOLD_SECONDS / 3600.0, lbPerHour[f], REAL_LB_PER_HOUR, firings, worst );
+		CHECK( lbPerHour[f] > (MIN_FACTOR * REAL_LB_PER_HOUR) );
+		CHECK( lbPerHour[f] < (MAX_FACTOR * REAL_LB_PER_HOUR) );
+	}
+	CHECK( lbPerHour[0] < (FRAME_RATE_FACTOR * lbPerHour[1]) );
+	CHECK( lbPerHour[1] < (FRAME_RATE_FACTOR * lbPerHour[0]) );
+}
+
+// the vernier hold with the gravity gradient (Orbiter has it) at 100 nmi, the altitude of the figures of the planning of the JSC (1977, Table II, NTRS 19770011252): in LVLH 0.7 lb/hr, inertial
+// from 3.6 lb/hr (Y-POP) to 11.9 lb/hr (Z-POP). With no disturbance an inertial hold uses nothing: the gravity gradient is the whole use of the planning. The attitude of the stand is the one of
+// the start (the radius vector along the pitch axis: the vertical is along the middle axis of inertia, an unstable attitude like the POP ones)
+static void test_orbit_dap_vernier_holds_with_the_gravity_gradient( void )
+{
+	constexpr double HOLD_SECONDS = 5400.0;// an orbit
+	constexpr double RADIUS_100_NMI = 6378137.0 + 185200.0;// [m]
+	constexpr double LB_PER_KG = 2.2046226;
+	struct Case { const char* name; int control; double minLbHr, maxLbHr; };
+	// the limits: the figures of the planning of the mode with a margin (a half to twice the planning in LVLH; from half the lowest to the highest figure of the inertial holds; the stand: 0.5 and 4.9 lb/hr)
+	const Case cases[] = {{"LVLH", 2, 0.7 * 0.5, 0.7 * 2.0}, {"INRTL", 1, 3.6 * 0.5, 11.9}};
+	for (const Case& c : cases)
+	{
+		double kg = 0.0;
+		unsigned int firings = 0;
+		const double worst = RunLvlhHold( 1.0, 2, HOLD_SECONDS, 1500.0, false, 20.0, "0 0 0", true, &firings, &kg, c.control, true, RADIUS_100_NMI );
+		const double lbPerHour = kg * LB_PER_KG / (HOLD_SECONDS / 3600.0);
+		printf( "  %s VERN hold with the gravity gradient, 100 nmi, %.1f h: %.2f lb/hr (planning %.2f to %.2f), %u firings, worst error %.2f deg\n", c.name, HOLD_SECONDS / 3600.0, lbPerHour, c.minLbHr, c.maxLbHr, firings, worst );
+		CHECK( lbPerHour > c.minLbHr );
+		CHECK( lbPerHour < c.maxLbHr );
+	}
+}
+
+namespace
+{
+	struct ManeuverRun
+	{
+		unsigned int firings = 0;// firings of the valves from the start of the maneuver to its end
+		double endErr = 0.0;// [deg] the attitude error at the end
+		double startErr = 0.0;// [deg] at the start
+		double maxRise = 0.0;// [deg] the largest increase of the total error angle between two steps (it falls in a turn that goes the right way)
+		double yawRateSignChanges = 0;// times that the yaw rate changes its sign while the turn is more than 10 deg from its end
+	};
+
+	/**
+	 * The PRI DAP in AUTO turns the vehicle by an angle about the pitch (a maneuver of the DAP: the rotation rate of the DAP A, 0.2 deg/s) with the steps of the given frame rate and the valves of
+	 * the jets, from a vehicle that drifts at the rates of a hand controller test. The attitude of the vehicle in the M50 frame of the DAP is found first (the angles of the target for which the
+	 * error is zero), the target is that attitude turned in pitch.
+	 */
+	ManeuverRun RunAutoManeuver( double angle, double fps, double seconds, bool verbose, const VECTOR3& degRates0, int axis = 0 )
+	{
+		constexpr double MU = 3.986004418e14;
+		constexpr double R = 6.7e6;
+		const double V = sqrt( MU / R );
+		const double W = V / R;
+		Shuttle s;
+		s.AddVessel();
+		dps::OrbitDAP* dap = dynamic_cast<dps::OrbitDAP*>(s.gncGpc->FindSoftware( "OrbitDAP" ));
+		ManeuverRun run;
+		if (dap == NULL)
+		{
+			CHECK( dap != NULL );
+			return run;
+		}
+		dap->OnParseLine( "DAP_MODE", "0 0" );// PRI
+		dap->OnParseLine( "CONTROL_MODE", "0" );// AUTO
+		s.Realize();
+		for (unsigned short l = 0; l < 16; l++)
+		{
+			s.Set( "MDM_Power", l, true );
+			s.Set( "DDU_POWER", l, true );
+		}
+		fake::VesselData& v = fake::Data( s.sts );
+		double theta = 0.0;
+		auto place = [&]() {
+			v.gpos = _V( R * cos( theta ), 0.0, R * sin( theta ) );
+			v.gvel = _V( -V * sin( theta ), 0.0, V * cos( theta ) );
+		};
+		place();
+		s.rcsDynamics = true;
+		s.rcsValves = true;
+		s.gncGpc->SetMajorMode( 201 );
+		oapiSetTimeAcceleration( 1.0 );
+		auto step = [&]( double dt ) {
+			s.Step( dt );
+			theta += W * dt;
+			place();
+		};
+		for (int i = 0; i < 40; i++) step( 0.05 );
+		// the angles of the target without error: Newton iterations on the error that the DAP reports
+		VECTOR3 a = _V( 0.0, 0.0, 0.0 );
+		auto err = [&]( const VECTOR3& t ) {
+			dap->ManeuverToINRTLAttitude( t );
+			step( 0.001 );
+			const VECTOR3 e = dap->GetAttitudeErrors();
+			return e;
+		};
+		for (int it = 0; it < 12; it++)
+		{
+			const VECTOR3 e0 = err( a );
+			if (length( e0 ) < 1.0e-3) break;
+			double J[3][3];
+			for (int c = 0; c < 3; c++)
+			{
+				VECTOR3 b = a;
+				b.data[c] += 0.5;
+				const VECTOR3 e1 = err( b );
+				for (int r = 0; r < 3; r++) J[r][c] = (e1.data[r] - e0.data[r]) / 0.5;
+			}
+			// solve J dx = -e0 (Cramer)
+			const double det = J[0][0] * (J[1][1] * J[2][2] - J[1][2] * J[2][1]) - J[0][1] * (J[1][0] * J[2][2] - J[1][2] * J[2][0]) + J[0][2] * (J[1][0] * J[2][1] - J[1][1] * J[2][0]);
+			if (fabs( det ) < 1.0e-9) break;
+			double dx[3];
+			const double rhs[3] = {-e0.x, -e0.y, -e0.z};
+			for (int c = 0; c < 3; c++)
+			{
+				double M[3][3];
+				for (int r = 0; r < 3; r++) for (int k = 0; k < 3; k++) M[r][k] = (k == c) ? rhs[r] : J[r][k];
+				dx[c] = (M[0][0] * (M[1][1] * M[2][2] - M[1][2] * M[2][1]) - M[0][1] * (M[1][0] * M[2][2] - M[1][2] * M[2][0]) + M[0][2] * (M[1][0] * M[2][1] - M[1][1] * M[2][0])) / det;
+			}
+			a = a + _V( dx[0], dx[1], dx[2] );
+		}
+		const VECTOR3 e = err( a );
+		if (verbose) printf( "  attitude found: target %.2f,%.2f,%.2f with the error %.3f,%.3f,%.3f\n", a.x, a.y, a.z, e.x, e.y, e.z );
+		VECTOR3 turn = _V( 0.0, 0.0, 0.0 );
+		turn.data[axis] = angle;
+		dap->ManeuverToINRTLAttitude( a + turn );
+		v.angularVel = degRates0 * RAD;
+		const unsigned int firings0 = s.rcsFirings;
+		const double dt = 1.0 / fps;
+		double last = 0.0, prevAngle = -1.0, prevYawRate = 0.0;// the angle of the first step is not compared: the command has just been given
+		for (double t = 0.0; t < seconds; t += dt)
+		{
+			step( dt );
+			const VECTOR3 ee = dap->GetAttitudeErrors();
+			const double angleNow = dap->GetAttitudeErrorAngle();
+			if (prevAngle >= 0.0) run.maxRise = (std::max)( run.maxRise, angleNow - prevAngle );
+			const double yawRate = fake::Data( s.sts ).angularVel.y;
+			if ((angleNow > 10.0) && (prevYawRate * yawRate < 0.0) && (fabs( yawRate ) > 0.02 * RAD)) run.yawRateSignChanges++;
+			if (fabs( yawRate ) > 0.02 * RAD) prevYawRate = yawRate;
+			prevAngle = angleNow;
+			if (t < 3.0 * dt) run.startErr = (std::max)( run.startErr, length( ee ) );
+			run.endErr = length( ee );
+			if (verbose && ((t - last) >= 10.0))
+			{
+				last = t;
+				printf( "  t=%.0f err=%.2f,%.2f,%.2f firings=%u\n", t, ee.x, ee.y, ee.z, s.rcsFirings - firings0 );
+			}
+		}
+		run.firings = s.rcsFirings - firings0;
+		return run;
+	}
+}
+
+// a maneuver of the orbit DAP in AUTO (30 degrees at 0.2 deg/s) with the valves of the jets: the jets fire at the start and at the end of the turn of each axis (a few dozen firings), and the
+// vehicle ends in the attitude deadband. At the end of the maneuver the rate limits were finer than the rate that the shortest firing (0.08 s) gives, and the jets fired in all three axes in both
+// directions again and again (the stand: 390 firings in 10 s at 60 frames per second; the flight of Discovery: 7015 firings and 621 kg of propellant in the 20 minutes of a maneuver)
+static void test_orbit_dap_maneuver_does_not_chatter( void )
+{
+	constexpr double ANGLE_DEG = 30.0;
+	constexpr double SECONDS = 220.0;// 150 s of the turn and the hold after it
+	constexpr double ATT_DEADBAND_DEG = 5.0;// PRI of the DAP A
+	constexpr unsigned int MAX_FIRINGS = 100;// start and stop of three axes, a few firings each, with the corrections of the cross-coupling
+	for (double fps : {20.0, 30.0, 60.0, 120.0})
+	{
+		const ManeuverRun r = RunAutoManeuver( ANGLE_DEG, fps, SECONDS, false, _V( 0.0, 0.0, 0.0 ) );
+		if ((r.firings > MAX_FIRINGS) || (r.endErr > ATT_DEADBAND_DEG)) printf( "  maneuver at %.0f fps: start error %.2f deg, end error %.2f deg, %u firings\n", fps, r.startErr, r.endErr, r.firings );
+		CHECK( r.startErr > 0.9 * ANGLE_DEG );// the maneuver was a turn of the vehicle
+		CHECK( r.endErr <= ATT_DEADBAND_DEG );
+		CHECK( r.firings <= MAX_FIRINGS );
+		CHECK( r.firings > 0 );
+	}
+}
+
+// a maneuver of 180 degrees about the yaw: the total angle that is left to turn only falls (the Euler errors of the pitch, the yaw and the roll go through 90 degrees and back in such a turn, the flight of
+// 11 November 2026 looked like a reversal), and the yaw rate keeps its sign until the turn is within 10 degrees of its end
+static void test_orbit_dap_turn_of_180_degrees_has_no_reversal( void )
+{
+	constexpr double ANGLE_DEG = 180.0;
+	constexpr double SECONDS = 1000.0;// 900 s of the turn at 0.2 deg/s and the end of it
+	constexpr double MAX_RISE_DEG = 0.05;// noise of the angle between two steps
+	constexpr double END_ERR_DEG = 5.0;// the attitude deadband of the PRI of the DAP A
+	const ManeuverRun r = RunAutoManeuver( ANGLE_DEG, 20.0, SECONDS, false, _V( 0.0, 0.0, 0.0 ), 1 );
+	if ((r.maxRise > MAX_RISE_DEG) || (r.yawRateSignChanges > 0) || (r.endErr > END_ERR_DEG)) printf( "  turn of 180 deg: start %.1f, end %.2f deg, the angle rose by %.3f deg in a step, the yaw rate changed its sign %.0f times", r.startErr, r.endErr, r.maxRise, r.yawRateSignChanges );
+	CHECK( r.startErr > 0.9 * ANGLE_DEG );
+	CHECK( r.maxRise <= MAX_RISE_DEG );
+	CHECK( r.yawRateSignChanges == 0 );
+	CHECK( r.endErr <= END_ERR_DEG );
+}
+
+// the hand controller in the PULSE mode of the orbit DAP: past the soft stop the jets fire (the rate increases), and when the stick comes back short of the soft stop (but is out of the detent)
+// they stop: the vehicle keeps the rate that it has. The command of the soft stop stayed until the stick reached the detent, so the jets fired at the full level and the rate went on increasing for
+// the seconds that the stick took to return (the game: the speed grew for 2 s after the release)
+static void test_orbit_dap_pulse_mode_stops_the_jets_when_the_stick_leaves_the_soft_stop( void )
+{
+	constexpr double PAST_SOFT_STOP = 0.8;// of the full deflection (the soft stop is at 18.2 of 24.3 degrees = 0.749)
+	constexpr double SHORT_OF_SOFT_STOP = 0.3;// out of the detent (1.15 degrees), short of the soft stop
+	constexpr double PULSE_DEG = 0.1;// [deg/s] rate of a pulse of the DAP A
+	constexpr double RATE_DEADBAND_DEG = 0.2;// [deg/s]
+	constexpr double MIN_GAIN_DEG = 1.0;// [deg/s] the rate that the jets must give past the soft stop in the seconds of the run, or the test checks nothing
+	Shuttle s;
+	s.AddVessel();
+	dps::OrbitDAP* dap = dynamic_cast<dps::OrbitDAP*>(s.gncGpc->FindSoftware( "OrbitDAP" ));
+	if (dap == NULL)
+	{
+		CHECK( dap != NULL );
+		return;
+	}
+	dap->OnParseLine( "ROT_MODE", "1 1 1" );// PULSE
+	s.Realize();
+	for (unsigned short l = 0; l < 16; l++)
+	{
+		s.Set( "MDM_Power", l, true );
+		s.Set( "DDU_POWER", l, true );
+	}
+	s.rcsDynamics = true;
+	s.gncGpc->SetMajorMode( 201 );
+	s.Run( 5.0 );
+	fake::Outputs().rhc[1][0] = PAST_SOFT_STOP;
+	s.Run( 3.0 );
+	const double fast = fake::Data( s.sts ).angularVel.x * DEG;
+	CHECK( fabs( fast ) >= MIN_GAIN_DEG );
+	fake::Outputs().rhc[1][0] = SHORT_OF_SOFT_STOP;
+	s.Run( 0.5 );// the jets that were commanded in the last step stop
+	const double back = fake::Data( s.sts ).angularVel.x * DEG;
+	s.Run( 3.0 );
+	const double later = fake::Data( s.sts ).angularVel.x * DEG;
+	if (fabs( later - back ) > (PULSE_DEG + RATE_DEADBAND_DEG)) printf( "  PULSE, stick short of the soft stop: the rate %.3f deg/s went on to %.3f deg/s in 3 s\n", back, later );
+	CHECK( fabs( later - back ) <= (PULSE_DEG + RATE_DEADBAND_DEG) );
+}
+
+static void test_orbit_dap_pulse_mode_holds_the_rate_not_the_attitude( void )
+{
+	// the PULSE mode of rotation is open loop (as the real DAP): the jets hold the rate that the vehicle has, not the attitude, so in the frame that turns with the orbit (0.066 deg/s) the
+	// vehicle drifts away at every time acceleration, also on rails (above x300 the program held the attitude as in DISC RATE, and x100 and x1000 did not agree)
+	constexpr double DRIFT_MIN_DEG = 30.0;// the orbit turns 158 deg in the 2400 s of the run
+	struct Case { double acc; double fps; };
+	const Case cases[] = {{1.0, 20.0}, {100.0, 60.0}, {1000.0, 60.0}};
+	for (const Case& c : cases)
+	{
+		const double worst = RunLvlhHold( c.acc, 0, 2400.0, 400.0, false, c.fps, "1 1 1" );
+		if (worst <= DRIFT_MIN_DEG) printf( "  LVLH PRI in PULSE x%.0f at %.0f fps: worst error %.2f deg (it must drift by more than %.0f)\n", c.acc, c.fps, worst, DRIFT_MIN_DEG );
+		CHECK( worst > DRIFT_MIN_DEG );
+	}
+}
+
+// the hand controller in the orbit DAP commands a rotation rate: a deflection out of the detent and short of the soft stop turns the vehicle at the rate of the DAP A (PRI ROT RATE
+// 0.2 deg/s, within the rate deadband of 0.2), in the direction of the stick, and when the stick returns to the detent the DAP stops the rotation
+static void test_hand_controller_rate_command_in_the_orbit_dap( void )
+{
+	constexpr double ROT_RATE_DEG = 0.2;// [deg/s] DAP A, PRI
+	constexpr double RATE_DEADBAND_DEG = 0.2;// [deg/s]
+	constexpr double STICK = 0.3;// of the full deflection (7.3 degrees: out of the detent of 1.15, short of the soft stop of 18.2)
+	for (int dir = -1; dir <= 1; dir += 2)
+	{
+		Shuttle s;
+		s.AddVessel();
+		s.Realize();
+		for (unsigned short l = 0; l < 16; l++)
+		{
+			s.Set( "MDM_Power", l, true );
+			s.Set( "DDU_POWER", l, true );
+		}
+		s.rcsDynamics = true;
+		s.gncGpc->SetMajorMode( 201 );
+		s.Run( 5.0 );
+		fake::Outputs().rhc[1][0] = dir * STICK;
+		s.Run( 20.0 );
+		const double rate = fake::Data( s.sts ).angularVel.x * DEG;
+		CHECK( fabs( rate ) >= 0.5 * ROT_RATE_DEG );
+		CHECK( fabs( rate ) <= ROT_RATE_DEG + RATE_DEADBAND_DEG );
+		// the other axes are quiet
+		CHECK( fabs( fake::Data( s.sts ).angularVel.y * DEG ) <= RATE_DEADBAND_DEG );
+		CHECK( fabs( fake::Data( s.sts ).angularVel.z * DEG ) <= RATE_DEADBAND_DEG );
+		// back to the detent: the rotation stops
+		fake::Outputs().rhc[1][0] = 0.0;
+		s.Run( 30.0 );
+		CHECK( fabs( fake::Data( s.sts ).angularVel.x * DEG ) <= RATE_DEADBAND_DEG );
+		// and the direction of the rate follows the stick (the same for both signs of the stick, opposite to each other)
+		static double firstRate = 0.0;
+		if (dir == -1) firstRate = rate;
+		else CHECK( rate * firstRate < 0.0 );
+	}
+}
+
+// the hand controller to the jets, through the whole chain of the vessel (the RHC, the MDMs, the bus, the GPC with the RHC software and the orbit DAP of OPS 2): without
+// deflection the DAP commands no jet; past the soft stop of the hand controller (18.2 degrees of 24.3) it commands the full rotation in the direction of the stick, on that axis only
+static void test_hand_controller_commands_the_jets_through_the_gpc( void )
+{
+	constexpr double PAST_SOFT_STOP = 0.8;// of the full deflection (the soft stop is at 18.2 of 24.3 degrees = 0.749)
+	constexpr float FULL_LEVEL = 1.0f;// of the primary jets
+	struct Case { int rhcAxis; int cmdLine; double deflection; float expected; };
+	const Case cases[] = {{0, 0, +PAST_SOFT_STOP, +FULL_LEVEL}, {0, 0, -PAST_SOFT_STOP, -FULL_LEVEL}, {1, 2, +PAST_SOFT_STOP, +FULL_LEVEL}, {2, 1, -PAST_SOFT_STOP, -FULL_LEVEL}};
+	for (const Case& c : cases)
+	{
+		Shuttle s;
+		s.AddVessel();
+		s.Realize();
+		for (unsigned short l = 0; l < 16; l++)
+		{
+			s.Set( "MDM_Power", l, true );
+			s.Set( "DDU_POWER", l, true );
+		}
+		s.gncGpc->SetMajorMode( 201 );
+		s.Run( 5.0 );
+		for (int l = 0; l < 3; l++) CHECK_NEAR( s.Get( "THRUSTER_CMD", (unsigned short)l ), 0.0, 1.0e-6 );// no deflection: no jet
+		fake::Outputs().rhc[1][c.rhcAxis] = c.deflection;
+		s.Run( 3.0 );
+		for (int l = 0; l < 3; l++) CHECK_NEAR( s.Get( "THRUSTER_CMD", (unsigned short)l ), (l == c.cmdLine) ? c.expected : 0.0f, 1.0e-6 );
+	}
+}
+
+static const TestCase TESTS[] = {
+		{"hand_controller_commands_the_jets_through_the_gpc", test_hand_controller_commands_the_jets_through_the_gpc},
+		{"eps_heat_roundtrip", test_eps_heat_roundtrip},
+		{"oms_burn_on_the_real_gpc", test_oms_burn_on_the_real_gpc},
+		{"eps_survives_random_switching", test_eps_survives_random_switching},
+		{"orbit_dap_nulls_rates_and_holds_attitude", test_orbit_dap_nulls_rates_and_holds_attitude},
+		{"orbit_dap_holds_lvlh_at_every_time_acceleration", test_orbit_dap_holds_lvlh_at_every_time_acceleration},
+		{"orbit_dap_pulse_mode_holds_the_rate_not_the_attitude", test_orbit_dap_pulse_mode_holds_the_rate_not_the_attitude},
+		{"orbit_dap_maneuver_does_not_chatter", test_orbit_dap_maneuver_does_not_chatter},
+		{"orbit_dap_turn_of_180_degrees_has_no_reversal", test_orbit_dap_turn_of_180_degrees_has_no_reversal},
+		{"vessel_state_roundtrip", test_vessel_state_roundtrip},
+		{"mtu_gmt_runs_and_met_starts_at_the_ignition", test_mtu_gmt_runs_and_met_starts_at_the_ignition},
+		{"gpc_detects_a_lost_mdm", test_gpc_detects_a_lost_mdm},
+		{"launch_record_for_the_fdo", test_launch_record_for_the_fdo},
+		{"pid_bumpless_gains_keep_the_integral_output", test_pid_bumpless_gains_keep_the_integral_output},
+		{"oms_command_delay_is_within_the_assumed_steps", test_oms_command_delay_is_within_the_assumed_steps},
+		{"step_time_of_the_vessel", test_step_time_of_the_vessel},
+		{"all_scenarios_load_and_run", test_all_scenarios_load_and_run},
+		{"eps_energy_and_reactants_over_a_mission", test_eps_energy_and_reactants_over_a_mission},
+		{"oms_burn_holds_attitude_at_every_time_acceleration", test_oms_burn_holds_attitude_at_every_time_acceleration},
+		{"aerosurface_positions_reach_the_displays", test_aerosurface_positions_reach_the_displays},
+		{"primary_cw_is_powered_from_the_essential_buses", test_primary_cw_is_powered_from_the_essential_buses},
+		{"mdms_are_powered_by_two_main_buses", test_mdms_are_powered_by_two_main_buses},
+		{"mdm_loads_follow_their_buses", test_mdm_loads_follow_their_buses},
+		{"loads_follow_the_phase_of_the_flight", test_loads_follow_the_phase_of_the_flight},
+		{"annunciators_follow_the_main_bus_of_their_switch", test_annunciators_follow_the_main_bus_of_their_switch},
+		{"displays_survive_the_loss_of_one_main_bus", test_displays_survive_the_loss_of_one_main_bus},
+		{"class3_alarm_lights_sm_alert_and_the_message", test_class3_alarm_lights_sm_alert_and_the_message},
+		{"orbit_dap_pulse_mode_stops_the_jets_when_the_stick_leaves_the_soft_stop", test_orbit_dap_pulse_mode_stops_the_jets_when_the_stick_leaves_the_soft_stop},
+		{"orbit_dap_lvlh_hold_with_the_valves_of_the_jets", test_orbit_dap_lvlh_hold_with_the_valves_of_the_jets},
+		{"orbit_dap_vernier_lvlh_hold_propellant_use", test_orbit_dap_vernier_lvlh_hold_propellant_use},
+		{"orbit_dap_vernier_holds_with_the_gravity_gradient", test_orbit_dap_vernier_holds_with_the_gravity_gradient},
+		{"hand_controller_rate_command_in_the_orbit_dap", test_hand_controller_rate_command_in_the_orbit_dap},
+		{"every_major_mode_runs", test_every_major_mode_runs},
+		{"entry_software_navigation", test_entry_software_navigation},
+		{"entry_ground_track_range_and_heading_error", test_entry_ground_track_range_and_heading_error},
+		{"entry_alpha_command_follows_the_schedule", test_entry_alpha_command_follows_the_schedule},
+		{"entry_preentry_ends_at_the_load_factor", test_entry_preentry_ends_at_the_load_factor},
+		{"entry_bank_command_follows_drag_and_range", test_entry_bank_command_follows_drag_and_range},
+		{"entry_roll_command_limits", test_entry_roll_command_limits},
+		{"entry_bank_reversal", test_entry_bank_reversal},
+		{"entry_ends_at_the_taem_velocity", test_entry_ends_at_the_taem_velocity},
+		{"taem_acquisition_heading_range_and_energy", test_taem_acquisition_heading_range_and_energy},
+		{"taem_speed_brake_follows_energy_and_dynamic_pressure", test_taem_speed_brake_follows_energy_and_dynamic_pressure},
+		{"taem_normal_acceleration_follows_dynamic_pressure", test_taem_normal_acceleration_follows_dynamic_pressure},
+		{"taem_starts_with_the_dynamic_pressure_of_the_flight", test_taem_starts_with_the_dynamic_pressure_of_the_flight},
+		{"taem_phases_and_prefinal_roll", test_taem_phases_and_prefinal_roll},
+		{"taem_is_mirror_symmetric", test_taem_is_mirror_symmetric},
+		{"taem_ends_under_the_alignment_altitude", test_taem_ends_under_the_alignment_altitude},
+		{"autoland_starts_with_the_end_of_taem", test_autoland_starts_with_the_end_of_taem},
+		{"autoland_navigation_in_the_runway_frame", test_autoland_navigation_in_the_runway_frame},
+		{"autoland_glide_slope_normal_acceleration", test_autoland_glide_slope_normal_acceleration},
+		{"autoland_phase_transitions", test_autoland_phase_transitions},
+		{"autoland_pull_up_follows_the_circle", test_autoland_pull_up_follows_the_circle},
+		{"autoland_final_flare_follows_the_sink_rate", test_autoland_final_flare_follows_the_sink_rate},
+		{"autoland_roll_command_to_the_center_line", test_autoland_roll_command_to_the_center_line},
+		{"autoland_speed_brake", test_autoland_speed_brake},
+		{"autoland_speed_brake_with_the_wind_and_at_start", test_autoland_speed_brake_with_the_wind_and_at_start},
+		{"arm_with_the_real_gpc_in_sm_ops2", test_arm_with_the_real_gpc_in_sm_ops2},
+		{"arm_does_not_move_before_sm_ops2", test_arm_does_not_move_before_sm_ops2},
+		{"whole_vessel_runs", test_whole_vessel_runs},
+		{"cabin_lighting_loads_the_electrical_system", test_cabin_lighting_loads_the_electrical_system},
+		{"apu_loads_the_electrical_system", test_apu_loads_the_electrical_system},
+		{"apu_numbers_match_the_documentation", test_apu_numbers_match_the_documentation},
+		{"landing_sequence", test_landing_sequence},
+		{"eps_logs_switch_events_once", test_eps_logs_switch_events_once},
+		{"eps_fuel_cells_feed_the_buses_and_use_reactants", test_eps_fuel_cells_feed_the_buses_and_use_reactants},
+		{"aerosurfaces_need_hydraulic_pressure", test_aerosurfaces_need_hydraulic_pressure},
+		{"body_flap_moves_and_updates_contact_points", test_body_flap_moves_and_updates_contact_points},
+		{"landing_gear_deploy_needs_arm", test_landing_gear_deploy_needs_arm},
+		{"landing_gear_weight_on_wheels", test_landing_gear_weight_on_wheels},
+		{"airframe_scenario_roundtrip", test_airframe_scenario_roundtrip},
+		{"payload_mpm_stows_and_deploys", test_payload_mpm_stows_and_deploys},
+		{"payload_mpm_scenario_roundtrip", test_payload_mpm_scenario_roundtrip},
+		{"payload_bay_doors_interlocks", test_payload_bay_doors_interlocks},
+		{"payload_bay_port_door_waits_for_starboard", test_payload_bay_port_door_waits_for_starboard},
+		{"payload_bay_scenario_roundtrip", test_payload_bay_scenario_roundtrip},
+		{"active_latch_closes_and_opens", test_active_latch_closes_and_opens},
+		{"active_latch_scenario_roundtrip", test_active_latch_scenario_roundtrip},
+		{"spds_and_doors_run_and_roundtrip", test_spds_and_doors_run_and_roundtrip},
+		{"air_data_probes_deploy_and_stow", test_air_data_probes_deploy_and_stow},
+		{"mps_tvc_gimbals_with_hydraulics", test_mps_tvc_gimbals_with_hydraulics},
+		{"drag_chute_deploy_and_jettison", test_drag_chute_deploy_and_jettison},
+		{"wsb_ready_logic", test_wsb_ready_logic},
+		{"apu_start_needs_ready_boiler", test_apu_start_needs_ready_boiler},
+		{"apu_fire_burns_out_the_fuel_of_the_bay", test_apu_fire_burns_out_the_fuel_of_the_bay},
+		{"apu_fire_needs_air_and_a_leak_keeps_it", test_apu_fire_needs_air_and_a_leak_keeps_it},
+		{"apu_fire_ground_crew_comes_to_a_standing_vessel", test_apu_fire_ground_crew_comes_to_a_standing_vessel},
+		{"apu_fire_fuel_survives_reload", test_apu_fire_fuel_survives_reload},
+		{"apu_training_explosion_comes_at_its_time", test_apu_training_explosion_comes_at_its_time},
+		{"apu_training_explosion_survives_reload", test_apu_training_explosion_survives_reload},
+		{"apu_log_lines_on_change", test_apu_log_lines_on_change},
+		{"apu_scenario_roundtrip", test_apu_scenario_roundtrip},
+		{"rcs_feed_follows_valves", test_rcs_feed_follows_valves},
+		{"rcs_feed_scenario_roundtrip", test_rcs_feed_scenario_roundtrip},
+		{"prsd_reactants", test_prsd_reactants},
+		{"prsd_scenario_roundtrip", test_prsd_scenario_roundtrip},
+		{"cabin_lighting_follows_switches", test_cabin_lighting_follows_switches},
+		{"rms_end_eff_translation_via_gpc", test_rms_end_eff_translation_via_gpc},
+		{"rms_computer_modes_need_the_gpc_software", test_rms_computer_modes_need_the_gpc_software},
+		{"rms_grapples_and_releases_payload", test_rms_grapples_and_releases_payload},
+		{"rms_does_not_grapple_distant_payload", test_rms_does_not_grapple_distant_payload},
+		{"rms_reaction_force_on_orbiter", test_rms_reaction_force_on_orbiter},
+		{"rms_realize", test_rms_realize},
+		{"rms_direct_needs_brakes", test_rms_direct_needs_brakes},
+		{"rms_unpowered_does_not_move", test_rms_unpowered_does_not_move},
+		{"rms_gravity_blocks_motion", test_rms_gravity_blocks_motion},
+		{"rms_scenario_roundtrip", test_rms_scenario_roundtrip},
+		{"rms_pdrs_displays_survive_reload", test_rms_pdrs_displays_survive_reload},
+		{"rms_jettison_mass", test_rms_jettison_mass},
+		{"eps_runs_and_roundtrips", test_eps_runs_and_roundtrips},
+};
+
+int main( int argc, char** argv )
+{
+	// the assertions of the code under test print to the console (not to a box) and stop the program with the message
+	_set_error_mode( _OUT_TO_STDERR );
+	_set_abort_behavior( 0, _CALL_REPORTFAULT );
+#ifdef __SANITIZE_ADDRESS__
+	// a failed assertion of the code prints the stack (with the AddressSanitizer), so that the failing place is known
+	signal( SIGABRT, []( int ) { __sanitizer_print_stack_trace(); _exit( 3 ); } );
+#endif
+	try
+	{
+		return RunTests( argc, argv, TESTS, sizeof( TESTS ) / sizeof( TESTS[0] ) );
+	}
+	catch (const std::exception& e)
+	{
+		printf( "exception: %s\n", e.what() );
+		return 2;
+	}
+}

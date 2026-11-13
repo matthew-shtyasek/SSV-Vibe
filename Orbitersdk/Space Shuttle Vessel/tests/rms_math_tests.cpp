@@ -3,6 +3,7 @@
 #include <OrbiterAPI.h>
 #include <cstdio>
 #include <cstdlib>
+#include <set>
 
 // the SSVlib math is compiled in this file; the Orbiter calls it makes for debug output are removed
 static char g_debugstring[1024];
@@ -38,18 +39,16 @@ static char g_debugstring[1024];
 #include "../OV/MassProps.h"
 #include "../OV/HandControllers.h"
 #include "../OV/FlightLog.h"
+#include "../OV/PRLA_defs.h"
 #include <fstream>
+#include <cstring>
+#include <ctime>
 #include <map>
 #include <tuple>
 #include <string>
 #include <vector>
 
-static bool g_verbose = false;
-static int g_checks = 0;
-static int g_failed = 0;
-
-#define CHECK( cond ) do { g_checks++; if (!(cond)) { g_failed++; printf( "FAILED %s:%d: %s\n", __FILE__, __LINE__, #cond ); } } while (0)
-#define CHECK_NEAR( a, b, tol ) do { g_checks++; if (fabs( (a) - (b) ) > (tol)) { g_failed++; printf( "FAILED %s:%d: %s = %.9f, %s = %.9f (tolerance %g)\n", __FILE__, __LINE__, #a, (double)(a), #b, (double)(b), (double)(tol) ); } } while (0)
+#include "check.h"
 
 static double frand( double a, double b )
 {
@@ -208,6 +207,30 @@ static void test_rotate_about_por( void )
 		VECTOR3 tip = pos;
 		RMSMath::RotateAboutPOR( angles, id, false, off, rollout, dir, rot, tip, newDir, newRot );
 		CHECK_VEC( tip, pos, 1e-12 );
+	}
+}
+
+// axes of FLY-PL (FPTS, FPRS): the frame of the camera reference attitude (items 21 to 23)
+static void test_fly_axes( void )
+{
+	// attitude 0, 0, 0: the control axes are the IK axes
+	const double zero[3] = { 0.0, 0.0, 0.0 };
+	VECTOR3 ax[3];
+	RMSMath::FlyAxes( zero, ax );
+	CHECK_VEC( ax[0], _V( 1.0, 0.0, 0.0 ), 1e-12 );
+	CHECK_VEC( ax[1], _V( 0.0, 1.0, 0.0 ), 1e-12 );
+	CHECK_VEC( ax[2], _V( 0.0, 0.0, 1.0 ), 1e-12 );
+
+	// any attitude: a right-handed orthonormal frame, the same as the target attitude of the POR error
+	const double att[4][3] = { { 30.0, 0.0, 0.0 }, { 0.0, 45.0, 0.0 }, { 0.0, 0.0, 60.0 }, { 20.0, 300.0, 100.0 } };
+	for (int k = 0; k < 4; k++)
+	{
+		RMSMath::FlyAxes( att[k], ax );
+		for (int i = 0; i < 3; i++) CHECK_NEAR( length( ax[i] ), 1.0, 1e-9 );
+		CHECK_NEAR( dotp( ax[0], ax[1] ), 0.0, 1e-9 );
+		CHECK_NEAR( dotp( ax[0], ax[2] ), 0.0, 1e-9 );
+		CHECK_NEAR( dotp( ax[1], ax[2] ), 0.0, 1e-9 );
+		CHECK_NEAR( dotp( crossp( ax[0], ax[1] ), ax[2] ), 1.0, 1e-9 );
 	}
 }
 
@@ -386,16 +409,17 @@ static void test_controller_config( void )
 
 static void test_load_scale( void )
 {
-	CHECK_NEAR( RMSMath::LoadScale( 500.0, true, false ), 1.0, 1e-12 );
-	CHECK_NEAR( RMSMath::LoadScale( 0.0, true, false ), 1.0, 1e-12 );
-	CHECK_NEAR( RMSMath::LoadScale( 29500.0, true, false ), 0.1, 1e-12 );
-	CHECK_NEAR( RMSMath::LoadScale( 100000.0, true, false ), 0.1, 1e-12 );
-	CHECK_NEAR( RMSMath::LoadScale( 15000.0, true, false ), 1.0 - (0.9 * 14500.0 / 29000.0), 1e-12 );
-	// the mass has no effect if the option is off, only the LOADED RATE override
+	// loaded rate limits (PDRS Overview Workbook, Appendix B): a tenth of the unloaded rates up to 32000 lb (14515 kg), a twentieth above
+	CHECK_NEAR( RMSMath::LoadScale( 500.0, true, false ), 0.1, 1e-12 );
+	CHECK_NEAR( RMSMath::LoadScale( 9724.0, true, false ), 0.1, 1e-12 );
+	CHECK_NEAR( RMSMath::LoadScale( 14500.0, true, false ), 0.1, 1e-12 );
+	CHECK_NEAR( RMSMath::LoadScale( 14600.0, true, false ), 0.05, 1e-12 );
+	CHECK_NEAR( RMSMath::LoadScale( 29500.0, true, false ), 0.05, 1e-12 );
+	// the limits are not used if the option is off, only with the LOADED RATE override
 	CHECK_NEAR( RMSMath::LoadScale( 29500.0, false, false ), 1.0, 1e-12 );
-	CHECK_NEAR( RMSMath::LoadScale( 29500.0, false, true ), 0.5, 1e-12 );
-	CHECK_NEAR( RMSMath::LoadScale( 500.0, true, true ), 0.5, 1e-12 );
-	CHECK_NEAR( RMSMath::LoadScale( 29500.0, true, true ), 0.1, 1e-12 );// never below 0.1
+	CHECK_NEAR( RMSMath::LoadScale( 9724.0, false, true ), 0.1, 1e-12 );
+	CHECK_NEAR( RMSMath::LoadScale( 29500.0, false, true ), 0.05, 1e-12 );
+	CHECK_NEAR( RMSMath::LoadScale( 9724.0, true, true ), 0.1, 1e-12 );
 	for (double m = 0.0; m < 40000.0; m += 1000.0)
 	{
 		CHECK( RMSMath::LoadScale( m, true, false ) >= RMSMath::LoadScale( m + 1000.0, true, false ) );
@@ -582,6 +606,59 @@ static void test_apu_model( void )
 	CHECK( (LEAK_RATE * FIRE_SPREAD_TIME) < 350.0 );// the fire check comes while there is still fuel
 	CHECK_NEAR( COLLATERAL_EXPLOSION, 0.5, 1e-12 );
 	CHECK_NEAR( COLLATERAL_FIRE, 0.15, 1e-12 );
+
+	// the fire burns what is in the compartment: how long it lasts follows the fuel and the air, a leak keeps it, the ground fire crew puts it out
+	{
+		auto lasts = []( BayFire f, double pressure, double leakLb, bool onGround, FireResult& last )
+		{
+			int sec = 0;
+			for (; sec < 100000; sec++)
+			{
+				last = FireStep( f, 1.0, pressure, leakLb, onGround );
+				if (last != FIRE_ON) break;
+			}
+			return sec + 1;// seconds
+		};
+		FireResult res;
+		BayFire f;
+		CHECK_NEAR( lasts( f, SEA_LEVEL_PRESSURE, 0.0, false, res ), BAY_COMBUSTIBLES_LB / BURN_RATE_COMBUSTIBLES, 1.0 );// the oil and the insulation: 50 s
+		CHECK( res == FIRE_OUT_FUEL );
+		f.fuel += HYD_FLUID_FIRE_LB;// the hydraulic fluid of a broken system burns too: three times longer
+		CHECK_NEAR( lasts( f, SEA_LEVEL_PRESSURE, 0.0, false, res ), (BAY_COMBUSTIBLES_LB + HYD_FLUID_FIRE_LB) / BURN_RATE_COMBUSTIBLES, 1.0 );
+		BayFire g;
+		g.fuel = 0.0;
+		g.spill = 1.0;// the hydrazine left in the lines burns fast
+		CHECK( lasts( g, SEA_LEVEL_PRESSURE, 0.0, false, res ) <= 1 + static_cast<int>(1.0 / BURN_RATE_HYDRAZINE) );
+		// the burning is slower in thinner air (the share of the sea level pressure), and goes out when there is none
+		BayFire h;
+		const double half = lasts( h, SEA_LEVEL_PRESSURE / 2.0, 0.0, false, res );
+		CHECK_NEAR( half, 2.0 * BAY_COMBUSTIBLES_LB / BURN_RATE_COMBUSTIBLES, 2.0 );
+		CHECK( res == FIRE_OUT_FUEL );
+		BayFire air;
+		CHECK( lasts( air, FIRE_MIN_PRESSURE - 1.0, 0.0, false, res ) == 1 );
+		CHECK( res == FIRE_OUT_AIR );
+		// a leak that goes on keeps the fire after the oil is gone; the spill stays small while the leak is under the rate of the burning
+		BayFire leak;
+		for (int sec = 0; sec < 400; sec++) CHECK( FireStep( leak, 1.0, SEA_LEVEL_PRESSURE, LEAK_RATE, false ) == FIRE_ON );
+		CHECK( leak.spill < 1.0e-9 );
+		CHECK( leak.fuel < FIRE_OUT_LB );
+		// a leak faster than the burning piles the hydrazine up, which burns out after the leak stops, in spill / rate
+		BayFire big;
+		big.fuel = 0.0;
+		for (int sec = 0; sec < 10; sec++) FireStep( big, 1.0, SEA_LEVEL_PRESSURE, 3.0 * BURN_RATE_HYDRAZINE, false );
+		CHECK_NEAR( big.spill, 10.0 * 2.0 * BURN_RATE_HYDRAZINE, 1e-9 );
+		CHECK_NEAR( lasts( big, SEA_LEVEL_PRESSURE, 0.0, false, res ), 10.0 * 2.0, 1.0 );
+		// the ground fire crew: after CREW_RESPONSE_S of the vessel standing (a leak keeps the fire up to then), the fuel is gone; moving resets the wait
+		BayFire crew;
+		FireResult cr = FIRE_ON;
+		int sec = 0;
+		for (; (sec < 1000) && (cr == FIRE_ON); sec++) cr = FireStep( crew, 1.0, SEA_LEVEL_PRESSURE, LEAK_RATE, true );
+		CHECK( cr == FIRE_OUT_CREW );
+		CHECK_NEAR( sec, CREW_RESPONSE_S, 1.0 );
+		CHECK_NEAR( crew.fuel, 0.0, 1e-12 );
+		BayFire moving;
+		for (int k = 0; k < 600; k++) CHECK( FireStep( moving, 1.0, SEA_LEVEL_PRESSURE, LEAK_RATE, (k % 100) < 99 ) == FIRE_ON );
+	}
 	for (int i = 0; i < 100; i++)
 	{
 		Thermal a = ColdThermal();
@@ -712,6 +789,8 @@ static void test_rms_reaction( void )
 // the configuration files of the controllers of the repository (examples) must be valid: the names of the inputs, the columns and the numbers
 static void test_controller_examples( const char* root )
 {
+	// the files of the repository: the root is the first argument of the program (run_tests.ps1 gives it)
+	CHECK( (root != NULL) && (root[0] != 0) );
 	if ((root == NULL) || (root[0] == 0)) return;
 	const char* const files[] = {"FPV_Radio.cfg.example", "Gamepad_THC.cfg.example", "Joystick1.cfg.example", "Joystick2.cfg.example", "Pedals.cfg.example", "T16000M_RHC.cfg.example", "T16000M_THC.cfg.example"};
 	for (const char* name : files)
@@ -1880,6 +1959,106 @@ static pdrs::Input pdrs_input( const double q[6], int mode )
 	return in;
 }
 
+// the lines of the scenario with the items of SPEC 94 and the overrides of DISP 95: what is written is read back, a line that is not complete changes nothing
+// the Xo of a PLID: the positions of the bay, and -1 for the ones that are not (the gaps, 0 = none, and the ones outside of the table, which the missions can name by mistake)
+static void test_plid_xo_is_checked( void )
+{
+	CHECK_NEAR( PlidXo( PLID_Xo_base ), 608.80, 1.0e-9 );// the first position of the bay 1
+	CHECK_NEAR( PlidXo( 161 ), -1.0, 0.0 );// a gap of the table
+	CHECK_NEAR( PlidXo( 0 ), -1.0, 0.0 );
+	CHECK_NEAR( PlidXo( -5 ), -1.0, 0.0 );
+	CHECK_NEAR( PlidXo( PLID_Xo_base - 1 ), -1.0, 0.0 );
+	const int count = static_cast<int>(sizeof( PLID_Xo ) / sizeof( PLID_Xo[0] ));
+	CHECK( PlidXo( PLID_Xo_base + count - 1 ) > 0.0 );// the last one of the table
+	CHECK_NEAR( PlidXo( PLID_Xo_base + count ), -1.0, 0.0 );
+	CHECK_NEAR( PlidXo( 1000000 ), -1.0, 0.0 );
+	// the positions grow with the PLID (where the table has one)
+	double last = 0.0;
+	for (int i = 0; i < count; i++)
+	{
+		const double xo = PlidXo( PLID_Xo_base + i );
+		if (xo < 0.0) continue;
+		CHECK( xo > last );
+		last = xo;
+	}
+}
+
+static void test_pdrs_scenario_lines( void )
+{
+	// the defaults of the software and of the arm are the same (one function)
+	{
+		pdrs::Logic logic;
+		const pdrs::Control d = pdrs::DefaultControl();
+		CHECK( pdrs::FormatSpec94( logic.GetControl() ) == pdrs::FormatSpec94( d ) );
+		CHECK( pdrs::FormatDisp95( logic.GetOverride() ) == pdrs::FormatDisp95( pdrs::DefaultOverride() ) );
+		CHECK( d.softstop_ena && d.autobrake_ena && d.posenc_ena && d.pohs_ena );
+		CHECK( !d.endpos_valid[0] && !d.endatt_valid[2] );
+	}
+	// SPEC 94
+	{
+		pdrs::Control c = pdrs::DefaultControl();
+		c.softstop_ena = false;
+		c.autobrake_ena = false;
+		c.posenc_ena = true;
+		c.pohs_ena = false;
+		c.autoseq[0] = 7;
+		c.autoseq[3] = 19;
+		c.wrrange = 2;
+		c.orbldref = 2;
+		c.endpos_valid[1] = true;
+		c.endpos[1] = -123.456;
+		c.endatt_valid[2] = true;
+		c.endatt[2] = 359.5;
+		const std::string line = pdrs::FormatSpec94( c );
+		pdrs::Control r = pdrs::DefaultControl();
+		CHECK( pdrs::ParseSpec94( line.c_str(), r ) );
+		CHECK( !r.softstop_ena && !r.autobrake_ena && r.posenc_ena && !r.pohs_ena );
+		CHECK( (r.autoseq[0] == 7) && (r.autoseq[1] == 2) && (r.autoseq[2] == 3) && (r.autoseq[3] == 19) );
+		CHECK( (r.wrrange == 2) && (r.orbldref == 2) );
+		CHECK( !r.endpos_valid[0] && r.endpos_valid[1] && !r.endpos_valid[2] );
+		CHECK_NEAR( r.endpos[1], -123.456, 1e-9 );
+		CHECK( !r.endatt_valid[0] && !r.endatt_valid[1] && r.endatt_valid[2] );
+		CHECK_NEAR( r.endatt[2], 359.5, 1e-9 );
+		CHECK( pdrs::FormatSpec94( r ) == line );
+		// a line that is not complete, or with a bad value, changes nothing
+		pdrs::Control u = pdrs::DefaultControl();
+		const std::string before = pdrs::FormatSpec94( u );
+		CHECK( !pdrs::ParseSpec94( "0 0 1 0 7 2 3 19 2", u ) );
+		CHECK( !pdrs::ParseSpec94( "0 0 1 0 7 2 3 19 2 2 - - -", u ) );
+		CHECK( !pdrs::ParseSpec94( "0 0 1 0 7 2 3 19 2 2 - x - - - -", u ) );
+		CHECK( pdrs::FormatSpec94( u ) == before );
+	}
+	// DISP 95
+	{
+		pdrs::Override o = pdrs::DefaultOverride();
+		o.mode_ena = true;
+		o.mode = pdrs::MODE_ORB_LD;
+		o.joint_ena = true;
+		o.joint = rmskin::WRIST_YAW;
+		o.rate_ena = true;
+		o.rate_coarse = true;
+		o.loaded_rate = true;
+		o.hc_ena = true;
+		const std::string line = pdrs::FormatDisp95( o );
+		pdrs::Override r = pdrs::DefaultOverride();
+		CHECK( pdrs::ParseDisp95( line.c_str(), r ) );
+		CHECK( r.mode_ena && (r.mode == pdrs::MODE_ORB_LD) && r.joint_ena && (r.joint == rmskin::WRIST_YAW) );
+		CHECK( r.rate_ena && r.rate_coarse && !r.auto_ena && !r.auto_proceed && r.loaded_rate && !r.stowed_ops && r.hc_ena );
+		CHECK( pdrs::FormatDisp95( r ) == line );
+		pdrs::Override u = pdrs::DefaultOverride();
+		CHECK( !pdrs::ParseDisp95( "1 7 1", u ) );
+		CHECK( pdrs::FormatDisp95( u ) == pdrs::FormatDisp95( pdrs::DefaultOverride() ) );
+	}
+	// the line is read into the data of the software itself (as the arm does with a logic that is already there)
+	{
+		pdrs::Logic logic;
+		pdrs::Override o = pdrs::DefaultOverride();
+		o.loaded_rate = true;
+		CHECK( pdrs::ParseDisp95( pdrs::FormatDisp95( o ).c_str(), logic.GetOverride() ) );
+		CHECK( logic.GetOverride().loaded_rate );
+	}
+}
+
 static void test_pdrs_logic( void )
 {
 	// single joint drive: the commanded rate is the coarse rate of the joint, then the soft stop is reached
@@ -2023,6 +2202,117 @@ static void test_pdrs_logic( void )
 		CHECK( logic.GetAutoState() == pdrs::AUTO_IDLE );
 	}
 
+	// FLY-PL and FLY-CAMR (items 32 and 33 of SPEC 94): only with ORB LD, CMD CK GOOD and PL ID equal to PL INIT ID; the axes of the attitude of the items 21 to 23, the opposite for FLY-CAMR
+	{
+		pdrs::Logic logic;
+		double q[6] = {10.0, 30.0, -80.0, 20.0, 10.0, 0.0};
+		pdrs::Output out;
+		pdrs::Input in = pdrs_input( q, pdrs::MODE_OPR_CMD );
+		logic.Step( in, out );
+		CHECK( !logic.ItemInput( 33, "" ) );// not in ORB LD
+		pdrs::Status st;
+		logic.GetStatus( st );
+		char buf[32];
+		for (int i = 0; i < 3; i++)
+		{
+			sprintf_s( buf, "%.3f", st.pos[i] + ((i == 0) ? 10.0 : 0.0) );
+			CHECK( logic.ItemInput( 18 + i, buf ) );
+			sprintf_s( buf, "%.3f", st.att[i] );
+			CHECK( logic.ItemInput( 21 + i, buf ) );
+		}
+		in.modeSwitch = pdrs::MODE_ORB_LD;
+		in.enter = true;
+		logic.Step( in, out );
+		in.enter = false;
+		CHECK( logic.ModeIs( pdrs::MODE_ORB_LD ) );
+		CHECK( !logic.ItemInput( 33, "" ) );// no CMD CK
+		CHECK( logic.ItemInput( 31, "" ) );// NORM is always legal
+		CHECK( logic.ItemInput( 25, "" ) );
+		CHECK( logic.GetControl().cmdck == 1 );
+
+		// NORM: the Orbiter axes
+		in.thc[0] = 5.0;
+		in.rhc[2] = 5.0;
+		logic.Step( in, out );
+		logic.GetStatus( st );
+		logic.Step( in, out );
+		logic.GetStatus( st );
+		CHECK_NEAR( st.trans_cmd[0], -2.0, 1e-6 );
+		CHECK_NEAR( st.trans_cmd[1], 0.0, 1e-6 );
+		CHECK_NEAR( st.trans_cmd[2], 0.0, 1e-6 );
+
+		// FLY-PL: along the first axis of the frame of the items 21 to 23 (the status gives BACS: forward, starboard, down, as the arm does)
+		VECTOR3 ax[3];
+		RMSMath::FlyAxes( logic.GetControl().endatt, ax );
+		CHECK( logic.ItemInput( 33, "" ) );
+		logic.Step( in, out );
+		pdrs::Status pl;
+		logic.GetStatus( pl );
+		logic.Step( in, out );
+		logic.GetStatus( pl );
+		CHECK_NEAR( pl.trans_cmd[0], -2.0 * ax[0].x, 1e-6 );
+		CHECK_NEAR( pl.trans_cmd[1], -2.0 * ax[0].y, 1e-6 );
+		CHECK_NEAR( pl.trans_cmd[2], 2.0 * ax[0].z, 1e-6 );
+
+		// FLY-CAMR: the opposite, also for the rotation
+		CHECK( logic.ItemInput( 32, "" ) );
+		logic.Step( in, out );
+		pdrs::Status cam;
+		logic.GetStatus( cam );
+		logic.Step( in, out );
+		logic.GetStatus( cam );
+		for (int i = 0; i < 3; i++)
+		{
+			CHECK_NEAR( cam.trans_cmd[i], -pl.trans_cmd[i], 1e-6 );
+			CHECK_NEAR( cam.rot_cmd[i], -pl.rot_cmd[i], 1e-6 );
+		}
+		CHECK( (fabs( pl.rot_cmd[0] ) + fabs( pl.rot_cmd[1] ) + fabs( pl.rot_cmd[2] )) > 1.0 );
+
+		// the items that are illegal while it is in use
+		CHECK( !logic.ItemInput( 3, "1" ) );
+		CHECK( !logic.ItemInput( 18, "100" ) );
+		CHECK( !logic.ItemInput( 21, "10" ) );
+		CHECK( !logic.ItemInput( 24, "1" ) );
+		CHECK( !logic.ItemInput( 25, "" ) );
+		CHECK( logic.ItemInput( 26, "4" ) );
+
+		// leaving ORB LD ends it
+		in.thc[0] = in.rhc[2] = 0.0;
+		in.modeSwitch = pdrs::MODE_ORB_UNL;
+		logic.Step( in, out );
+		CHECK( logic.GetControl().orbldref == 0 );
+		CHECK( logic.ItemInput( 18, "100" ) );
+	}
+
+	// AUTO BRAKE INH and AUTO BRAKE CK (items 10 and 27 of SPEC 94): the check is one command for the MCIU, the asterisk goes when the arm is free again
+	{
+		pdrs::Logic logic;
+		double q[6] = {10.0, 30.0, -80.0, 20.0, 10.0, 0.0};
+		pdrs::Output out;
+		pdrs::Input in = pdrs_input( q, pdrs::MODE_ORB_UNL );
+		logic.Step( in, out );
+		CHECK( !out.autoBrakeCk );
+		CHECK( logic.GetControl().autobrake_ena );
+		CHECK( logic.ItemInput( 10, "" ) );
+		CHECK( !logic.GetControl().autobrake_ena );
+		CHECK( logic.ItemInput( 9, "" ) );
+		CHECK( !logic.ItemInput( 27, "1" ) );
+		CHECK( logic.ItemInput( 27, "" ) );
+		CHECK( logic.GetControl().autobrakeck );
+		logic.Step( in, out );
+		CHECK( out.autoBrakeCk );
+		logic.Step( in, out );
+		CHECK( !out.autoBrakeCk );
+		CHECK( logic.GetControl().autobrakeck );
+		in.armFree = false;// the auto brakes are set
+		logic.Step( in, out );
+		CHECK( logic.GetControl().autobrakeck );
+		in.armFree = true;// the BRAKES switch was cycled
+		logic.Step( in, out );
+		CHECK( !logic.GetControl().autobrakeck );
+		CHECK( !out.autoBrakeCk );
+	}
+
 	// I/O OFF: the software does not command the arm
 	{
 		pdrs::Logic logic;
@@ -2072,13 +2362,13 @@ static void test_pdrs_logic( void )
 
 		pdrs::Output o, p;
 		for (int i = 0; i < 6; i++) o.rate[i] = (i - 2.5) * 1.2345;
-		o.safingCancel = false; o.ready = true; o.inProg = false; o.softStop = true; o.rateMin = true;
+		o.safingCancel = false; o.ready = true; o.inProg = false; o.softStop = true; o.rateMin = true; o.autoBrakeCk = true;
 		o.effMode = pdrs::MODE_AUTO_3;
 		unsigned short of[pdrs::FRAME_OUT_WORDS];
 		pdrs::PackOutput( o, of );
 		pdrs::UnpackOutput( of, p );
 		for (int i = 0; i < 6; i++) CHECK_NEAR( p.rate[i], o.rate[i], 6e-4 );
-		CHECK( !p.safingCancel && p.ready && !p.inProg && p.softStop && p.rateMin && p.effMode == pdrs::MODE_AUTO_3 );
+		CHECK( !p.safingCancel && p.ready && !p.inProg && p.softStop && p.rateMin && p.autoBrakeCk && p.effMode == pdrs::MODE_AUTO_3 );
 		o.effMode = -1;
 		pdrs::PackOutput( o, of );
 		pdrs::UnpackOutput( of, p );
@@ -2338,14 +2628,66 @@ static void test_adi( void )
 
 static void test_flight_log( void )
 {
-	tm t = {};
-	t.tm_year = 126; t.tm_mon = 9; t.tm_mday = 28; t.tm_hour = 18; t.tm_min = 5; t.tm_sec = 9;
-	char name[160];
-	flightlog::FileName( name, sizeof( name ), "SSV_OV:1", t );
-	CHECK( strcmp( name, "SSV_FlightLogs\\SSV_OV_1_20261028_180509.log" ) == 0 );// the characters that a file name can not have are replaced
-	flightlog::FileName( name, sizeof( name ), "", t );
-	CHECK( strcmp( name, "SSV_FlightLogs\\_20261028_180509.log" ) == 0 );
+	char name[192];
+	flightlog::RunFileName( name, sizeof( name ), 0xA3F09C12B7E4ULL, "SSV_OV:1" );
+	CHECK( strcmp( name, "SSV_FlightLogs\\A3F09C12B7E4\\SSV_OV_1.log" ) == 0 );// the characters that a file name can not have are replaced
+	flightlog::RunFileName( name, sizeof( name ), 0x1ULL, "" );
+	CHECK( strcmp( name, "SSV_FlightLogs\\000000000001\\.log" ) == 0 );
+	// the identifier of a run: 12 digits, written and read back, never 0, different for different entropy
+	char digits[32];
+	flightlog::FormatRunId( digits, sizeof( digits ), 0xA3F09C12B7E4ULL );
+	CHECK( strcmp( digits, "A3F09C12B7E4" ) == 0 );
+	uint64_t id = 0;
+	CHECK( flightlog::ParseRunId( " a3f09c12b7e4\r\n", id ) && (id == 0xA3F09C12B7E4ULL) );
+	CHECK( flightlog::ParseRunId( "1F", id ) && (id == 0x1FULL) );
+	id = 7;
+	CHECK( !flightlog::ParseRunId( "", id ) && !flightlog::ParseRunId( "0", id ) && !flightlog::ParseRunId( "000000000000", id ) );// none
+	CHECK( !flightlog::ParseRunId( "A3F09C12B7E4F", id ) );// 13 digits
+	CHECK( !flightlog::ParseRunId( "12G4", id ) );// a letter that is not a digit
+	CHECK( id == 7 );// a text that is not an identifier does not change it
+	CHECK( flightlog::ParseRunId( "12 34x", id ) && (id == 0x12) );// the number ends at a blank
+	std::set<uint64_t> ids;
+	for (uint64_t e = 0; e < 1000; e++)
+	{
+		const uint64_t made = flightlog::MakeRunId( e );
+		CHECK( (made != 0) && ((made & ~flightlog::RUN_ID_MASK) == 0) );
+		ids.insert( made );
+	}
+	CHECK( ids.size() == 1000 );
+	CHECK( flightlog::NewRunId() != flightlog::NewRunId() );
+	// the events of a docking port: the capture, the hard mate, the unlatching and the undocking, and nothing when the state does not change
+	CHECK( strcmp( flightlog::DockEvent( flightlog::DOCK_FREE, flightlog::DOCK_CAPTURED ), "capture" ) == 0 );
+	CHECK( strcmp( flightlog::DockEvent( flightlog::DOCK_CAPTURED, flightlog::DOCK_MATED ), "hard-mate" ) == 0 );
+	CHECK( strcmp( flightlog::DockEvent( flightlog::DOCK_MATED, flightlog::DOCK_CAPTURED ), "unlatch" ) == 0 );
+	CHECK( strcmp( flightlog::DockEvent( flightlog::DOCK_MATED, flightlog::DOCK_FREE ), "undock" ) == 0 );
+	CHECK( strcmp( flightlog::DockEvent( flightlog::DOCK_CAPTURED, flightlog::DOCK_FREE ), "undock" ) == 0 );
+	CHECK( strcmp( flightlog::DockEvent( flightlog::DOCK_FREE, flightlog::DOCK_MATED ), "hard-mate" ) == 0 );// a scenario that begins docked
+	CHECK( flightlog::DockEvent( flightlog::DOCK_MATED, flightlog::DOCK_MATED ) == NULL );
+	CHECK( flightlog::DOCK_RING_RETRACTED < flightlog::DOCK_RING_EXTENDED );// the ring has a hysteresis between the two
+	// the tolerances of a new run are the ones of its identifier: the same for the same run, other for another run, and never 0 (0 means "none saved")
+	CHECK( flightlog::SeedFromRunId( 5 ) == flightlog::SeedFromRunId( 5 ) );
+	CHECK( flightlog::SeedFromRunId( 5 ) != flightlog::SeedFromRunId( 6 ) );
+	CHECK( flightlog::SeedFromRunId( 0xFFFFFFFFFFFFULL ) != 0 );
+	// the stage of the flight that a major mode belongs to
+	CHECK( strcmp( flightlog::StageName( 101 ), "ascent" ) == 0 );
+	CHECK( strcmp( flightlog::StageName( 201 ), "on-orbit" ) == 0 );
+	CHECK( strcmp( flightlog::StageName( 304 ), "deorbit-entry" ) == 0 );
+	CHECK( strcmp( flightlog::StageName( 602 ), "return-to-launch-site" ) == 0 );
+	CHECK( strcmp( flightlog::StageName( 0 ), "unknown" ) == 0 );
+	// the line NAV: every second in the air and in the first 140 km, every 30 s in orbit (a mission of days stays small)
+	CHECK( flightlog::NavInterval( 0.0, 0.0 ) == flightlog::NAV_INTERVAL_FAST_S );
+	CHECK( flightlog::NavInterval( 139000.0, 0.0 ) == flightlog::NAV_INTERVAL_FAST_S );
+	CHECK( flightlog::NavInterval( 300000.0, 0.0 ) == flightlog::NAV_INTERVAL_SLOW_S );
+	CHECK( flightlog::NavInterval( 300000.0, 2.0 ) == flightlog::NAV_INTERVAL_FAST_S );// a dynamic pressure at that height is a launch or a reentry
+	// 10 days in orbit are a few hundred kilobytes of lines
+	CHECK( (10.0 * 86400.0 / flightlog::NAV_INTERVAL_SLOW_S) < 50000.0 );
+	// the load factor of the force without the gravity: 3 g on a vehicle of 100 t is 2.94 MN; nothing on a vehicle without mass
+	CHECK_NEAR( flightlog::LoadFactor( 3.0 * 100000.0 * 9.80665, 100000.0 ), 3.0, 1.0e-9 );
+	CHECK( flightlog::LoadFactor( 1000.0, 0.0 ) == 0.0 );
+	// the program of the report is in a folder of the utilities of Orbiter
+	CHECK( strstr( flightlog::REPORT_EXE, "Utils\\SSV_FlightReport\\" ) == flightlog::REPORT_EXE );
 	// the option is on by default and is in the configuration file of the vehicle (test of the table of the options)
+	CHECK( settings::ITEMS[settings::FLIGHT_REPORT_ON_EXIT].def == 1.0 );
 	CHECK( settings::ITEMS[settings::FLIGHT_DATA_LOG].def == 1.0 );
 }
 
@@ -2378,8 +2720,8 @@ static void test_rcs_reduction( void )
 	// the torque of the vernier jets in the DAP: the true one of the 2 jets (not a tenth of the primary torque), smaller than the primary by more than 50 times
 	for (int axis = 0; axis < 3; axis++)
 	{
-		const double t = rcsjets::VernierTorque( axis, _V( 0.0, 0.0, 0.0 ) );
-		const double ratio = rcsjets::VernierTorqueRatio( axis, _V( 0.0, 0.0, 0.0 ) );
+		const double t = rcsjets::VernierTorque( axis );
+		const double ratio = rcsjets::VernierTorqueRatio( axis );
 		CHECK( t > 100.0 );
 		CHECK( ratio < 0.02 );
 		if (axis != 2) CHECK( (t > 2000.0) && (t < 6000.0) );// 2 jets of 24 lbf with arms of 20 m
@@ -2661,6 +3003,73 @@ static void test_arm_links( void )
 		const VECTOR3 added = AddedPMI( both, 2, hullCoG, hullMass );
 		CHECK_NEAR( added.x + added.y + added.z, 0.0, 1e-9 );
 	}
+}
+
+// the cache of the enumeration of the game controllers (DirectInput needs 10 to 15 s for two T.16000M on the machine of the user, at every call)
+static void test_controller_device_cache( void )
+{
+	// the signature does not depend on the order, and tells a different set
+	const std::string a = "\\\\?\\HID#VID_044F&PID_B10A#7&2546c0ee&1&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+	const std::string b = "\\\\?\\HID#VID_044F&PID_B10A#7&38007193&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+	const std::string c = "\\\\?\\HID#VID_06A3&PID_0763#8&1a2b3c4d&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+	CHECK( ctrlmath::DeviceSignature( {a, b} ) == ctrlmath::DeviceSignature( {b, a} ) );
+	CHECK( ctrlmath::DeviceSignature( {a, b} ) != ctrlmath::DeviceSignature( {a} ) );
+	CHECK( ctrlmath::DeviceSignature( {a, b} ) != ctrlmath::DeviceSignature( {a, c} ) );
+	CHECK( ctrlmath::DeviceSignature( {a, b} ) != ctrlmath::DeviceSignature( {a, a} ) );
+	CHECK( ctrlmath::DeviceSignature( {} ).empty() );
+	CHECK( ctrlmath::DeviceSignature( {a} ) == a );
+
+	// writing and reading give the same list
+	std::vector<ctrlmath::CachedDevice> devices( 2 );
+	devices[0].guid = "{3B2C0E40-1111-11EF-8001-444553540000}";
+	devices[0].name = "T.16000M Joystick";
+	devices[1].guid = "{3B2C0E40-2222-11EF-8002-444553540000}";
+	devices[1].name = "T.16000M Joystick";
+	const std::string sig = ctrlmath::DeviceSignature( {a, b} );
+	std::string text = ctrlmath::FormatDeviceCache( sig, devices );
+	std::string sigRead;
+	std::vector<ctrlmath::CachedDevice> back;
+	CHECK( ctrlmath::ParseDeviceCache( text, sigRead, back ) );
+	CHECK( sigRead == sig );
+	CHECK( back.size() == 2 );
+	if (back.size() == 2)
+	{
+		CHECK( (back[0].guid == devices[0].guid) && (back[0].name == devices[0].name) );
+		CHECK( (back[1].guid == devices[1].guid) && (back[1].name == devices[1].name) );
+	}
+
+	// no controllers: a cache of its own (nothing to enumerate again)
+	text = ctrlmath::FormatDeviceCache( "", {} );
+	CHECK( ctrlmath::ParseDeviceCache( text, sigRead, back ) && sigRead.empty() && back.empty() );
+
+	// a file written on Windows (CRLF)
+	std::string crlf;
+	for (char ch : ctrlmath::FormatDeviceCache( sig, devices )) crlf += (ch == '\n') ? std::string( "\r\n" ) : std::string( 1, ch );
+	CHECK( ctrlmath::ParseDeviceCache( crlf, sigRead, back ) && (sigRead == sig) && (back.size() == 2) && (back[1].name == "T.16000M Joystick") );
+
+	// tabs and line breaks in a name cannot break the file
+	devices[0].name = "Pedals\tV2\r\nline";
+	text = ctrlmath::FormatDeviceCache( sig, devices );
+	CHECK( ctrlmath::ParseDeviceCache( text, sigRead, back ) && (back.size() == 2) && (back[0].guid == devices[0].guid) && (back[0].name == "Pedals V2  line") );
+
+	// not a cache: the controllers are enumerated (and no half list is left)
+	CHECK( !ctrlmath::ParseDeviceCache( "", sigRead, back ) && back.empty() );
+	CHECK( !ctrlmath::ParseDeviceCache( "garbage\n", sigRead, back ) && back.empty() );
+	CHECK( !ctrlmath::ParseDeviceCache( "signature", sigRead, back ) );
+	CHECK( !ctrlmath::ParseDeviceCache( "signature\t" + sig + "\ndevice\t{GUID}\n", sigRead, back ) && back.empty() );// no name field
+	CHECK( !ctrlmath::ParseDeviceCache( "signature\t" + sig + "\ndevice\t\tname\n", sigRead, back ) && back.empty() );// empty GUID
+	CHECK( !ctrlmath::ParseDeviceCache( "signature\t" + sig + "\ndevice\t{G1}\tn\nsomething else\n", sigRead, back ) && back.empty() );
+	CHECK( !ctrlmath::ParseDeviceCache( "device\t{G1}\tn\n", sigRead, back ) );// no signature first
+
+	// every cut of a good file gives either a good list or none, never a crash
+	text = ctrlmath::FormatDeviceCache( sig, devices );
+	int parsed = 0;
+	for (size_t n = 0; n <= text.size(); n++)
+	{
+		if (ctrlmath::ParseDeviceCache( text.substr( 0, n ), sigRead, back )) parsed++;
+		else CHECK( back.empty() );
+	}
+	CHECK( parsed > 0 );
 }
 
 static void test_controller_assign( void )
@@ -3035,7 +3444,7 @@ static void test_rcs_jets( void )
 	// the vernier jets have a tenth of the moment or less
 	for (int axis = 0; axis < 3; axis++)
 	{
-		const double r = VernierTorqueRatio( axis, cg );
+		const double r = VernierTorqueRatio( axis );
 		CHECK( (r > 0.0) && (r < 0.1) );
 	}
 
@@ -3091,8 +3500,8 @@ static void test_rcs_jets( void )
  */
 struct RcsSim
 {
-	const double mass = 100000.0;// [kg]
-	const double inertia[3] = {8.7e6, 9.0e6, 1.1e6};// [kg m^2] about x (pitch), y (yaw), z (roll)
+	double mass = 100000.0;// [kg]
+	double inertia[3] = {8.7e6, 9.0e6, 1.1e6};// [kg m^2] about x (pitch), y (yaw), z (roll)
 	double theta[3] = {0.0, 0.0, 0.0};// attitude about the axes of the DAP (pitch up, yaw right, roll right) [deg]
 	double rate[3] = {0.0, 0.0, 0.0};// [deg/s] the same axes
 	double velocity[3] = {0.0, 0.0, 0.0};// [m/s] in the frame of the vessel
@@ -3376,6 +3785,366 @@ static void test_rcs_closed_loop( void )
 }
 
 
+/**
+ * The vernier jets against the load of the arm and against empty tanks. The flight of 2026-11-01 (LDEF on the arm, 102757 kg, the tanks of the forward module and of the right pod empty)
+ * is the model: the moments of inertia are the ones of the log of the DAP (pmi), the load of the arm is a constant torque about one axis (the limit of the arm at the end effector
+ * is 12 lb of shear and 160 ft-lb of bending, about 1 kN m at the shoulder at most), the empty tanks take their jets out of the selection as the vessel does.
+ */
+static void test_rcs_arm_and_dry( void )
+{
+	using namespace rcsjets;
+	const char* an[3] = {"pitch", "yaw", "roll"};
+	const double zero[3] = {0.0, 0.0, 0.0};
+	const double pmi[3] = {118.1, 112.3, 19.0};
+	const double loadedMass = 102757.0;
+
+	// authority of the vernier jets (the set of 2 that the DAP selects) and of the primary couple of the lowest level
+	double ver[3];
+	for (int a = 0; a < 3; a++)
+	{
+		ver[a] = VernierTorque( a );
+		VECTOR3 f, m;
+		SetWrench( SelectRotation( a, 1, (a == ROT_ROLL) ? 2 : 2, false, 0, _V( 0.0, 0.0, 0.0 ) ), _V( 0.0, 0.0, 0.0 ), f, m );
+		if (g_verbose) printf( "authority %s: vernier %.0f N m (%.4f deg/s^2 with the loaded inertia), primary couple %.0f N m\n", an[a], ver[a], ver[a] / (loadedMass * pmi[a]) * (180.0 / 3.14159265358979), Dot3( m, RotationAxis( a, 1 ) ) );
+		CHECK( ver[a] > 50.0 );
+	}
+
+	// the vernier jets: pitch and yaw have large authority, the roll has short arms (the values are the ones of the model of the 2026-11-01 flight)
+	CHECK( ver[0] > 2000.0 );
+	CHECK( ver[1] > 2000.0 );
+	CHECK( ver[2] > 400.0 );
+	CHECK( ver[2] < 600.0 );
+	CHECK( ver[2] < (0.25 * ver[0]) );
+
+	// 1. constant torque of the arm about one axis, vernier hold: below the authority it holds, above it the attitude leaves
+	for (int a = 0; a < 3; a++)
+	{
+		const double loads[] = {0.0, 100.0, 200.0, 400.0, 600.0, 1000.0};
+		for (double T : loads)
+		{
+			RcsSim sim;
+			sim.mass = loadedMass;
+			for (int i = 0; i < 3; i++) sim.inertia[i] = loadedMass * pmi[i];
+			sim.vernierMode = true;
+			sim.gain = 0.01;
+			sim.disturb[a] = (T / sim.inertia[a]) * (180.0 / 3.14159265358979);
+			double peak = 0.0;
+			for (int block = 0; block < 24; block++)
+			{
+				sim.Run( 5.0, zero );
+				peak = (std::max)( peak, fabs( sim.theta[a] ) );
+			}
+			if (g_verbose) printf( "arm load %s %5.0f N m (%.0f%% of the vernier): peak err %.2f deg, rate %.4f, fuel %.2f kg in 120 s\n", an[a], T, 100.0 * T / ver[a], peak, sim.rate[a], sim.fuel );
+			if (T <= 0.5 * ver[a]) CHECK( peak < 3.0 );// the half of the authority is held
+			if (T >= 1.2 * ver[a]) CHECK( peak > 10.0 );// beyond the authority the attitude leaves (the model is consistent)
+		}
+	}
+
+	// 2. the vessel without the jets of the empty tanks: forward module and right pod (the flight of 2026-11-01) in vernier and primary mode
+	uint64_t dry = RegionMask( true );
+	for (int j = 0; j < COUNT; j++) if (Jets()[j].tank == TANK_RIGHT) dry |= Bit( j );
+	for (int mode = 0; mode < 2; mode++)
+	{
+		for (int a = 0; a < 3; a++)
+		{
+			RcsSim sim;
+			sim.mass = loadedMass;
+			for (int i = 0; i < 3; i++) sim.inertia[i] = loadedMass * pmi[i];
+			sim.vernierMode = (mode == 0);
+			sim.gain = (mode == 0) ? 0.01 : 0.25;
+			sim.failed = dry;
+			sim.theta[a] = 2.0;
+			sim.Run( 300.0, zero );
+			// the vernier jets of the left pod alone cannot turn the vehicle both ways: nothing runs away
+			if (mode == 0)
+			{
+				CHECK( fabs( sim.theta[a] ) < 2.5 );
+				CHECK( fabs( sim.rate[a] ) < 0.05 );
+				CHECK( sim.fuel < 0.5 );
+			}
+			const int jets = Count( SelectRotation( a, 1, 2, mode == 0, dry, _V( 0.0, 0.0, 0.0 ) ) ) + Count( SelectRotation( a, -1, 2, mode == 0, dry, _V( 0.0, 0.0, 0.0 ) ) );
+			if (g_verbose) printf( "dry (forward + right pod) %s %s: jets selected (+/-) %d, err %.2f deg, rate %.4f, fuel %.2f kg\n", mode ? "primary" : "vernier", an[a], jets, sim.theta[a], sim.rate[a], sim.fuel );
+		}
+	}
+	// what the jets that are left do about the axis and about the others (the left pod alone)
+	if (g_verbose)
+	{
+		for (int a = 0; a < 3; a++)
+		{
+			for (int sign = -1; sign <= 1; sign += 2)
+			{
+				for (int vern = 0; vern < 2; vern++)
+				{
+					VECTOR3 f, m;
+					const uint64_t set = SelectRotation( a, sign, vern ? 2 : 4, vern != 0, dry, _V( 0.0, 0.0, 0.0 ) );
+					SetWrench( set, _V( 0.0, 0.0, 0.0 ), f, m );
+					const double along = Dot3( m, RotationAxis( a, sign ) );
+					const VECTOR3 perp = m - (RotationAxis( a, sign ) * along);
+					printf( "left pod only, %s %+d %s: %d jets, along %.0f N m, other axes %.0f N m, net force %.0f N\n", an[a], sign, vern ? "vernier" : "primary", Count( set ), along, Len3( perp ), Len3( f ) );
+				}
+			}
+		}
+	}
+	// the left pod alone: pitch and yaw?
+	{
+		RcsSim sim;
+		sim.mass = loadedMass;
+		for (int i = 0; i < 3; i++) sim.inertia[i] = loadedMass * pmi[i];
+		sim.failed = dry;
+		sim.theta[0] = 2.0; sim.theta[1] = -2.0; sim.theta[2] = 1.5;
+		sim.Run( 300.0, zero );
+		if (g_verbose) printf( "dry primary all axes: err %.2f %.2f %.2f rate %.4f %.4f %.4f fuel %.2f kg\n", sim.theta[0], sim.theta[1], sim.theta[2], sim.rate[0], sim.rate[1], sim.rate[2], sim.fuel );
+		// with the left pod alone some commands are ignored (the jets would turn the vehicle about the other axes more than about the commanded one): the vehicle
+		// does not spin up (before the rule: 16 to 20 deg/s), it only loses the control of those directions
+		for (int i = 0; i < 3; i++) CHECK( fabs( sim.rate[i] ) < 0.3 );
+		CHECK( sim.fuel < 50.0 );
+		for (int sign = -1; sign <= 1; sign += 2)
+		{
+			CHECK( SelectRotation( ROT_PITCH, sign, 4, false, dry, _V( 0.0, 0.0, 0.0 ) ) == 0 );// no pitch with the primary jets of one pod
+		}
+		// the vernier jets have no such rule (the jet with the largest dot product): L5D gives the pitch down, nothing gives the pitch up
+		CHECK( SelectRotation( ROT_PITCH, -1, 2, true, dry, _V( 0.0, 0.0, 0.0 ) ) == Bit( Find( "L5D" ) ) );
+		CHECK( SelectRotation( ROT_PITCH, 1, 2, true, dry, _V( 0.0, 0.0, 0.0 ) ) == 0 );
+	}
+
+	// 3. primary hold under the load of the arm: the use of fuel (the flight showed 5 kg/s in the primary mode)
+	double fuelAt1000[3] = {0.0, 0.0, 0.0};
+	for (int a = 0; a < 3; a++)
+	{
+		for (double T : {0.0, 300.0, 1000.0})
+		{
+			RcsSim sim;
+			sim.mass = loadedMass;
+			for (int i = 0; i < 3; i++) sim.inertia[i] = loadedMass * pmi[i];
+			sim.disturb[a] = (T / sim.inertia[a]) * (180.0 / 3.14159265358979);
+			sim.Run( 120.0, zero );
+			CHECK( fabs( sim.theta[a] ) < 2.0 );// the primary jets hold the loads of the arm
+			CHECK( fabs( sim.rate[a] ) < 0.3 );
+			if (T == 0.0) CHECK( sim.fuel < 0.01 );
+			if (T == 1000.0) fuelAt1000[a] = sim.fuel;
+			if (g_verbose) printf( "primary hold, arm load %s %5.0f N m: err %.2f deg, fuel %.2f kg in 120 s (%.3f kg/s)\n", an[a], T, sim.theta[a], sim.fuel, sim.fuel / 120.0 );
+		}
+	}
+	CHECK( fuelAt1000[0] < (0.2 * 120.0) );// under 0.2 kg/s about pitch and yaw at the largest load
+	CHECK( fuelAt1000[1] < (0.2 * 120.0) );
+	CHECK( fuelAt1000[2] > (3.0 * fuelAt1000[0]) );// the roll costs much more fuel: short arms of the jets
+}
+
+
+/**
+ * Check of the jet selection of the vessel against the tables of the real on-orbit digital autopilot design (CSDL-R-881, On-orbit Flight Control Algorithm
+ * Description, tables 1.3.2.4.1-1, -2 and -4: X translation, yaw and pitch/roll without translation). The jets of the document have numbers 1 to 38 (table 4.3.2.4-1,
+ * "FD-2" configuration); they are matched to the jets of the vessel by position.
+ */
+static int CsdlJet( int n )
+{
+	static const char* names[39] = {"",
+		"F1F", "F3F", "F2F", "F1L", "F3L", "F1U", "F3U", "F2U", "F1D", "F3D", "F2R", "F4R", "F2D", "F4D",
+		"L1A", "L3A", "L4L", "L2L", "L3L", "L1L", "L4U", "L2U", "L1U", "L4D", "L2D", "L3D",
+		"R1A", "R3A", "R4R", "R2R", "R3R", "R1R", "R4U", "R2U", "R1U", "R4D", "R2D", "R3D"};
+	return rcsjets::Find( names[n] );
+}
+
+static uint64_t CsdlSet( const char* list )
+{
+	uint64_t set = 0;
+	const char* p = list;
+	while (*p)
+	{
+		while (*p && !isdigit( (unsigned char)*p )) p++;
+		if (!*p) break;
+		const int n = atoi( p );
+		while (isdigit( (unsigned char)*p )) p++;
+		const int j = CsdlJet( n );
+		if (j >= 0) set |= rcsjets::Bit( j );
+	}
+	return set;
+}
+
+static void test_rcs_csdl_tables( void )
+{
+	using namespace rcsjets;
+	const VECTOR3 cg = _V( 0.0, 0.0, 0.0 );
+	// the document numbers: 38 jets, all of them found
+	for (int n = 1; n <= 38; n++) CHECK( CsdlJet( n ) >= 0 );
+
+	struct Row { const char* what; int axis; int sign; const char* jets; };
+	const uint64_t tailOnly = RegionMask( true ), noseOnly = RegionMask( false );
+	const Row rows[] = {
+		{"yaw +  high", ROT_YAW, +1, "4, 29"}, {"yaw +  nose", ROT_YAW, +1, "4"}, {"yaw +  tail", ROT_YAW, +1, "29"},
+		{"yaw -  high", ROT_YAW, -1, "11, 17"}, {"yaw -  nose", ROT_YAW, -1, "11"}, {"yaw -  tail", ROT_YAW, -1, "17"},
+		{"pitch + high (no roll)", ROT_PITCH, +1, "9, 13, 21, 33"}, {"pitch + nose (no roll)", ROT_PITCH, +1, "9, 13"}, {"pitch + tail (no roll)", ROT_PITCH, +1, "21, 33"},
+		// the text of the scan gives 24, 26 for "pitch - tail": both on the left pod, against 21, 33 of "pitch +" and 24, 36 of "pitch - high": a misprint of 36
+		{"pitch - high (no roll)", ROT_PITCH, -1, "6, 8, 24, 36"}, {"pitch - nose (no roll)", ROT_PITCH, -1, "6, 8"}, {"pitch - tail (no roll)", ROT_PITCH, -1, "24, 36"},
+		{"roll + low", ROT_ROLL, +1, "24, 33"}, {"roll + high", ROT_ROLL, +1, "24, 25, 33, 34"},
+		{"roll - low", ROT_ROLL, -1, "21, 36"}, {"roll - high", ROT_ROLL, -1, "21, 22, 36, 37"}};
+	for (const Row& r : rows)
+	{
+		const uint64_t set = CsdlSet( r.jets );
+		VECTOR3 f, m;
+		SetWrench( set, cg, f, m );
+		const VECTOR3 a = RotationAxis( r.axis, r.sign );
+		const double along = Dot3( m, a );
+		const VECTOR3 perp = m - (a * along);
+		// what the selection of the vessel gives for the same number of jets of the same region
+		const int k = Count( set );
+		const uint64_t region = strstr( r.what, "nose" ) ? noseOnly : (strstr( r.what, "tail" ) ? tailOnly : 0);
+		const uint64_t mine = SelectRotation( r.axis, r.sign, k, false, region, cg );
+		VECTOR3 f2, m2;
+		SetWrench( mine, cg, f2, m2 );
+		const double along2 = Dot3( m2, a );
+		const VECTOR3 perp2 = m2 - (a * along2);
+		if (g_verbose) printf( "%-24s doc: along %7.0f other %6.0f force %5.0f | vessel (%d jets): along %7.0f other %6.0f force %5.0f %s\n", r.what, along, Len3( perp ), Len3( f ), k, along2, Len3( perp2 ), Len3( f2 ), jet_names( mine ).c_str() );
+		CHECK( along > 0.0 );// the jets of the document turn the vehicle the right way
+		CHECK( Count( mine ) == k );
+		// the vessel turns the vehicle as much as the document, or up to 7% more (the jets with the longer arm), with no more side effects
+		CHECK( along2 >= (0.999 * along) );
+		CHECK( along2 <= (1.07 * along) );
+		CHECK( Len3( perp2 ) <= (1.01 * Len3( perp )) );
+		CHECK( Len3( f2 ) <= (1.01 * Len3( f )) );
+		if (r.axis == ROT_ROLL) CHECK( mine == set );// the roll: the very jets of the document
+	}
+}
+
+/**
+ * The commands that are ignored because the jets that are left do more harm than good. CSDL-R-881: the DAP keeps the control in the 6 degrees of freedom with any 2 jet failures,
+ * except for +Y or -Y when both nose jets of that side fail (that is the only case here); in normal operation nothing is ignored, whatever region the DAP uses.
+ */
+static void test_rcs_ignored_commands( void )
+{
+	using namespace rcsjets;
+	const VECTOR3 cg = _V( 0.0, 0.0, 0.0 );
+
+	// no failures: the primary jets of the forward module alone, of the pods alone and of both have jets for all the rotations, at the lowest level of the DAP (2 jets)
+	for (int a = 0; a < 3; a++)
+	{
+		for (int sign = -1; sign <= 1; sign += 2)
+		{
+			CHECK( SelectRotation( a, sign, 2, false, 0, cg ) != 0 );
+			CHECK( SelectRotation( a, sign, 2, false, RegionMask( true ), cg ) != 0 );
+			CHECK( SelectRotation( a, sign, 2, false, RegionMask( false ), cg ) != 0 );
+			CHECK( SelectRotation( a, sign, 2, true, 0, cg ) != 0 );
+			CHECK( SelectTranslation( a, sign, 0, cg ) != 0 );
+		}
+	}
+
+	// failures of the primary jets
+	int ignored1 = 0, ignored2 = 0;
+	uint64_t pairs[8];
+	int signY[8];
+	for (int i = 0; i < COUNT; i++)
+	{
+		if (Jets()[i].vernier) continue;
+		for (int a = 0; a < 3; a++)
+		{
+			for (int sign = -1; sign <= 1; sign += 2)
+			{
+				if (SelectRotation( a, sign, 2, false, Bit( i ), cg ) == 0) ignored1++;
+				if (SelectTranslation( a, sign, Bit( i ), cg ) == 0) ignored1++;
+			}
+		}
+		for (int j = i + 1; j < COUNT; j++)
+		{
+			if (Jets()[j].vernier) continue;
+			const uint64_t x = Bit( i ) | Bit( j );
+			for (int a = 0; a < 3; a++)
+			{
+				for (int sign = -1; sign <= 1; sign += 2)
+				{
+					if (SelectRotation( a, sign, 2, false, x, cg ) == 0) ignored2 += 100;// no rotation is lost
+					if (SelectTranslation( a, sign, x, cg ) == 0)
+					{
+						if ((ignored2 < 8) && (a == 1))
+						{
+							pairs[ignored2] = x;
+							signY[ignored2] = sign;
+						}
+						ignored2++;
+					}
+				}
+			}
+		}
+	}
+	CHECK( ignored1 == 0 );
+	CHECK( ignored2 == 2 );
+	if (ignored2 == 2)
+	{
+		CHECK( (pairs[0] == (Bit( Find( "F1L" ) ) | Bit( Find( "F3L" ) ))) && (signY[0] == 1) );
+		CHECK( (pairs[1] == (Bit( Find( "F2R" ) ) | Bit( Find( "F4R" ) ))) && (signY[1] == -1) );
+	}
+
+	// a failed vernier jet: the jets that are left still answer in all the directions (the selection of the vernier jets has no rule of harm: the largest dot product with the command)
+	for (int i = 0; i < COUNT; i++)
+	{
+		if (!Jets()[i].vernier) continue;
+		for (int a = 0; a < 3; a++)
+		{
+			for (int sign = -1; sign <= 1; sign += 2)
+			{
+				const uint64_t set = SelectRotation( a, sign, 2, true, Bit( i ), cg );
+				CHECK( set != 0 );
+				VECTOR3 f, m;
+				SetWrench( set, cg, f, m );
+				CHECK( Dot3( m, RotationAxis( a, sign ) ) > 0.0 );
+			}
+		}
+	}
+}
+
+// the jets of the entry DAP (MM 304 and 305): COM 2.22, "only the four Y-axis and six Z-axis RCS jets on each aft RCS pod are used. No X-axis or vernier jets are used",
+// "a maximum of four RCS jets per pod may be fired"
+static void test_rcs_entry_jets( void )
+{
+	using namespace rcsjets;
+	const VECTOR3 cg = _V( 0.0, 0.0, 0.0 );
+	const uint64_t excluded = EntryExcludedMask();
+	int y[2] = {0, 0}, z[2] = {0, 0};
+	for (int i = 0; i < COUNT; i++)
+	{
+		const Def& d = Jets()[i];
+		if (excluded & Bit( i ))
+		{
+			CHECK( (d.tank == TANK_FWD) || d.vernier || (d.name[2] == 'A') );
+			continue;
+		}
+		CHECK( (d.tank != TANK_FWD) && !d.vernier );
+		const int pod = (d.tank == TANK_LEFT) ? 0 : 1;
+		if ((d.name[2] == 'L') || (d.name[2] == 'R')) y[pod]++;
+		else if ((d.name[2] == 'U') || (d.name[2] == 'D')) z[pod]++;
+		else CHECK( false );
+	}
+	for (int pod = 0; pod < 2; pod++)
+	{
+		CHECK( y[pod] == 4 );
+		CHECK( z[pod] == 6 );
+	}
+
+	// every rotation at every level of the DAP (2 jets or more: RotationJetCount) has jets, which turn the right way, and at most 4 fire in a pod
+	for (int a = 0; a < 3; a++)
+	{
+		for (int sign = -1; sign <= 1; sign += 2)
+		{
+			for (int k = 2; k <= 6; k++)
+			{
+				const uint64_t set = SelectRotation( a, sign, k, false, excluded, cg );
+				CHECK( set != 0 );
+				CHECK( (set & excluded) == 0 );
+				VECTOR3 f, m;
+				SetWrench( set, cg, f, m );
+				CHECK( Dot3( m, RotationAxis( a, sign ) ) > 0.0 );
+				int perPod[2] = {0, 0};
+				for (int i = 0; i < COUNT; i++)
+				{
+					if (set & Bit( i )) perPod[(Jets()[i].tank == TANK_LEFT) ? 0 : 1]++;
+				}
+				CHECK( (perPod[0] <= 4) && (perPod[1] <= 4) );
+				if (g_verbose) printf( "entry %d %+d k=%d: %s\n", a, sign, k, jet_names( set ).c_str() );
+			}
+		}
+	}
+}
+
+
 // ---- electrical power system (EPSModel.h)
 static void test_eps_fuel_cell( void )
 {
@@ -3526,6 +4295,169 @@ static void test_eps_solver_stress( void )
 	CHECK( bad * 100 < total );// less than 1% of the steps
 }
 
+
+// the heat of the fuel cell (the waste heat of the reaction against a coolant loop of a given conductance, and the dual gas regulator that the flow cools) and of the cables (I^2 R against the
+// cooling of the air, the resistance that grows with the temperature): the limits of the manual (7 kW without a limit in time, 12 kW for 15 minutes, 10 kW for an hour at the regulator) come
+// out of the physics and not out of timers
+// the supply of the electronics of a main bus: lost below the minimum voltage after the hold time, back a second after the voltage is over the minimum with the margin
+static void test_eps_supply( void )
+{
+	epsmodel::SupplyState st;
+	epsmodel::SupplyStep( st, 28.0, 1.0 );
+	CHECK( !st.lost );
+	epsmodel::SupplyStep( st, 20.0, epsmodel::LOAD_HOLD * 0.5 );// a dip shorter than the hold time is not felt
+	epsmodel::SupplyStep( st, 28.0, 0.1 );
+	CHECK( !st.lost && (st.underTime == 0.0) );
+	epsmodel::SupplyStep( st, 20.0, epsmodel::LOAD_HOLD * 0.6 );
+	epsmodel::SupplyStep( st, 20.0, epsmodel::LOAD_HOLD * 0.6 );// the sum is over the hold time
+	CHECK( st.lost );
+	// at the voltage between the minimum and the restart voltage it stays lost
+	for (int i = 0; i < 100; i++) epsmodel::SupplyStep( st, epsmodel::BUS_MIN_V + (0.5 * epsmodel::LOAD_RESTART_MARGIN), 0.1 );
+	CHECK( st.lost );
+	// and returns after the delay (not before)
+	double t = 0.0;
+	while (st.lost && (t < 10.0))
+	{
+		epsmodel::SupplyStep( st, epsmodel::BUS_MIN_V + epsmodel::LOAD_RESTART_MARGIN + 0.1, 0.05 );
+		t += 0.05;
+	}
+	CHECK( !st.lost );
+	CHECK_NEAR( t, epsmodel::LOAD_RESTART_DELAY, 0.06 );
+}
+
+static void test_eps_heat( void )
+{
+	using namespace epsmodel;
+	// the time that one cell carries a power until the stack reaches its design temperature, or the regulator freezes (the first of them), at the most the horizon
+	struct Overload { double stackAt = -1.0, regulatorAt = -1.0, amps = 0.0, regulatorEnd = 0.0; };
+	auto run = []( double powerPerBus, int cellsOn, double horizon ) {
+		Eps e;
+		for (int k = 0; k < 3; k++) e.AddLoad( N_MNA + k, powerPerBus );
+		e.StartNominal();
+		for (int k = 0; k < 3; k++) e.fc[k].on = (cellsOn == 3) || (k == 0) || ((cellsOn == 2) && (k == 2));
+		e.br[BR_TIE_AB].closed = e.br[BR_TIE_BC].closed = e.br[BR_TIE_CA].closed = true;
+		Overload o;
+		for (double t = 0.0; t < horizon; t += 5.0)
+		{
+			e.Step( 5.0 );
+			const FuelCell& f = e.fc[0];
+			o.amps = f.current;
+			o.regulatorEnd = f.regT;
+			if ((o.stackAt < 0.0) && (FcStackTemp( f ) >= FC_STACK_LIMIT_F)) o.stackAt = t;
+			if ((o.regulatorAt < 0.0) && (f.regT <= FC_REG_FREEZE_F)) o.regulatorAt = t;
+		}
+		return o;
+	};
+	constexpr double HOUR = 3600.0, MINUTE = 60.0;
+	{
+		// 7 kW a cell (the continuous power of the manual): for two hours nothing heats beyond the set point and nothing freezes
+		const Overload o = run( 7000.0, 3, 2.0 * HOUR );
+		CHECK( (o.amps > 220.0) && (o.amps < 250.0) );
+		CHECK( o.stackAt < 0.0 );
+		CHECK( o.regulatorAt < 0.0 );
+		CHECK( o.regulatorEnd > FC_REG_FREEZE_F + 15.0 );
+	}
+	{
+		// 12 kW a cell (two cells carry three buses: 8 kW on a bus): the manual allows 15 minutes: the stack is warm and under the limit, the regulator has not frozen
+		const Overload o = run( 8000.0, 2, 15.0 * MINUTE );
+		CHECK( (o.amps > 400.0) && (o.amps < 470.0) );
+		CHECK( o.stackAt < 0.0 );
+		CHECK( o.regulatorAt < 0.0 );
+	}
+	{
+		// one cell on three buses (17 kW, over 600 A: far over the 16 kW of the manual): it is lost in minutes, by the heat of the stack (before the regulator freezes)
+		const Overload o = run( 5700.0, 1, 30.0 * MINUTE );
+		CHECK( o.amps > 600.0 );
+		CHECK( o.stackAt > 0.0 );
+		CHECK( (o.stackAt > 2.0 * MINUTE) && (o.stackAt < 10.0 * MINUTE) );
+		CHECK( (o.regulatorAt < 0.0) || (o.regulatorAt > o.stackAt) );
+	}
+	{
+		// a little over 350 A (10 kW): the stack stays under its limit, but the gas that flows cools the regulator below the freezing point, in tens of minutes
+		Eps e;
+		e.AddLoad( N_MNA, 11000.0 );
+		e.StartNominal();
+		e.fc[1].on = e.fc[2].on = false;
+		double freezeAt = -1.0;
+		for (double t = 0.0; t < 2.0 * HOUR; t += 5.0)
+		{
+			e.Step( 5.0 );
+			if ((freezeAt < 0.0) && (e.fc[0].regT <= FC_REG_FREEZE_F)) freezeAt = t;
+			CHECK( FcStackTemp( e.fc[0] ) < FC_STACK_LIMIT_F );
+		}
+		CHECK( e.fc[0].current > FC_NOMINAL_MAX_I );
+		CHECK( (freezeAt > 10.0 * MINUTE) && (freezeAt < 1.5 * HOUR) );
+	}
+	{
+		// the physics, not a timer: the waste heat is the energy of the reaction that is not electricity, and a cell that stops cools its stack and warms its regulator again
+		FuelCell f;
+		f.offset = 0.0; f.ampHours = 0.0; f.degRate = 0.0;
+		CHECK_NEAR( FcWasteHeat( f, 0.0 ), 0.0, 1e-9 );
+		CHECK( FcWasteHeat( f, 300.0 ) > FcWasteHeat( f, 200.0 ) );
+		CHECK_NEAR( FcWasteHeat( f, FC_REF_AMPS ), FC_REF_AMPS * ((FC_SERIES_CELLS * FC_CELL_TN_V) - FcVoltage( f, FC_REF_AMPS )), 1e-6 );
+		CHECK_NEAR( FcStackSteadyTemp( f, 100.0 ), FC_STACK_F, 1e-9 );// the loop holds the set point at a small heat
+		CHECK( FcStackSteadyTemp( f, 600.0 ) > FC_STACK_LIMIT_F );// and cannot at the heat of 17 kW
+		CHECK_NEAR( FcRegulatorSteadyTemp( FC_NOMINAL_MAX_I ), FC_REG_FREEZE_F, 1e-9 );
+		CHECK_NEAR( FcRegulatorSteadyTemp( 0.0 ), FC_REG_AMBIENT_F, 1e-9 );
+		// the heat capacity comes from the manual: a lost coolant pump heats the stack by 60 F in 6 minutes at the heat of 7 kW
+		CHECK_NEAR( FC_REF_HEAT_W * FC_COOLANT_DEAD_TIME / FC_HEAT_CAP, FC_COOLANT_HEAT_F / F_PER_K, 1e-6 );
+	}
+	{
+		// a cable: the same current heats it to the temperature that I^2 R and the cooling give; the resistance grows with it; the insulation smokes, burns, and the circuit opens
+		Branch b;
+		b.a = 0; b.b = 1; b.r = R_FC_MAIN; b.tol = 1.0; b.closed = true; b.diode = false; b.vf = 0.0;
+		CableSetup( b, LEN_FC_MAIN );
+		CHECK( b.thermal );
+		b.current = 290.0;// the current of a cell at 8 kW
+		for (int k = 0; k < 720; k++) CableStep( b, 10.0 );// two hours
+		CHECK( (b.tempC > AMBIENT_C + 10.0) && (b.tempC < WIRE_SMOKE_C) );
+		CHECK( b.rTemp > 1.0 );
+		CHECK( !b.smoke && !b.fire && !b.burnt );
+		// the steady temperature: C dT/dt = 0 at I^2 R0 (1 + a (T - ambient)) = G (T - ambient)
+		const double i2r0 = b.current * b.current * b.r;
+		const double steady = AMBIENT_C + (i2r0 / (b.cooling - (i2r0 * COPPER_ALPHA)));
+		CHECK_NEAR( b.tempC, steady, 0.5 );
+		// the current goes: it cools
+		b.current = 0.0;
+		for (int k = 0; k < 720; k++) CableStep( b, 10.0 );
+		CHECK( b.tempC < AMBIENT_C + 1.0 );
+		// 800 A (the largest current of the cell): the heat outruns the cooling, the insulation smokes, then burns, then the conductor opens the circuit
+		b.current = 800.0;
+		double smokeAt = -1.0, fireAt = -1.0, openAt = -1.0;
+		for (int k = 0; (k < 4000) && (openAt < 0.0); k++)
+		{
+			CableStep( b, 5.0 );
+			if (b.smoke && (smokeAt < 0.0)) smokeAt = k * 5.0;
+			if (b.fire && (fireAt < 0.0)) fireAt = k * 5.0;
+			if (b.burnt) openAt = k * 5.0;
+		}
+		CHECK( (smokeAt > 0.0) && (fireAt > smokeAt) && (openAt > fireAt) );
+		CHECK( !b.closed );
+		// a device with a given resistance (the RPC of an essential bus) is not a cable
+		Branch d;
+		d.a = 0; d.b = 1; d.r = R_ESS_MN; d.tol = 1.0; d.closed = true;
+		CableSetup( d, 0.0 );
+		CHECK( !d.thermal );
+	}
+	{
+		// in the network: a load that is more than the cells give heats the cable of its cell until it smokes
+		Eps e;
+		e.AddLoad( N_MNA, 19000.0 );
+		e.StartNominal();
+		e.fc[1].on = e.fc[2].on = false;
+		CHECK( e.br[BR_FC_MAIN].thermal );
+		double t = 0.0;
+		while ((t < 4.0 * 3600.0) && !e.br[BR_FC_MAIN].smoke)
+		{
+			e.Step( 10.0 );
+			t += 10.0;
+			e.fc[0].regT = FC_REG_AMBIENT_F;// (the regulator and the stack are not the subject here)
+			e.fc[0].overheatF = 0.0;
+		}
+		CHECK( e.fc[0].current > 600.0 );
+		CHECK( e.br[BR_FC_MAIN].tempC > AMBIENT_C + 100.0 );
+	}
+}
 
 static void test_eps_network( void )
 {
@@ -3932,7 +4864,7 @@ static void test_eps_long_steps( void )
 		b.Step( 1800.0 );
 		for (int k = 0; k < 3600; k++) c.Step( 1.0 );
 		CHECK( a.converged && b.converged && c.converged );
-		CHECK_NEAR( a.fc[0].ampHours, c.fc[0].ampHours, 1.0 );
+		CHECK_NEAR( a.fc[0].ampHours, c.fc[0].ampHours, 1.5 );// (the cables heat in the hour and their resistance grows: a step of an hour does not follow it, 0.5%)
 		CHECK_NEAR( b.fc[0].ampHours, c.fc[0].ampHours, 0.8 );// the wear of the cell (the current grows a little in the hour) is followed less closely by long steps: 0.4%
 		CHECK_NEAR( a.fc[0].o2Used, c.fc[0].o2Used, 0.05 );
 		CHECK_NEAR( a.volt[N_MNA], c.volt[N_MNA], 0.3 );
@@ -4407,6 +5339,39 @@ static void test_rms_faults( void )
 	CHECK( (RUNAWAY_SHARE + TACH_SHARE) < 1.0 );
 }
 
+// the loads that the arm transmits to a payload limit the acceleration of the joints: with the LDEF (9.7 t) at the end of the arm the reaction on the orbiter is
+// about the 12 lb of shear of the PDRS Overview Workbook (Appendix B), not ten times more
+static void test_rms_load_limit( void )
+{
+	using namespace rmsdyn;
+	const double q[6] = { 58.6, 83.8, -102.5, -95.1, 32.3, 256.5 };// pose of the log of the session with the LDEF
+	const rmskin::Pose pose = rmskin::Forward( q );
+	double inertia[6];
+	const double mass = 9724.0;
+	rmsmotor::JointInertia( pose, mass, pose.posEE, 8.7, inertia );
+	double fOld = 0.0, fNew = 0.0;
+	for (int j = 0; j < 6; j++)
+	{
+		const VECTOR3 r = pose.posEE - pose.jPos[j];
+		const VECTOR3 a = pose.jAxis[j] / length( pose.jAxis[j] );
+		const double lever = length( crossp( r, a ) );
+		const double aOld = AccelLimit( j, inertia[j], false ) * RAD;// [rad/s^2]
+		const double aNew = AccelLimit( j, inertia[j], false, lever ) * RAD;
+		CHECK( aNew <= aOld );
+		CHECK_NEAR( AccelLimit( j, inertia[j], true, lever ), AccelLimit( j, inertia[j], true ), 1e-12 );// the loads limit the motor, not the brake
+		// force on the payload that gives this torque at the lever, plus the moment (the payload mass times the acceleration of a point at the lever)
+		const double forceOld = mass * aOld * lever, forceNew = mass * aNew * lever;
+		if (g_verbose) printf( "joint %d: lever %.1f m, inertia %.3g kg m2, accel %.4f -> %.4f rad/s2, payload force %.0f -> %.0f N, tip accel %.4f -> %.4f m/s2\n", j, lever, inertia[j], aOld, aNew, forceOld, forceNew, aOld * lever, aNew * lever );
+		if (forceOld > fOld) fOld = forceOld;
+		if (forceNew > fNew) fNew = forceNew;
+		if (lever > 2.0) CHECK( aNew * lever < 0.03 );// [m/s^2] a tip acceleration of this size is a payload of 9.7 t pushed with about 300 N
+	}
+	CHECK( fNew < fOld );
+	CHECK( fNew < 0.3 * fOld || fOld < 400.0 );
+	CHECK_NEAR( LoadTorqueLimit( 0.0 ), 230.0 * 1.3558179, 1e-9 );
+	CHECK_NEAR( LoadTorqueLimit( 10.0 ) - LoadTorqueLimit( 0.0 ), 10.0 * 12.0 * 4.4482216, 1e-9 );
+}
+
 static void test_rms_dynamics( void )
 {
 	using namespace rmsdyn;
@@ -4579,66 +5544,77 @@ static void test_eps_reactants( void )
 }
 
 
+static const TestCase TESTS[] = {
+		{"plid_xo_is_checked", test_plid_xo_is_checked},
+		{"pdrs_scenario_lines", test_pdrs_scenario_lines},
+		{"pdrs_logic", test_pdrs_logic},
+		{"frames", test_frames},
+		{"euler", test_euler},
+		{"axis_angle", test_axis_angle},
+		{"por_error", test_por_error},
+		{"rotate_about_por", test_rotate_about_por},
+		{"fly_axes", test_fly_axes},
+		{"pointing", test_pointing},
+		{"celestial", test_celestial},
+		{"controller_axes", test_controller_axes},
+		{"controller_pov", test_controller_pov},
+		{"controller_config", test_controller_config},
+		{"load_scale", test_load_scale},
+		{"safing_and_brakes", test_safing_and_brakes},
+		{"apu_model", test_apu_model},
+		{"rms_reaction", test_rms_reaction},
+		{"rms_kin", test_rms_kin},
+		{"hyd_model", test_hyd_model},
+		{"settings", []() { test_settings( g_root ); }},
+		{"free_move", test_free_move},
+		{"lighting", test_lighting},
+		{"panel_lighting_table", test_panel_lighting_table},
+		{"eps_noise", test_eps_noise},
+		{"eps_solver_stress", test_eps_solver_stress},
+		{"mass_props", test_mass_props},
+		{"controller_parsers", test_controller_parsers},
+		{"controller_assign", test_controller_assign},
+		{"controller_device_cache", test_controller_device_cache},
+		{"hyd_environment", test_hyd_environment},
+		{"arm_links", test_arm_links},
+		{"emergency_lighting", test_emergency_lighting},
+		{"hyd_quantity", test_hyd_quantity},
+		{"rcs_valves", test_rcs_valves},
+		{"rcs_reduction", test_rcs_reduction},
+		{"flight_log", test_flight_log},
+		{"adi", test_adi},
+		{"dispersion", test_dispersion},
+		{"hyd_actuators", test_hyd_actuators},
+		{"hyd_tolerances", test_hyd_tolerances},
+		{"rcs_jets", test_rcs_jets},
+		{"eps_fuel_cell", test_eps_fuel_cell},
+		{"eps_network", test_eps_network},
+		{"eps_protection", test_eps_protection},
+		{"eps_inverters", test_eps_inverters},
+		{"eps_long_steps", test_eps_long_steps},
+		{"eps_faults", test_eps_faults},
+		{"eps_tolerances", test_eps_tolerances},
+		{"rms_motors", test_rms_motors},
+		{"eps_items", test_eps_items},
+		{"rms_jettison", test_rms_jettison},
+		{"relnav", test_relnav},
+		{"rms_faults", test_rms_faults},
+		{"rms_load_limit", test_rms_load_limit},
+		{"rms_dynamics", test_rms_dynamics},
+		{"eps_feeders", test_eps_feeders},
+		{"eps_stack", test_eps_stack},
+		{"eps_heat", test_eps_heat},
+		{"eps_supply", test_eps_supply},
+		{"eps_reactants", test_eps_reactants},
+		{"rcs_closed_loop", test_rcs_closed_loop},
+		{"rcs_arm_and_dry", test_rcs_arm_and_dry},
+		{"rcs_csdl_tables", test_rcs_csdl_tables},
+		{"rcs_ignored_commands", test_rcs_ignored_commands},
+		{"rcs_entry_jets", test_rcs_entry_jets},
+		{"controller_examples", []() { test_controller_examples( g_root ); }},
+};
+
 int main( int argc, char** argv )
 {
-	g_verbose = (getenv( "RCS_VERBOSE" ) != NULL);
-	srand( 12345 );
-	test_pdrs_logic();
-	test_frames();
-	test_euler();
-	test_axis_angle();
-	test_por_error();
-	test_rotate_about_por();
-	test_pointing();
-	test_celestial();
-	test_controller_axes();
-	test_controller_pov();
-	test_controller_config();
-	test_load_scale();
-	test_safing_and_brakes();
-	test_apu_model();
-	test_rms_reaction();
-	test_rms_kin();
-	test_hyd_model();
-	test_settings( (argc > 1) ? argv[1] : NULL );
-	test_free_move();
-	test_lighting();
-	test_panel_lighting_table();
-	test_eps_noise();
-	test_eps_solver_stress();
-	test_mass_props();
-	test_controller_parsers();
-	test_controller_assign();
-	test_hyd_environment();
-	test_arm_links();
-	test_emergency_lighting();
-	test_hyd_quantity();
-	test_rcs_valves();
-	test_rcs_reduction();
-	test_flight_log();
-	test_adi();
-	test_dispersion();
-	test_hyd_actuators();
-	test_hyd_tolerances();
-	test_rcs_jets();
-	test_eps_fuel_cell();
-	test_eps_network();
-	test_eps_protection();
-	test_eps_inverters();
-	test_eps_long_steps();
-	test_eps_faults();
-	test_eps_tolerances();
-	test_rms_motors();
-	test_eps_items();
-	test_rms_jettison();
-	test_relnav();
-	test_rms_faults();
-	test_rms_dynamics();
-	test_eps_feeders();
-	test_eps_stack();
-	test_eps_reactants();
-	test_rcs_closed_loop();
-	test_controller_examples( (argc > 1) ? argv[1] : NULL );
-	printf( "%d checks, %d failed\n", g_checks, g_failed );
-	return (g_failed == 0) ? 0 : 1;
+	return RunTests( argc, argv, TESTS, sizeof( TESTS ) / sizeof( TESTS[0] ) );
 }
