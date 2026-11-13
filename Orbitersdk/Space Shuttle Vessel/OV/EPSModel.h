@@ -54,8 +54,7 @@ namespace epsmodel
 	inline constexpr double FC_I0 = 0.9;// [A]
 	inline constexpr double FC_R = 0.00382;// [ohm] internal
 	inline constexpr double FC_MAX_CURRENT = 800.0;// [A] [E] the cell collapses above (the curve of JSC ends at 750 A)
-	inline constexpr double FC_START_CURRENT = 200.0;// [A] [E] available at the start (6 kW internal load of the start-up), it grows to the maximum
-	inline constexpr double FC_START_TIME = 1500.0;// [s] "maximum time to obtain full capability: 25 minutes" (JSC 2.4.8)
+	inline constexpr double FC_START_TIME = 1500.0;// [s] "maximum time to obtain full capability: 25 minutes" (JSC 2.4.8): a cell that the scenarios leave running has run this long
 	inline constexpr double FC_NOMINAL_MAX_I = 350.0;// [A] about 10 kW: the dual gas regulator can freeze above (JSC 2.4.5)
 	inline constexpr double FC_O2_PER_AMP = 0.0216;// [lb/hr/A] from the table of JSC 2.4.2 (7 kW: 5.026 lb/hr at 234 A)
 	inline constexpr double FC_H2_PER_AMP = 0.00272;// [lb/hr/A] (7 kW: 0.6335 lb/hr)
@@ -68,10 +67,23 @@ namespace epsmodel
 	inline constexpr double FC_COOLANT_DEAD_TIME = 360.0;// [s]
 	inline constexpr double FC_AMBIENT_F = 70.0;// [F] [E] a cell that is not running reads this
 	inline constexpr double FC_STACK_F = 204.0;// [F] stack out temperature of a running cell (the displays of JSC: +202 to +206)
-	inline constexpr double FC_COOL_TAU = 3600.0;// [s] [E] a stopped cell cools to the ambient temperature slowly (it is a mass of 255 lb with its coolant)
-	inline constexpr double FC_STACK_TAU = 580.0;// [s] [E] warm-up, so that 187 F comes after about 20 minutes (JSC: not longer than 25 minutes)
+	// a stopped cell: "the stack out temperature drops off rapidly for the first 30 minutes and then at a slower rate; the cell cools to ambient over several hours" (JSC-12770 2.6): two time constants [E]
+	inline constexpr double FC_COOL_TAU_FAST = 1200.0;// [s] [E]
+	inline constexpr double FC_COOL_TAU_SLOW = 7200.0;// [s] [E]
+	inline constexpr double FC_COOL_FAST_SHARE = 0.5;// [E]
+	inline constexpr double FC_STACK_TAU = 580.0;// [s] [E] the stack against the heat that it makes under load (the loop holds the set point); the approach to the set point after the startup heaters
 	inline constexpr double FC_READY_STACK_F = 187.0;// [F] READY FOR LOAD: stack out above this and the 30 s timer done (JSC 2.4.8)
 	inline constexpr double FC_READY_TIMER = 30.0;// [s]
+	// the start: "apply 6 kW internal load to the cell; heat up from 40 F to 187 F in 15 minutes" (JSC-12770 2.4.12): the startup heaters heat the stack at a constant power until the heater turns
+	// off (183 F at the coolant exit, the stack at 187 F, 2.4.9), then the cell goes on to the set point of the loop by itself
+	inline constexpr double FC_COLD_F = 40.0;// [F]
+	inline constexpr double FC_HEATER_OFF_F = FC_READY_STACK_F;// [F]
+	inline constexpr double FC_WARM_RATE = (FC_HEATER_OFF_F - FC_COLD_F) / 900.0;// [F/s]
+	inline constexpr double FC_WARM_TAU = 300.0;// [s] [E] from the end of the heating to the set point (the displays of JSC show 202 to 206 F when the cell runs)
+	inline constexpr double FC_START_INTERNAL_W = 6000.0;// [W] the internal load of the start (startup heaters, pumps), taken from the cell while the heaters work
+	// the resistance of the cell grows when the stack is cold: the conduction of the KOH electrolyte (the activation energy of about 12 kJ/mol over the gas constant) [E]; "a cell that runs hotter than the
+	// others carries more of the load" (JSC-12770 2.6); at the set point the resistance is FC_R
+	inline constexpr double FC_ION_EA_K = 1450.0;// [K] [E]
 	inline constexpr double FC_EXIT_F = 150.0;// [F] coolant exit of a warm cell (displays of JSC)
 	inline constexpr double FC_COOLANT_IN_F = 73.0;// [F] coolant inlet (displays of JSC)
 	inline constexpr double FC_COOLANT_P = 61.0;// [psid] coolant pump (displays of JSC)
@@ -270,8 +282,21 @@ namespace epsmodel
 	/** Stack out temperature [F]: first order warm-up of a running cell; a lost coolant pump heats it linearly in the dead time. */
 	inline double FcStackTemp( const FuelCell& fc )
 	{
-		if (!fc.on) return FC_AMBIENT_F + ((fc.offT - FC_AMBIENT_F) * exp( -fc.offTime / FC_COOL_TAU ));
-		double t = FC_STACK_F - ((FC_STACK_F - fc.startT) * exp( -fc.runTime / FC_STACK_TAU )) + fc.overheatF;
+		if (!fc.on)
+		{
+			const double decay = (FC_COOL_FAST_SHARE * exp( -fc.offTime / FC_COOL_TAU_FAST )) + ((1.0 - FC_COOL_FAST_SHARE) * exp( -fc.offTime / FC_COOL_TAU_SLOW ));
+			return FC_AMBIENT_F + ((fc.offT - FC_AMBIENT_F) * decay);
+		}
+		// the startup heaters heat at a constant power until the stack is at the temperature of the end of the heating, then the first order approach to the set point
+		double t;
+		if (fc.startT >= FC_HEATER_OFF_F) t = FC_STACK_F - ((FC_STACK_F - fc.startT) * exp( -fc.runTime / FC_WARM_TAU ));
+		else
+		{
+			const double heatTime = (FC_HEATER_OFF_F - fc.startT) / FC_WARM_RATE;
+			if (fc.runTime < heatTime) t = fc.startT + (FC_WARM_RATE * fc.runTime);
+			else t = FC_STACK_F - ((FC_STACK_F - FC_HEATER_OFF_F) * exp( -(fc.runTime - heatTime) / FC_WARM_TAU ));
+		}
+		t += fc.overheatF;
 		if (fc.fault == FC_FAULT_COOLANT) t += FC_COOLANT_HEAT_F * (fc.faultTime / FC_COOLANT_DEAD_TIME);
 		return t;
 	}
@@ -301,17 +326,30 @@ namespace epsmodel
 		return fc.on && (fc.runTime >= FC_READY_TIMER) && (FcStackTemp( fc ) >= FC_READY_STACK_F);
 	}
 
+	/** The startup heaters of a running cell work (the stack is not at the end of the heating): they take FC_START_INTERNAL_W from the cell. */
+	inline bool FcStartupHeaterOn( const FuelCell& fc )
+	{
+		return fc.on && (fc.startT < FC_HEATER_OFF_F) && (fc.runTime < ((FC_HEATER_OFF_F - fc.startT) / FC_WARM_RATE));
+	}
+
+	/** Internal resistance of the cell at the temperature of its stack [ohm]: FC_R at the set point, more when the stack is cold. */
+	inline double FcResistance( const FuelCell& fc )
+	{
+		const double tk = ((FcStackTemp( fc ) - 32.0) / F_PER_K) + 273.15;
+		const double ref = ((FC_STACK_F - 32.0) / F_PER_K) + 273.15;
+		return FC_R * exp( FC_ION_EA_K * ((1.0 / tk) - (1.0 / ref)) );
+	}
+
 	/** Voltage at the terminals for a current [V]. */
 	inline double FcVoltage( const FuelCell& fc, double i )
 	{
-		return FC_OCV + fc.offset - Degradation( fc ) - (FC_TAFEL * log( 1.0 + (i / FC_I0) )) - (FC_R * i);
+		return FC_OCV + fc.offset - Degradation( fc ) - (FC_TAFEL * log( 1.0 + (i / FC_I0) )) - (FcResistance( fc ) * i);
 	}
 
-	/** Largest current the cell gives now [A]: grows from the start-up value to the maximum in the start time. */
+	/** Largest current the cell gives now [A]. */
 	inline double FcCap( const FuelCell& fc )
 	{
-		const double f = (fc.runTime >= FC_START_TIME) ? 1.0 : (fc.runTime / FC_START_TIME);
-		double cap = FC_START_CURRENT + ((FC_MAX_CURRENT - FC_START_CURRENT) * f);
+		double cap = FC_MAX_CURRENT;
 		if (fc.fault == FC_FAULT_H2PUMP)
 		{
 			// flooding: the cell gives less and less (the others take the load), nothing at the end of its time
@@ -343,7 +381,7 @@ namespace epsmodel
 		if (!fc.on) return 0.0;
 		const double i = FcCurrent( fc, v );
 		if (i >= FcCap( fc )) return 0.0;
-		return 1.0 / ((FC_TAFEL / (i + FC_I0)) + FC_R);
+		return 1.0 / ((FC_TAFEL / (i + FC_I0)) + FcResistance( fc ));
 	}
 
 	/** Power of a cell at a current [W]. */

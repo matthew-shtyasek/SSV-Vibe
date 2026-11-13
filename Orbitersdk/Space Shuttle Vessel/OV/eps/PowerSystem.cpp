@@ -69,6 +69,7 @@ namespace eps
 		inline constexpr double AC_PHASE_WEIGHT[3][3] = {{4.3 / 4.2556, 5.5 / 4.2556, 3.1 / 4.2556}, {6.3 / 4.2556, 6.6 / 4.2556, 5.0 / 4.2556}, {2.1 / 4.2556, 2.2 / 4.2556, 3.2 / 4.2556}};
 		inline constexpr double PF_PUMP = 0.8;
 		inline constexpr double CIRC_MIN_V = 20.0;// [V] [E] the motor of the circulation pump does not turn below this voltage; its speed follows the voltage over 28 V
+		inline constexpr double FC_HEATER_MIN_V = 10.0;// [V] [E] the startup heaters are resistive: they work down to a low voltage
 		inline constexpr double START_HOLD = 3.5;// [s] the START switch is held until the pump of the coolant shows its pressure: "approximately 3 to 4 seconds" (COM 2.8)
 		inline constexpr double STARVE_TIME = 5.0;// [s] [E] a running cell with a reactant valve closed
 		inline constexpr double PUMP_LOST_TIME = FC_COOLANT_DEAD_TIME;// [s] "if the coolant pump fails the fuel cell exceeds its limits in 6 minutes" (JSC 2.4.10)
@@ -209,6 +210,21 @@ namespace eps
 		}
 		add( "MMU 1 MNA", N_MNA, loads::MMU_W, 0.0, LK_FIXED, 0 );
 		add( "MMU 2 MNB", N_MNB, loads::MMU_W, 0.0, LK_FIXED, 1 );
+		// the internal load of the start of a cell (JSC-12770 2.4.12: 6 kW): the startup heaters and the pumps take it from the cell itself, at its terminals, while the stack is heated
+		for (int k = 0; k < 3; k++)
+		{
+			const int i = model.AddLoad( N_FC1 + k, epsmodel::FC_START_INTERNAL_W, 0.0, loads::FC_HEATER_MIN_V );
+			if (i < 0) continue;
+			model.load[i].on = false;
+			Consumer c;
+			c.index = i;
+			c.kind = LK_FC_HEATER;
+			c.unit = k;
+			char n[40];
+			sprintf_s( n, sizeof( n ), "FC%d STARTUP HEATERS", k + 1 );
+			c.name = n;
+			consumers.push_back( c );
+		}
 		loadName.resize( MAX_LOADS );
 		for (const Consumer& c : consumers) loadName[c.index] = c.name;
 		for (int k = 0; k < INVERTER_COUNT; k++)
@@ -551,6 +567,9 @@ namespace eps
 					l.on = (a != NULL) && (a->GetAPUSpeed() > loads::APU_RUNNING_PCT);
 					break;
 				}
+				case LK_FC_HEATER:
+					l.on = epsmodel::FcStartupHeaterOn( model.fc[c.unit] );
+					break;
 				case LK_CIRC:
 				{
 					WSB* w = STS()->GetWSB( c.unit + 1 );

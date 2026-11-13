@@ -4183,13 +4183,27 @@ static void test_eps_fuel_cell( void )
 	CHECK_NEAR( 419.0 * FC_O2_PER_AMP, 9.072, 0.2 );
 	CHECK_NEAR( 419.0 * FC_H2_PER_AMP, 1.145, 0.03 );
 	CHECK_NEAR( 63.0 * FC_O2_PER_AMP, 1.372, 0.05 );
-	// the start: it gives 200 A at first and the full current after the start time (25 minutes)
-	fc.runTime = 0.0;
-	CHECK_NEAR( FcCap( fc ), FC_START_CURRENT, 1e-9 );
-	fc.runTime = 0.5 * FC_START_TIME;
-	CHECK( (FcCap( fc ) > FC_START_CURRENT) && (FcCap( fc ) < FC_MAX_CURRENT) );
-	fc.runTime = 10.0 * FC_START_TIME;
+	// a cold cell (a start from 40 F): the resistance of the electrolyte is several times the one at the set point, so the voltage at a current is lower, but the cell is not dead: "a stopped cell
+	// can give some power without a start procedure" (JSC-12770 2.6); the heating of the start: 40 F to 187 F in 15 minutes (2.4.12), the startup heaters work until then
 	CHECK_NEAR( FcCap( fc ), FC_MAX_CURRENT, 1e-9 );
+	{
+		FuelCell cold;
+		cold.on = true;
+		cold.startT = FC_COLD_F;
+		cold.runTime = 0.0;
+		CHECK( FcResistance( cold ) > 3.0 * FC_R );
+		CHECK( FcVoltage( cold, 200.0 ) < FcVoltage( fc, 200.0 ) - 1.0 );
+		CHECK( FcVoltage( cold, 200.0 ) > 24.0 );
+		CHECK( FcStartupHeaterOn( cold ) );
+		cold.runTime = 899.0;
+		CHECK( FcStartupHeaterOn( cold ) );
+		cold.runTime = 900.0;
+		CHECK_NEAR( FcStackTemp( cold ), FC_READY_STACK_F, 0.5 );
+		CHECK( !FcStartupHeaterOn( cold ) );
+		CHECK_NEAR( FcResistance( fc ), FC_R, 0.01 * FC_R );
+		cold.runTime = 3000.0;// the set point of the loop
+		CHECK_NEAR( FcStackTemp( cold ), FC_STACK_F, 2.0 );
+	}
 	// the degradation between the purges: 1.2 V in 8 hours of a load of STS-1, 0.5 V asks for a purge, a purge brings it back
 	const double v0 = FcVoltage( fc, 234.0 );
 	fc.ampHours = 1250.0;
@@ -4876,9 +4890,9 @@ static void test_eps_long_steps( void )
 static void test_eps_overload_settles( void )
 {
 	using namespace epsmodel;
-	constexpr int LOADS = 6;
-	constexpr double P_EACH = 1500.0;// [W] 9 kW together: 300 A, more than the 200 A of the start
-	constexpr double WARM_UP_S = 30.0, WATCH_S = 30.0, STEP_S = 0.1, GROWTH_S = 400.0;
+	constexpr int LOADS = 3;
+	constexpr double P_EACH = 5000.0;// [W] 15 kW together: more than a cold cell gives above 24 V (the resistance of the electrolyte at 70 F), less than the cell at its set point
+	constexpr double WARM_UP_S = 30.0, WATCH_S = 30.0, STEP_S = 0.1, GROWTH_S = 1500.0;
 	Eps e;
 	int ld[LOADS];
 	for (int i = 0; i < LOADS; i++) ld[i] = e.AddLoad( N_MNA, P_EACH );
@@ -4911,7 +4925,7 @@ static void test_eps_overload_settles( void )
 	CHECK( e.converged );
 	CHECK( flashes == 0 );
 	CHECK( vLow >= BUS_MIN_V );
-	// the cell grows to its maximum: all the loads are back
+	// the stack warms up to the set point: all the loads are back
 	for (int k = 0; k < static_cast<int>(GROWTH_S); k++) e.Step( 1.0 );
 	for (int i = 0; i < LOADS; i++) CHECK( !e.load[ld[i]].dropped );
 }
@@ -4943,6 +4957,32 @@ static void test_eps_stack_heats_without_the_coolant_pump( void )
 	hot.fc[0].coolantFlow = true;
 	for (int k = 0; k < static_cast<int>(3.0 * FC_STACK_TAU); k++) hot.Step( 1.0 );
 	CHECK( FcStackTemp( hot.fc[0] ) < FC_STACK_F + 5.0 );
+}
+
+// the start of a cell: the internal load of 6 kW (the startup heaters) is taken from the cell itself until the stack is heated, then it goes away
+static void test_eps_cold_start_loads_the_cell_and_heats_the_stack( void )
+{
+	using namespace epsmodel;
+	constexpr double LOAD_W = 3000.0;
+	constexpr double START_CHECK_S = 5.0, HEATED_S = 950.0;
+	Eps e;
+	e.AddLoad( N_MNA, LOAD_W );
+	const int heater = e.AddLoad( N_FC1, FC_START_INTERNAL_W, 0.0, 10.0 );
+	CHECK( heater >= 0 );
+	e.StartNominal();
+	e.fc[0].startT = FC_COLD_F;
+	e.fc[0].runTime = 0.0;
+	double iStart = 0.0;
+	for (int k = 0; k < static_cast<int>(HEATED_S); k++)
+	{
+		e.load[heater].on = FcStartupHeaterOn( e.fc[0] );
+		e.Step( 1.0 );
+		if (k == static_cast<int>(START_CHECK_S)) iStart = e.fc[0].current;
+	}
+	CHECK( FcPower( e.fc[0], iStart ) > FC_START_INTERNAL_W );// the heaters and the load of the bus: more than the 6 kW alone
+	CHECK( !FcStartupHeaterOn( e.fc[0] ) );
+	CHECK( e.fc[0].current < iStart );// the heaters are off
+	CHECK( FcReady( e.fc[0] ) );
 }
 
 static void test_eps_faults( void )
@@ -5574,7 +5614,7 @@ static void test_eps_stack( void )
 		FcStop( g );
 		CHECK( !g.on );
 		CHECK_NEAR( FcStackTemp( g ), hot, 1e-6 );
-		g.offTime = 300.0;// 5 minutes
+		g.offTime = 120.0;// 2 minutes
 		CHECK( (FcStackTemp( g ) < hot) && (FcStackTemp( g ) > FC_READY_STACK_F) );
 		FcStart( g );
 		CHECK( g.on );
@@ -5582,7 +5622,7 @@ static void test_eps_stack( void )
 		g.runTime = FC_READY_TIMER + 1.0;
 		CHECK( FcReady( g ) );// warm: no 20 minutes of warm-up
 		FcStop( g );
-		g.offTime = 3.0 * FC_COOL_TAU;
+		g.offTime = 4.0 * FC_COOL_TAU_SLOW;
 		CHECK( FcStackTemp( g ) < FC_AMBIENT_F + 10.0 );
 		FcStart( g );
 		g.runTime = FC_READY_TIMER + 1.0;
@@ -5668,6 +5708,7 @@ static const TestCase TESTS[] = {
 		{"eps_long_steps", test_eps_long_steps},
 		{"eps_overload_settles", test_eps_overload_settles},
 		{"eps_stack_heats_without_the_coolant_pump", test_eps_stack_heats_without_the_coolant_pump},
+		{"eps_cold_start_loads_the_cell_and_heats_the_stack", test_eps_cold_start_loads_the_cell_and_heats_the_stack},
 		{"eps_faults", test_eps_faults},
 		{"eps_tolerances", test_eps_tolerances},
 		{"rms_motors", test_rms_motors},

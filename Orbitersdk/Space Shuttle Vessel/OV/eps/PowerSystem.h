@@ -79,7 +79,7 @@ namespace eps
 		void FailFuelCell( int cell, int fault );
 
 	private:
-		enum LoadKind {LK_FIXED = 0, LK_APU, LK_MDM, LK_CIRC, LK_GPC, LK_ITEM, LK_PHASE};
+		enum LoadKind {LK_FIXED = 0, LK_APU, LK_MDM, LK_CIRC, LK_GPC, LK_ITEM, LK_PHASE, LK_FC_HEATER};
 
 		struct Consumer
 		{
