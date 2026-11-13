@@ -1,5 +1,5 @@
 BEGIN_DESC
-APU 3 exploded. The hydraulic system 3 has no pressure and the hydrazine leaks from the broken lines while the FUEL TK VLV 3 switch is in OPEN. Close it. In the air the leak can burn (look from outside with the external view) and a fire can destroy another APU. Land with two systems.
+APU 3 explodes 20 s after the start (look from outside with the external view: flash, then debris and smoke). The hydraulic system 3 loses its pressure and the hydrazine leaks from the broken lines while the FUEL TK VLV 3 switch is in OPEN. Close it. In the air the leak can burn (look from outside with the external view) and a fire can destroy another APU. Land with two systems.
 END_DESC
 
 BEGIN_ENVIRONMENT
@@ -400,23 +400,22 @@ Atlantis:SSV_OV
   FuelMass 252.96145
   FuelPress 1454.640065
   HydPress 3041.588813
-  Speed 70.833113
+  Speed 100.000000
 @ENDSUBSYSTEM
 @SUBSYSTEM APU2
   State 2
   FuelMass 202.72315
   FuelPress 1453.350444
   HydPress 2999.857906
-  Speed 287.790944
+  Speed 100.000000
 @ENDSUBSYSTEM
 @SUBSYSTEM APU3
-  State 0
+  State 2
   FuelMass 254.8
-  FuelPress 0.0
-  HydPress 0.0
-  Speed 0.0
-  Failed 1
-  Leak 1.000 0.0 0
+  FuelPress 1454.640065
+  HydPress 3000.000000
+  Speed 100.000000
+  Explode 20.0
 @ENDSUBSYSTEM
 @SUBSYSTEM WSB1
 @ENDSUBSYSTEM
@@ -828,9 +827,9 @@ Atlantis:SSV_OV
   "ESS BUS SOURCE MN B/C" OFF
   "ESS BUS SOURCE MN C/A" OFF
   "ESS BUS SOURCE MN A/B" OFF
-  "ESS BUS SOURCE FC 1" OFF
-  "ESS BUS SOURCE FC 2" OFF
-  "ESS BUS SOURCE FC 3" OFF
+  "ESS BUS SOURCE FC 1" ON
+  "ESS BUS SOURCE FC 2" ON
+  "ESS BUS SOURCE FC 3" ON
   "AC CONTR AC1 A" CLOSED
   "AC CONTR AC1 B" CLOSED
   "AC CONTR AC1 C" CLOSED
