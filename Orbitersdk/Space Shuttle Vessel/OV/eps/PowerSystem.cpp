@@ -9,6 +9,7 @@
 #include "../RCSFeed.h"
 #include "../RMS.h"
 #include "../EPSItems.h"
+#include "../dps/SimpleMDM.h"
 #include <OrbiterAPI.h>
 #include <cstdio>
 #include <cstdarg>
@@ -35,7 +36,7 @@ namespace eps
 			{"TCS HEATERS", 2100.0},// 349 kWh
 			{"POWER DISTRIBUTORS", 150.0},// 200 kWh, of which 1053 W are the no-load loss of the nine inverters (modeled in them)
 			{"CRYO HEATERS", 1160.0},// 193 kWh, 5 tank sets
-			{"OFI", 1050.0},// 174 kWh, operational flight instrumentation
+			{"OFI", 1050.0 - 307.0},// 174 kWh, operational flight instrumentation, without the seven instrumentation MDMs (47 + 47 + 47 + 40 + 41 + 42 + 43 W, JSC-12561): they are loads of their own [E]
 			{"CRTs", 610.0},// 102 kWh
 			{"COMMUNICATIONS", 490.0},// 82 kWh, Ku-band and S-band
 			{"REACTION JET DRIVERS", 200.0},// 33 kWh
@@ -47,8 +48,10 @@ namespace eps
 		inline constexpr double GPC_STBY_W = 308.0 + 313.0;
 		inline constexpr double GPC_HALT_W = 246.0 + 313.0;
 		inline constexpr int GPC_COUNT = 5;// each is on when its switch GPC POWER (panel O6) is ON; the 338 kWh of the table are 3.6 on average over the mission
-		inline constexpr double MDM_W = 66.0;// each: the 54 kWh of the flight critical MDMs are 5 of "less than 80 W"
-		inline constexpr int MDM_COUNT = 5;
+		inline constexpr double TWO_CELL_LIMIT_W = 18000.0;// with a fuel cell lost the crew brings the load of the vehicle under this (the 18 kW rule of the powerdown, PLAN 16.1)
+		inline constexpr double TWO_CELL_HOLD_S = 60.0;// [s] over the limit before the event of the log
+		inline constexpr double MDM_MAX_W = 80.0;// each MDM takes less than this (COM 2.6); the power of each is a constant of its class (JSC-12561), the load is sized by this
+		inline constexpr const char* MDM_IDS[] = {"FF1", "FF2", "FF3", "FF4", "FA1", "FA2", "FA3", "FA4", "OF1", "OF2", "OF3", "OF4", "OA1", "OA2", "OA3", "PF1", "PF2"};// the MDMs: the subsystems SimpleMDM_<id>
 		inline constexpr double MMU_W = 83.0;// each, COM 2.6: two units on MNA and MNB
 		inline constexpr double CIRC_PUMP_W = 2400.0;// each hydraulic circulation pump, COM 2.1
 		inline constexpr double ESSENTIAL_W = 100.0;// [E] control on each essential bus
@@ -77,7 +80,7 @@ namespace eps
 
 	PowerSystem::PowerSystem( AtlantisSubsystemDirector* _director ):AtlantisSubsystem( _director, "EPS" ),
 		first( true ), tolApplied( false ), tolOn( false ), tolLogged( false ), tolScale( 1.0 ), tolSeed( 0 ), lightFactor( 1.0 ), logTime( -1.0e9 ), logLoadTime( -1.0e9 ),
-		prevUndervolts( false ), prevSmAlert( false )
+		prevUndervolts( false ), prevSmAlert( false ), prevConverged( true )
 	{
 		for (int k = 0; k < SW_LINES; k++) swPrev[k] = false;
 		for (int k = 0; k < 3; k++) acItemW[k] = 0.0;
@@ -179,12 +182,25 @@ namespace eps
 			sprintf_s( n, sizeof( n ), "GPC %d", g + 1 );
 			add( n, N_MNA + (g % 3), loads::GPC_RUN_W, 0.0, LK_GPC, g );
 		}
-		for (int d = 0; d < loads::MDM_COUNT; d++)
+		// the avionics of the ascent and of the entry: a third on each main bus, on by the phase of the major mode (epsitems::PHASE_AVIONICS_W); the protection is sized by the largest phase
+		double phaseMaxW = 0.0;
+		for (double w : epsitems::PHASE_AVIONICS_W)
+			if (w > phaseMaxW) phaseMaxW = w;
+		for (int b = 0; b < 3; b++)
 		{
-			char n[24];
-			sprintf_s( n, sizeof( n ), "FLIGHT CRITICAL MDM %d", d + 1 );
-			add( n, N_MNA + (d % 3), loads::MDM_W, 0.0, LK_REDUNDANT, d % 3 );
+			char n[40];
+			sprintf_s( n, sizeof( n ), "ASCENT AND ENTRY AVIONICS %s", BUS[b] );
+			add( n, N_MNA + b, phaseMaxW / 3.0, 0.0, LK_PHASE, b );
 		}
+		// each MDM (17) has two power inputs; every input is a load on the main bus that feeds it, with half of the power of the MDM (all of it when the other input is lost)
+		for (int d = 0; d < MDM_COUNT; d++)
+			for (int in = 0; in < 2; in++)
+			{
+				char n[32];
+				sprintf_s( n, sizeof( n ), "MDM %s INPUT %d", loads::MDM_IDS[d], in + 1 );
+				add( n, N_MNA, loads::MDM_MAX_W, 0.0, LK_MDM, (d * 2) + in );
+			}
+		for (int k = 0; k < MDM_COUNT * 2; k++) mdmBus[k] = -1;
 		// the equipment by position (EPSItems.h): [E] the bus of each item is chosen in turn, the baseline does not say it
 		for (int k = 0; k < epsitems::ITEM_COUNT; k++)
 		{
@@ -245,6 +261,8 @@ namespace eps
 		pCw = BundleManager()->CreateBundle( "EPS_CW2", 16 );
 		for (int l = 0; l < 3; l++) cwPump[l].Connect( pCw, l );
 		for (int l = 0; l < 3; l++) cwStack[l].Connect( pCw, 3 + l );
+		pCw = BundleManager()->CreateBundle( "EPS_MAIN_LOST", 16 );
+		for (int l = 0; l < 3; l++) mainLost[l].Connect( pCw, l );
 		discsignals::DiscreteBundle* pFlood = BundleManager()->CreateBundle( "PLB_LIGHTS", 16 );
 		for (int l = 0; l < 10; l++) floodLine[l].Connect( pFlood, l );
 		discsignals::DiscreteBundle* pPrsd = BundleManager()->CreateBundle( "PRSD_ValvePositions", 16 );
@@ -352,6 +370,11 @@ namespace eps
 			model.br[BR_ESS_MN + (2 * k)].closed = mn;
 			model.br[BR_ESS_MN + (2 * k) + 1].closed = mn;
 		}
+		// a cable that burnt through stays open: no switch closes it
+		for (int k = 0; k < BRANCH_COUNT; k++)
+		{
+			if (model.br[k].burnt) model.br[k].closed = false;
+		}
 	}
 
 	void PowerSystem::UpdateFaults( double simt, double simdt )
@@ -437,6 +460,19 @@ namespace eps
 				FcStop( f );
 				Event( simt, "FC%d LOST: no coolant flow for %.0f s (overheated)", k + 1, loads::PUMP_LOST_TIME );
 			}
+			// the heat: the stack beyond its design temperature, the dual gas regulator frozen (the physics of the model: heat of the current, expansion of the gas)
+			if (FcStackTemp( f ) >= FC_STACK_LIMIT_F)
+			{
+				Event( simt, "FC%d LOST: the stack reached %.0f F (design temperature %.0f F) at %.0f A", k + 1, FcStackTemp( f ), FC_STACK_LIMIT_F, f.current );
+				FcStop( f );
+				continue;
+			}
+			if (f.regT <= FC_REG_FREEZE_F)
+			{
+				Event( simt, "FC%d LOST: the dual gas regulator froze (%.0f A, over %.0f A)", k + 1, f.current, FC_NOMINAL_MAX_I );
+				FcStop( f );
+				continue;
+			}
 			// flooded (the H2 pump failed): it gives nothing at the end of its time
 			if ((f.fault == FC_FAULT_H2PUMP) && (f.faultTime >= FC_H2PUMP_DEAD_TIME))
 			{
@@ -446,8 +482,43 @@ namespace eps
 		}
 	}
 
+	/** The cables that heat: smoke, fire and a burnt circuit are events (the smoke detectors and the fire fighting will read them). */
+	void PowerSystem::UpdateCables( double simt )
+	{
+		for (int k = 0; k < BRANCH_COUNT; k++)
+		{
+			const Branch& b = model.br[k];
+			if (b.smoke && !prevCableSmoke[k]) Event( simt, "CABLE %d: the insulation smokes (%.0f C at %.0f A)", k, b.tempC, b.current );
+			if (b.fire && !prevCableFire[k]) Event( simt, "CABLE %d: FIRE (%.0f C)", k, b.tempC );
+			if (b.burnt && !prevCableBurnt[k]) Event( simt, "CABLE %d: burnt through, the circuit is open (%.0f C)", k, b.tempC );
+			prevCableSmoke[k] = b.smoke;
+			prevCableFire[k] = b.fire;
+			prevCableBurnt[k] = b.burnt;
+		}
+	}
+
+	void PowerSystem::BindMdms( void )
+	{
+		if (mdmBound) return;
+		mdmBound = true;
+		for (int i = 0; i < MDM_COUNT; i++)
+			mdm[i] = dynamic_cast<dps::SimpleMDM*>(director->GetSubsystemByName( std::string( "SimpleMDM_" ) + loads::MDM_IDS[i] ));
+	}
+
+	double PowerSystem::ConsumerPower( const std::string& name ) const
+	{
+		for (const Consumer& c : consumers)
+			if (c.name == name)
+			{
+				const Load& l = model.load[c.index];
+				return (l.on && !l.dropped) ? l.power : 0.0;
+			}
+		return 0.0;
+	}
+
 	void PowerSystem::UpdateConsumers( void )
 	{
+		BindMdms();
 		epsitems::Context ctx;
 		ctx.mm = static_cast<int>(STS()->GetGPCMajorMode());
 		const RMS* rms = STS()->GetRMS();
@@ -479,11 +550,46 @@ namespace eps
 					l.on = (w != NULL) && w->CirculationPumpRunning();
 					break;
 				}
+				case LK_MDM:
+				{
+					// the input is on when its switch is, and takes the power of the MDM from the bus that feeds it (the other one when its bus is lost); the MDM divides its power by the inputs that carry
+					const int m = c.unit / 2;
+					const dps::SimpleMDM* d = mdm[m];
+					if (d == NULL)
+					{
+						l.on = false;
+						break;
+					}
+					int carrying = 0;
+					for (int in = 0; in < 2; in++)
+					{
+						int& cur = mdmBus[(m * 2) + in];
+						if (!d->InputOn( in ))
+						{
+							cur = -1;
+							continue;
+						}
+						if ((cur < 0) || (model.volt[N_MNA + cur] < BUS_MIN_V))
+						{
+							cur = -1;
+							for (int b = 0; b < 3; b++)
+								if ((d->InputBuses( in ) & (1u << b)) && (model.volt[N_MNA + b] >= BUS_MIN_V) && ((cur < 0) || (model.volt[N_MNA + b] > model.volt[N_MNA + cur]))) cur = b;
+						}
+						if (cur >= 0) carrying++;
+					}
+					const int bus = mdmBus[c.unit];
+					l.on = (bus >= 0);
+					if (bus >= 0)
+					{
+						l.node = N_MNA + bus;
+						l.power = d->PowerWatts() / carrying;
+					}
+					break;
+				}
 				case LK_GPC:
-				case LK_REDUNDANT:
 				{
 					// powered through RPCs from the three main buses: it uses its own and takes another one when its bus is lost
-					const int pref = (c.kind == LK_GPC) ? (c.unit % 3) : c.unit;
+					const int pref = c.unit % 3;
 					int best = N_MNA + pref;
 					double bv = model.volt[best];
 					if (bv < BUS_UNDERVOLT_CW)
@@ -494,8 +600,15 @@ namespace eps
 								bv = model.volt[best];
 							}
 					l.node = best;
-					l.on = (c.kind == LK_GPC) ? gpcPower[c.unit].IsSet() : true;
-					if (c.kind == LK_GPC) l.power = gpcRun[c.unit].IsSet() ? loads::GPC_RUN_W : (gpcHalt[c.unit].IsSet() ? loads::GPC_HALT_W : loads::GPC_STBY_W);
+					l.on = gpcPower[c.unit].IsSet();
+					l.power = gpcRun[c.unit].IsSet() ? loads::GPC_RUN_W : (gpcHalt[c.unit].IsSet() ? loads::GPC_HALT_W : loads::GPC_STBY_W);
+					break;
+				}
+				case LK_PHASE:
+				{
+					const double w = epsitems::PHASE_AVIONICS_W[epsitems::PhaseOf( ctx.mm )];
+					l.on = (w > 0.0);
+					if (w > 0.0) l.power = w / 3.0;
 					break;
 				}
 				case LK_ITEM:
@@ -676,13 +789,42 @@ namespace eps
 		ReadSwitches( simt );
 		UpdateFaults( simt, simdt );
 		UpdateFuelCells( simt, simdt );
+		UpdateCables( simt );
 		for (int l = 0; l < SW_LINES; l++) swPrev[l] = sw[l].IsSet();// after all that read the edges of the switches (the levers of the cells too)
 		UpdateConsumers();
 		if (simdt > 0.0) model.Step( simdt );
+		UpdateSupplies( simt, simdt );
 		UseReactants();
 		UpdateDependencies();
+		// the 18 kW rule: with a fuel cell lost, two cells carry the vehicle only under this load; the crew powers down. The event is for the log and the debrief.
+		{
+			int running = 0;
+			for (int k = 0; k < 3; k++)
+				if (model.fc[k].on) running++;
+			const bool over = (running >= 1) && (running < 3) && (model.LoadPower() > loads::TWO_CELL_LIMIT_W);
+			twoCellOverTime = over ? (twoCellOverTime + simdt) : 0.0;
+			if ((twoCellOverTime >= loads::TWO_CELL_HOLD_S) && !twoCellOverLogged)
+			{
+				twoCellOverLogged = true;
+				Event( simt, "POWERDOWN REQUIRED: the load is %.1f kW with %d fuel cells running, over the %.0f kW of the rule", model.LoadPower() * 1.0e-3, running, loads::TWO_CELL_LIMIT_W * 1.0e-3 );
+			}
+			if (!over && (twoCellOverTime == 0.0)) twoCellOverLogged = false;
+		}
 		PublishTalkbacks();
 		LogStep( simt );
+	}
+
+	void PowerSystem::UpdateSupplies( double simt, double simdt )
+	{
+		static const char* const NAMES[3] = {"A", "B", "C"};
+		for (int k = 0; k < 3; k++)
+		{
+			const bool was = supply[k].lost;
+			epsmodel::SupplyStep( supply[k], model.volt[epsmodel::N_MNA + k], simdt );
+			if (supply[k].lost) mainLost[k].SetLine();
+			else mainLost[k].ResetLine();
+			if (supply[k].lost != was) Event( simt, "MAIN BUS %s electronics supply %s (%.2f V)", NAMES[k], supply[k].lost ? "LOST" : "RESTORED", model.volt[epsmodel::N_MNA + k] );
+		}
 	}
 
 	void PowerSystem::Event( double simt, const char* format, ... )
@@ -778,7 +920,12 @@ namespace eps
 				Event( simt, "CONNECTION %s %s", NAME[k], model.br[k].closed ? "CLOSED" : "OPEN" );
 			}
 		}
-		if (!model.converged) Event( simt, "the network did not converge (the voltages are the best found)" );
+		// once when it happens (the network is solved every step)
+		if (model.converged != prevConverged)
+		{
+			prevConverged = model.converged;
+			Event( simt, model.converged ? "the network converges again" : "the network did not converge (the voltages are the best found)" );
+		}
 
 		// the periodic lines
 		if ((simt - logTime) >= loads::LOG_PERIOD)
@@ -793,8 +940,8 @@ namespace eps
 			for (int k = 0; k < 3; k++)
 			{
 				const FuelCell& f = model.fc[k];
-				w->Line( "FC t=%.1f cell=%d on=%d run=%.0f V=%.2f I=%.1f P=%.3f Ah=%.1f wear=%.3f O2=%.3f H2=%.4f fault=%d/%.0f T=%.0f", simt, k + 1, f.on ? 1 : 0, f.runTime, f.voltage, f.current, f.voltage * f.current * 1.0e-3,
-					f.ampHours, Degradation( f ), f.o2Used, f.h2Used, f.fault, f.faultTime, epsmodel::FcStackTemp( f ) );
+				w->Line( "FC t=%.1f cell=%d on=%d run=%.0f V=%.2f I=%.1f P=%.3f Ah=%.1f wear=%.3f O2=%.3f H2=%.4f fault=%d/%.0f T=%.0f reg=%.0f cable=%.0f", simt, k + 1, f.on ? 1 : 0, f.runTime, f.voltage, f.current, f.voltage * f.current * 1.0e-3,
+					f.ampHours, Degradation( f ), f.o2Used, f.h2Used, f.fault, f.faultTime, epsmodel::FcStackTemp( f ), f.regT, model.br[BR_FC_MAIN + k].tempC );
 				const Inverter* iv = &model.inv[3 * k];
 				w->Line( "AC t=%.1f bus=%d V=%.1f/%.1f/%.1f I=%.2f/%.2f/%.2f cw_v=%d cw_o=%d mode=%d", simt, k + 1, iv[0].vOut, iv[1].vOut, iv[2].vOut, iv[0].iOut, iv[1].iOut, iv[2].iOut,
 					model.ac[k].voltageAlarm ? 1 : 0, model.ac[k].overloadAlarm ? 1 : 0, model.ac[k].mode );
@@ -819,7 +966,7 @@ namespace eps
 		for (int k = 0; k < 3; k++)
 		{
 			const FuelCell& f = model.fc[k];
-			sprintf_s( buf, sizeof( buf ), "%d %d %.1f %.4f %.5f %.5f %.5f %d %.1f %.2f %.2f %.1f", k, f.on ? 1 : 0, f.runTime, f.ampHours, f.o2Used, f.h2Used, f.waterMade, f.fault, f.faultTime, f.startT, f.offT, f.offTime );
+			sprintf_s( buf, sizeof( buf ), "%d %d %.1f %.4f %.5f %.5f %.5f %d %.1f %.2f %.2f %.1f %.2f %.2f", k, f.on ? 1 : 0, f.runTime, f.ampHours, f.o2Used, f.h2Used, f.waterMade, f.fault, f.faultTime, f.startT, f.offT, f.offTime, f.overheatF, f.regT );
 			oapiWriteScenario_string( scn, "FC", buf );
 		}
 		char br[BRANCH_COUNT + 1];
@@ -837,6 +984,15 @@ namespace eps
 		}
 		inv[3 * INVERTER_COUNT] = '\0';
 		oapiWriteScenario_string( scn, "INVERTERS", inv );
+		// the heat of the cables: the temperature of each, and the flags (smoke, fire, burnt through) of each as three digits
+		char cab[(BRANCH_COUNT * 16) + 1];
+		int cn = 0;
+		for (int k = 0; k < BRANCH_COUNT; k++)
+		{
+			const Branch& b = model.br[k];
+			cn += sprintf_s( cab + cn, sizeof( cab ) - cn, "%s%.1f:%d%d%d", (k > 0) ? " " : "", b.tempC, b.smoke ? 1 : 0, b.fire ? 1 : 0, b.burnt ? 1 : 0 );
+		}
+		oapiWriteScenario_string( scn, "CABLES", cab );
 	}
 
 	bool PowerSystem::OnParseLine( const char* line )
@@ -845,8 +1001,8 @@ namespace eps
 		{
 			int k = 0, on = 0, fault = 0;
 			double run = 0.0, ah = 0.0, o2 = 0.0, h2 = 0.0, wa = 0.0, ft = 0.0;
-			double st = FC_AMBIENT_F, ot = FC_AMBIENT_F, otime = 0.0;
-			const int n = sscanf_s( line + 3, "%d %d %lf %lf %lf %lf %lf %d %lf %lf %lf %lf", &k, &on, &run, &ah, &o2, &h2, &wa, &fault, &ft, &st, &ot, &otime );
+			double st = FC_AMBIENT_F, ot = FC_AMBIENT_F, otime = 0.0, over = 0.0, reg = FC_REG_AMBIENT_F;
+			const int n = sscanf_s( line + 3, "%d %d %lf %lf %lf %lf %lf %d %lf %lf %lf %lf %lf %lf", &k, &on, &run, &ah, &o2, &h2, &wa, &fault, &ft, &st, &ot, &otime, &over, &reg );
 			if ((n >= 7) && (k >= 0) && (k < 3))
 			{
 				FuelCell& f = model.fc[k];
@@ -861,6 +1017,8 @@ namespace eps
 				f.startT = (n >= 12) ? st : FC_AMBIENT_F;
 				f.offT = (n >= 12) ? ot : FC_AMBIENT_F;
 				f.offTime = (n >= 12) ? otime : 0.0;
+				f.overheatF = (n >= 14) ? over : 0.0;
+				f.regT = (n >= 14) ? reg : FC_REG_AMBIENT_F;
 				prevFcOn[k] = f.on;
 			}
 			return true;
@@ -879,6 +1037,27 @@ namespace eps
 				tieSwitch[0] = (a != 0);
 				tieSwitch[1] = (b != 0);
 				tieSwitch[2] = (c != 0);
+			}
+			return true;
+		}
+		if (!_strnicmp( line, "CABLES ", 7 ))
+		{
+			const char* p = line + 7;
+			for (int k = 0; (k < BRANCH_COUNT) && (*p != '\0'); k++)
+			{
+				double t = AMBIENT_C;
+				int flags = 0;
+				int used = 0;
+				if (sscanf_s( p, "%lf:%d%n", &t, &flags, &used ) < 2) break;
+				p += used;
+				while (*p == ' ') p++;
+				Branch& b = model.br[k];
+				b.tempC = (t < AMBIENT_C) ? AMBIENT_C : t;
+				b.rTemp = 1.0 + (COPPER_ALPHA * (b.tempC - AMBIENT_C));
+				b.smoke = (flags / 100) != 0;
+				b.fire = ((flags / 10) % 10) != 0;
+				b.burnt = (flags % 10) != 0;
+				if (b.burnt) b.closed = false;
 			}
 			return true;
 		}

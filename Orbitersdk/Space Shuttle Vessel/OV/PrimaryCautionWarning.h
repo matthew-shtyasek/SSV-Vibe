@@ -144,6 +144,7 @@ class PrimaryCautionWarning:public AtlantisSubsystem
 		 **/
 		void HandleTimeAccel( const bool BackupCW_A, const bool BackupCW_B );
 
+		bool logPRI = false, logBU = false, logSM = false;// the alarms of the last step (for the log of the flight)
 		bool oldPRI;
 		bool oldBU;
 		bool oldSM;

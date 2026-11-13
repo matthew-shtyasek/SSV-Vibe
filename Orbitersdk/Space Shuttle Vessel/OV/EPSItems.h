@@ -49,6 +49,13 @@ namespace epsitems
 		return PH_ORBIT;
 	}
 
+	/**
+	 * The avionics that works only on the ascent and on the entry (the controllers of the main engines, the drivers of the thrust vector control and of the aerosurfaces, the master events
+	 * controllers, the air data and the landing aids), [W] by phase. The ascent is calibrated to the 26.7 kW of the whole vehicle at the liftoff (PLAN 16.1; 5 GPCs in RUN and all the MDMs on give
+	 * 17.7 kW without it); the entry to 1.5 times the power of the orbit (2 GPCs, 15.8 kW), the lower end of the "1.5 to 2 times" [E]; the other two phases are in between [E].
+	 */
+	inline constexpr double PHASE_AVIONICS_W[PH_COUNT] = {8950.0, 4000.0, 0.0, 3000.0, 6000.0};
+
 	enum Rule
 	{
 		R_PHASE = 0,// w[phase]
@@ -145,7 +152,7 @@ namespace epsitems
 
 		// the power of the payloads is not here: the baseline leaves the payload auxiliary power A and B (08140100, 08140200) to be decided, and the draw
 		// is the one of each payload (JSC-12770 Vol. 2: the payload takes the power of the buses PRI PL, SEC PL, AFT PL B and C, AUX PL A and B that the
-		// orbiter offers); it has to be searched payload by payload (PLAN.md)
+		// orbiter offers); it has to be searched payload by payload (docs\eps\PAYLOAD_POWER.md)
 	};
 	inline constexpr int ITEM_COUNT = static_cast<int>(sizeof( ITEMS ) / sizeof( ITEMS[0]));
 

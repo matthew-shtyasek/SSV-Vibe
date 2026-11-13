@@ -37,6 +37,11 @@
 #include <vector>
 
 
+namespace dps
+{
+	class SimpleMDM;
+}
+
 namespace eps
 {
 	class PowerSystem: public AtlantisSubsystem
@@ -51,6 +56,8 @@ namespace eps
 		bool OnParseLine( const char* line ) override;
 
 		const epsmodel::Eps& Model( void ) const {return model;}
+		/** The power [W] that the consumer of that name takes now from its bus (0 when it is off or dropped out); for the tests. */
+		double ConsumerPower( const std::string& name ) const;
 		/** Voltage of a bus [V] (epsmodel::Node). */
 		double BusVoltage( int node ) const {return model.volt[node];}
 		bool ReacOpen( int cell ) const {return reacO2[cell].IsSet() && reacH2[cell].IsSet();}
@@ -61,7 +68,7 @@ namespace eps
 		void FailFuelCell( int cell, int fault );
 
 	private:
-		enum LoadKind {LK_FIXED = 0, LK_APU, LK_REDUNDANT, LK_CIRC, LK_GPC, LK_ITEM};
+		enum LoadKind {LK_FIXED = 0, LK_APU, LK_MDM, LK_CIRC, LK_GPC, LK_ITEM, LK_PHASE};
 
 		struct Consumer
 		{
@@ -89,10 +96,20 @@ namespace eps
 		discsignals::DiscOutPort meterOut[3];// panel F9: AC volts, DC volts, DC amps (0 to 5 V of the dial)
 		discsignals::DiscOutPort cwStack[3];// C/W parameters: stack out temperature of each fuel cell (bundle EPS_CW2, lines 3-5)
 		discsignals::DiscOutPort cwPump[3];// C/W parameters: coolant pump of each fuel cell works (bundle EPS_CW2)
+		discsignals::DiscOutPort mainLost[3];// the supply of the electronics of the main bus A, B, C is lost (bundle EPS_MAIN_LOST: the MDMs read it; no line set = supplied)
+		epsmodel::SupplyState supply[3];
+		void UpdateSupplies( double simt, double simdt );
 		double acItemW[3];// [W] the AC equipment of the items that is on, by AC bus
+		static constexpr int MDM_COUNT = 17;// the MDMs of the vehicle (dps::SimpleMDM_*): each takes its power from two power inputs
+		dps::SimpleMDM* mdm[MDM_COUNT] = {};// found at the first step (all the subsystems are made then)
+		int mdmBus[MDM_COUNT * 2];// the main bus (0 = A, 1 = B, 2 = C; -1 none) that each power input of each MDM uses now
+		bool mdmBound = false;// the MDMs are looked up once, at the first step
+		void BindMdms( void );
 		discsignals::DiscInPort gpcPower[5];// GPC POWER 1-5 of the panel O6 (ON)
 		discsignals::DiscInPort gpcHalt[5], gpcRun[5];// GPC MODE 1-5 of the panel O6: HALT, RUN (neither: STBY)
 		bool first;
+		double twoCellOverTime = 0.0;// [s] that the load has been over the limit of two cells with a cell lost
+		bool twoCellOverLogged = false;
 		bool tieSwitch[3];// MN BUS TIE A, B, C
 		double reacClosedTime[3];// [s] a fuel cell without a reactant
 		double pumpLostTime[3];// [s] a fuel cell with no AC power for its pumps
@@ -108,13 +125,15 @@ namespace eps
 		bool prevTripped[epsmodel::MAX_LOADS], prevDropped[epsmodel::MAX_LOADS];
 		bool prevReac[3];// the reactant valves at the last step (log)
 		bool prevFcOn[3], prevAcOn[epsmodel::INVERTER_COUNT], prevLatched[epsmodel::INVERTER_COUNT];
-		bool prevUndervolts, prevSmAlert, prevAcVoltage[3], prevAcOverload[3];
+		bool prevCableSmoke[epsmodel::BRANCH_COUNT] = {}, prevCableFire[epsmodel::BRANCH_COUNT] = {}, prevCableBurnt[epsmodel::BRANCH_COUNT] = {};
+		bool prevUndervolts, prevSmAlert, prevAcVoltage[3], prevAcOverload[3], prevConverged;
 		bool prevBr[epsmodel::BRANCH_COUNT];
 
 		void BuildConsumers( void );
 		void ReadSwitches( double simt );
 		void UpdateConsumers( void );
 		void UpdateFuelCells( double simt, double simdt );
+		void UpdateCables( double simt );
 		void UpdateFaults( double simt, double simdt );
 		void UpdateDependencies( void );
 		void UseReactants( void );

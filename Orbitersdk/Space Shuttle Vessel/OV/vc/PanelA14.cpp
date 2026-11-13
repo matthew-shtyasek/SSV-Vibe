@@ -32,7 +32,7 @@
 
 namespace vc
 {
-	const static char* MESHNAME_PANEL = "SSV\OV\panelA14";
+	const static char* MESHNAME_PANEL = "SSV\\OV\\panelA14";
 	// the frame of the mesh is the one of the panels A6U and A7A3 (a plane tilted like theirs); the panel is above A6U, left of the display A134 [E]
 	constexpr VECTOR3 OFFSET_PANEL = {0.18, 2.891, 12.272};
 	constexpr double PANEL_W = 0.34, PANEL_H = 0.22;// [m]

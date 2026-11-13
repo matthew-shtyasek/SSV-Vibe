@@ -78,6 +78,37 @@ namespace epsmodel
 	inline constexpr double FC_COOLANT_HEAT_F = 60.0;// [F] [E] the stack heats up by this much in the dead time of a lost coolant pump
 	inline constexpr double FC_PURGE_ALERT = 0.5;// [V] a purge is needed when the voltage is this much below the predicted
 
+	// ---- the heat of a fuel cell (physics): what is not electricity is heat, Q = I (N Vtn - V); the stack has a heat capacity and a coolant loop of a given conductance. The numbers that the manual gives
+	// are kept (the stack holds 204 F, a lost coolant pump heats it by 60 F in 6 minutes, 187 F after the warm-up); the heat capacity and the conductance come from them, not from a timer
+	inline constexpr int FC_SERIES_CELLS = 32;// [E] cells of a substack in series (36.5 V with no load over 32 cells: 1.14 V a cell)
+	inline constexpr double FC_CELL_TN_V = 1.48;// [V] thermoneutral voltage of a hydrogen and oxygen cell (higher heating value of hydrogen)
+	inline constexpr double FC_REF_AMPS = 234.0, FC_REF_VOLTS = 29.9;// 7 kW of the table of JSC 2.4.2
+	inline constexpr double FC_REF_HEAT_W = FC_REF_AMPS * ((FC_SERIES_CELLS * FC_CELL_TN_V) - FC_REF_VOLTS);// [W] heat of a cell at 7 kW
+	inline constexpr double F_PER_K = 1.8;
+	inline constexpr double FC_HEAT_CAP = FC_REF_HEAT_W * FC_COOLANT_DEAD_TIME / (FC_COOLANT_HEAT_F / F_PER_K);// [J/K] a lost coolant pump heats the stack by 60 F in 6 minutes at that heat (JSC 2.4.10)
+	inline constexpr double FC_HX_CONDUCTANCE = FC_HEAT_CAP / FC_STACK_TAU;// [W/K] the coolant loop at full flow (the time constant of the warm-up of the stack)
+	inline constexpr double FC_STACK_LIMIT_F = FC_STACK_F + FC_COOLANT_HEAT_F;// [F] the design temperature: "the cell exceeds its design temperature in 6 minutes" (JSC 2.4.10)
+	// the dual gas regulator: the gas that flows through it (in proportion to the current) cools it by its expansion, the structure warms it; above the current of 350 A (10 kW) it ends below the freezing
+	// point and freezes (JSC 2.4.5); the time constant is fitted to the 12 kW for 15 minutes of the manual
+	inline constexpr double FC_REG_AMBIENT_F = 90.0;// [F] [E] temperature of the regulator with no flow
+	inline constexpr double FC_REG_FREEZE_F = 32.0;// [F]
+	inline constexpr double FC_REG_TAU = 600.0;// [s] [E]
+
+	// ---- the heat of the conductors (physics): I^2 R heats a conductor of copper, which loses the heat to the air; the resistance grows with the temperature. The cross sections come from the
+	// resistances of the model and the lengths; both are estimates [E] (the wiring is not published)
+	inline constexpr double COPPER_RHO = 1.72e-8;// [ohm m] at 20 C
+	inline constexpr double COPPER_ALPHA = 0.00393;// [1/K]
+	inline constexpr double COPPER_DENSITY = 8960.0;// [kg/m^3]
+	inline constexpr double COPPER_CP = 385.0;// [J/kg/K]
+	inline constexpr double AMBIENT_C = 25.0;// [C] [E] the air of the bays; the resistances of the model are the ones of the cold cable at this temperature
+	inline constexpr double CABLE_H = 8.0;// [W/m^2/K] [E] a cable in a bundle in a bay (convection and radiation to the structure)
+	inline constexpr double CABLE_INSULATION_M = 0.003;// [m] [E] added to the diameter of the conductor
+	inline constexpr double WIRE_SMOKE_C = 250.0;// [C] [E] the insulation (PTFE and polyimide) starts to give off the particles that the smoke detectors sense
+	inline constexpr double WIRE_FIRE_C = 450.0;// [C] [E] the insulation burns
+	inline constexpr double WIRE_OPEN_C = 800.0;// [C] [E] the conductor or the contact is burnt through: the circuit opens
+	inline constexpr double WIRE_MAX_C = 1500.0;// [C] the iteration of the temperature does not look above
+	inline constexpr double LEN_FC_MAIN = 10.0, LEN_ESS_FC = 8.0, LEN_TIE = 4.0;// [m] [E] of the cables
+
 	// ---- the network
 	enum Node {N_FC1 = 0, N_FC2, N_FC3, N_MNA, N_MNB, N_MNC, N_ESS1BC, N_ESS2CA, N_ESS3AB, NODE_COUNT};
 	enum BranchId
@@ -99,6 +130,9 @@ namespace epsmodel
 	inline constexpr double DIODE_SOFT = 0.003;// [V] the diode turns on smoothly (softplus): the iteration needs a slope; the leakage of a bus that only diodes feed shows as an offset of about 15 mV
 
 	inline constexpr int MAX_LOADS = 192;
+	inline constexpr double PTC_SHIFT_START = 10.0;// [S] shift of the diagonal at the start of the pseudo-transient iteration (the capacitance of the buses over the time step)
+	inline constexpr double PTC_SHIFT_MIN = 1.0e-9;// [S] smallest shift: the iteration ends as Newton's
+	inline constexpr int PTC_ITERATIONS = 400;// steps of the pseudo-transient iteration at most
 	inline constexpr double CONVERGED_NORM = 0.02;// [A] residual of the node currents that counts as a solution
 	inline constexpr int MAX_SUBSTEPS = 40;// events inside one step: the rest of the step is taken in one piece after them
 	inline constexpr double MIN_SUBSTEP = 1.0e-6;// [s]
@@ -125,7 +159,7 @@ namespace epsmodel
 	inline constexpr double PROTECT_SIZES[] = {1.0, 2.0, 3.0, 5.0, 7.5, 10.0, 15.0, 20.0, 25.0, 35.0, 50.0, 75.0, 100.0, 150.0};// [A] (fuses of 1, 2, 3, 7.5, 50 A and the breakers of the IOA analyses)
 	inline constexpr double MOTOR_INRUSH_K = 4.0;// the starting current of a motor over its steady one
 	inline constexpr double MOTOR_INRUSH_TAU = 0.3;// [s]
-	inline constexpr double FEED_DROP_V = 0.4;// [V] drop of the cable, connectors and contacts of the feeder of a load at its design current
+	inline constexpr double FEED_DROP_V = 1.4;// [V] drop of the cable, connectors and contacts of the feeder of a load at its design current (the line losses of the orbiter are 5 percent of the energy of the loads: Spacelab 1, NTRS 19760025144, 193 of 3527 kWh)
 	inline constexpr double FEED_DESIGN_V = 28.0;// [V]
 	inline constexpr double INRUSH_SUBSTEP = 0.05;// [s] while a starting current decays the step of the solution is not longer
 	inline constexpr double INRUSH_END = 5.0;// the starting current counts until this many time constants
@@ -134,6 +168,43 @@ namespace epsmodel
 	inline constexpr double LOAD_HOLD = 0.05;// [s] the capacitors keep the load for this time below the minimum voltage
 	inline constexpr double LOAD_RESTART_DELAY = 1.0;// [s] the load comes back after this time above the restart voltage
 	inline constexpr double LOAD_RESTART_MARGIN = 1.5;// [V] above the minimum voltage
+
+	/**
+	 * The supply of the electronics from a main bus, as a consumer with two supplies sees it (an MDM is powered by two main buses, each GPC by three, COM 2.6): the supply is lost
+	 * when the voltage of the bus stays under BUS_MIN_V for LOAD_HOLD, and is back after LOAD_RESTART_DELAY above BUS_MIN_V + LOAD_RESTART_MARGIN.
+	 */
+	struct SupplyState
+	{
+		bool lost = false;
+		double underTime = 0.0, restartTime = 0.0;// [s]
+	};
+
+	inline void SupplyStep( SupplyState& st, double volt, double dt )
+	{
+		if (!st.lost)
+		{
+			if (volt < BUS_MIN_V)
+			{
+				st.underTime += dt;
+				if (st.underTime >= LOAD_HOLD)
+				{
+					st.lost = true;
+					st.restartTime = 0.0;
+				}
+			}
+			else st.underTime = 0.0;
+		}
+		else if (volt >= (BUS_MIN_V + LOAD_RESTART_MARGIN))
+		{
+			st.restartTime += dt;
+			if (st.restartTime >= LOAD_RESTART_DELAY)
+			{
+				st.lost = false;
+				st.underTime = 0.0;
+			}
+		}
+		else st.restartTime = 0.0;
+	}
 
 	// inverters
 	inline constexpr double INV_VOUT = 118.0;// [V] 117 +3 -1: the middle of the range
@@ -185,6 +256,8 @@ namespace epsmodel
 		double startT = FC_AMBIENT_F;// [F] stack out temperature at the start of the cell (a cell that was stopped a little ago is still warm)
 		double offT = FC_AMBIENT_F;// [F] stack out temperature at the stop
 		double offTime = 0.0;// [s] since the stop
+		double overheatF = 0.0;// [F] the stack is this much above the set point of the coolant loop (the heat that the loop cannot take away)
+		double regT = FC_REG_AMBIENT_F;// [F] temperature of the dual gas regulator
 	};
 
 	inline double Degradation( const FuelCell& fc )
@@ -197,7 +270,7 @@ namespace epsmodel
 	inline double FcStackTemp( const FuelCell& fc )
 	{
 		if (!fc.on) return FC_AMBIENT_F + ((fc.offT - FC_AMBIENT_F) * exp( -fc.offTime / FC_COOL_TAU ));
-		double t = FC_STACK_F - ((FC_STACK_F - fc.startT) * exp( -fc.runTime / FC_STACK_TAU ));
+		double t = FC_STACK_F - ((FC_STACK_F - fc.startT) * exp( -fc.runTime / FC_STACK_TAU )) + fc.overheatF;
 		if (fc.fault == FC_FAULT_COOLANT) t += FC_COOLANT_HEAT_F * (fc.faultTime / FC_COOLANT_DEAD_TIME);
 		return t;
 	}
@@ -206,6 +279,7 @@ namespace epsmodel
 	inline void FcStart( FuelCell& fc )
 	{
 		fc.startT = FcStackTemp( fc );
+		fc.overheatF = 0.0;
 		fc.on = true;
 		fc.runTime = 0.0;
 	}
@@ -214,6 +288,7 @@ namespace epsmodel
 	inline void FcStop( FuelCell& fc )
 	{
 		fc.offT = FcStackTemp( fc );
+		fc.overheatF = 0.0;
 		fc.offTime = 0.0;
 		fc.on = false;
 		fc.runTime = 0.0;
@@ -276,6 +351,25 @@ namespace epsmodel
 		return FcVoltage( fc, i ) * i;
 	}
 
+	/** Heat that a cell makes at a current [W]: the energy of the reaction that does not come out as electricity. */
+	inline double FcWasteHeat( const FuelCell& fc, double i )
+	{
+		return i * ((FC_SERIES_CELLS * FC_CELL_TN_V) - FcVoltage( fc, i ));
+	}
+
+	/** Temperature [F] that the stack ends at with a current: the coolant loop holds the set point while it can take the heat away, above that the stack follows the heat that it cannot. */
+	inline double FcStackSteadyTemp( const FuelCell& fc, double i )
+	{
+		const double t = FC_COOLANT_IN_F + (F_PER_K * FcWasteHeat( fc, i ) / FC_HX_CONDUCTANCE);
+		return (t > FC_STACK_F) ? t : FC_STACK_F;
+	}
+
+	/** Temperature [F] that the dual gas regulator ends at with a current: the freezing point at the current of 10 kW, no flow: the temperature of its surroundings. */
+	inline double FcRegulatorSteadyTemp( double i )
+	{
+		return FC_REG_AMBIENT_F - ((FC_REG_AMBIENT_F - FC_REG_FREEZE_F) * (i / FC_NOMINAL_MAX_I));
+	}
+
 	/** The voltage is this much below the one of a cell just purged: a purge is needed (the measure of JSC 2.3.3). */
 	inline bool FcNeedsPurge( const FuelCell& fc )
 	{
@@ -291,7 +385,54 @@ namespace epsmodel
 		bool diode;// the current goes only from a to b, above vf
 		double vf;
 		double current;// result of the last step, from a to b [A]
+		bool thermal = false;// a cable that heats (not the device with a given resistance, like the RPC)
+		double tempC = AMBIENT_C;// [C] of the conductor
+		double rTemp = 1.0;// factor of the resistance for the temperature
+		double heatCap = 1.0;// [J/K]
+		double cooling = 1.0;// [W/K]
+		bool smoke = false, fire = false, burnt = false;
 	};
+
+	/** The cross section of a copper conductor of this resistance and length [m], its heat capacity and its cooling by the air (length 0: a device of a given resistance, nothing heats). */
+	inline void CableSetup( Branch& b, double len )
+	{
+		b.thermal = (len > 0.0);
+		if (!b.thermal) return;
+		const double area = COPPER_RHO * len / b.r;// [m^2]
+		const double diameter = 2.0 * sqrt( area / 3.14159265358979 );
+		b.heatCap = COPPER_DENSITY * area * len * COPPER_CP;
+		b.cooling = CABLE_H * 3.14159265358979 * (diameter + CABLE_INSULATION_M) * len;
+	}
+
+	/**
+	 * The conductor of a branch for a step: C dT/dt = I^2 R0 (1 + a (T - ambient)) - G (T - ambient) is linear in T, so it has an exact solution for a current that is constant in the step (it grows
+	 * without bound if the heat of the current outruns the cooling: the runaway). The insulation smokes, burns, and the circuit opens when the conductor burns through.
+	 */
+	inline void CableStep( Branch& b, double dt )
+	{
+		if (!b.thermal) return;
+		const double i2 = b.closed ? (b.current * b.current) : 0.0;
+		const double r0 = b.r * b.tol;
+		const double a = b.cooling - (i2 * r0 * COPPER_ALPHA);// [W/K] net cooling
+		const double heat = i2 * r0;// [W] at the ambient temperature
+		double theta = b.tempC - AMBIENT_C;// [K]
+		if (fabs( a ) < 1.0e-9) theta += heat * dt / b.heatCap;
+		else
+		{
+			const double thetaInf = heat / a;
+			theta = thetaInf + ((theta - thetaInf) * exp( -a * dt / b.heatCap ));
+		}
+		const double t = AMBIENT_C + theta;
+		b.tempC = (t > WIRE_MAX_C) ? WIRE_MAX_C : ((t < AMBIENT_C) ? AMBIENT_C : t);
+		b.rTemp = 1.0 + (COPPER_ALPHA * (b.tempC - AMBIENT_C));
+		b.smoke = b.smoke || (b.tempC >= WIRE_SMOKE_C);
+		b.fire = b.fire || (b.tempC >= WIRE_FIRE_C);
+		if (b.tempC >= WIRE_OPEN_C)
+		{
+			b.burnt = true;
+			b.closed = false;
+		}
+	}
 
 	struct Load
 	{
@@ -367,6 +508,8 @@ namespace epsmodel
 				f.o2Used = f.h2Used = f.waterMade = 0.0;
 				f.fault = FC_FAULT_NONE;
 				f.faultTime = 0.0;
+				f.overheatF = 0.0;
+				f.regT = FC_REG_AMBIENT_F;
 			}
 			for (int k = 0; k < BRANCH_COUNT; k++)
 			{
@@ -375,6 +518,9 @@ namespace epsmodel
 				br[k].diode = false;
 				br[k].vf = 0.0;
 				br[k].current = 0.0;
+				br[k].tempC = AMBIENT_C;
+				br[k].rTemp = 1.0;
+				br[k].smoke = br[k].fire = br[k].burnt = false;
 			}
 			for (int k = 0; k < 3; k++)
 			{
@@ -595,7 +741,7 @@ namespace epsmodel
 			for (int k = 0; k < BRANCH_COUNT; k++)
 			{
 				if (!br[k].closed) continue;
-				p += br[k].current * br[k].current * br[k].r * br[k].tol;
+				p += br[k].current * br[k].current * br[k].r * br[k].tol * br[k].rTemp;
 				if (br[k].diode) p += fabs( br[k].current ) * br[k].vf;
 			}
 			return p;
@@ -626,6 +772,20 @@ namespace epsmodel
 	private:
 		int loadCount;
 
+		/** Length of the cable of a branch [m] (0: a device of a given resistance, no heating of a conductor). */
+		static double BranchWireLength( int k )
+		{
+			if (k < BR_TIE_AB) return LEN_FC_MAIN;
+			if (k < BR_ESS_FC) return LEN_TIE;
+			if (k < BR_ESS_MN) return LEN_ESS_FC;
+			return 0.0;
+		}
+
+		void SetBranchThermal( int k )
+		{
+			CableSetup( br[k], BranchWireLength( k ) );
+		}
+
 		void SetBranch( int k, int a, int b, double r, bool diode, double vf )
 		{
 			br[k].a = a;
@@ -633,6 +793,7 @@ namespace epsmodel
 			br[k].r = r;
 			br[k].diode = diode;
 			br[k].vf = vf;
+			SetBranchThermal( k );
 		}
 
 		static void SetAcDefaults( AcBus& a )
@@ -652,7 +813,7 @@ namespace epsmodel
 		static double BranchCurrent( const Branch& b, double va, double vb )
 		{
 			if (!b.closed) return 0.0;
-			const double r = b.r * b.tol;
+			const double r = b.r * b.tol * b.rTemp;
 			if (!b.diode) return (va - vb) / r;
 			const double d = va - vb - b.vf;
 			const double x = d / DIODE_SOFT;
@@ -773,31 +934,62 @@ namespace epsmodel
 			return true;
 		}
 
-		/** Newton iteration from the voltages in v (secant Jacobian of the loads, full step first and then halves); returns the largest residual [A]. */
-		double Newton( double* v ) const
+		/** Jacobian of the node currents at v: the branches by differences, the cells and the loads by their slopes (the secant for a load), and the regularisation. */
+		void Jacobian( double* v, double J[NODE_COUNT][NODE_COUNT] ) const
 		{
-			double f[NODE_COUNT], f0[NODE_COUNT], f2[NODE_COUNT], J[NODE_COUNT][NODE_COUNT], dx[NODE_COUNT], vt[NODE_COUNT];
+			double f0[NODE_COUNT], f2[NODE_COUNT];
+			Residual( v, f0, false );
+			for (int j = 0; j < NODE_COUNT; j++)
+			{
+				const double h = 1.0e-5;
+				const double keep = v[j];
+				v[j] = keep + h;
+				Residual( v, f2, false );
+				v[j] = keep;
+				for (int i = 0; i < NODE_COUNT; i++) J[i][j] = (f2[i] - f0[i]) / h;
+			}
+			for (int k = 0; k < 3; k++) J[N_FC1 + k][N_FC1 + k] += FcSlope( fc[k], v[N_FC1 + k] );
+			for (int k = 0; k < loadCount; k++) J[load[k].node][load[k].node] += LoadSlope( load[k], v[load[k].node] );
+			for (int n = 0; n < NODE_COUNT; n++) J[n][n] += J_REG;
+		}
+
+		/**
+		 * Newton iteration from the voltages in v (secant Jacobian of the loads, full step first and then halves); returns the largest residual [A].
+		 * With shiftCap > 0 it is the pseudo-transient iteration instead: the diagonal of the Jacobian gets a shift (the capacitance of the buses over the time step), which
+		 * follows the residual down (the steps are taken as the buses would move, a bus that nothing feeds falls to zero, a bus that a source feeds rises to it) and goes to
+		 * nothing at the end, so that the last steps are Newton's.
+		 */
+		double Newton( double* v, double shiftCap = 0.0 ) const
+		{
+			double f[NODE_COUNT], f2[NODE_COUNT], J[NODE_COUNT][NODE_COUNT], dx[NODE_COUNT], vt[NODE_COUNT];
 			for (int n = 0; n < NODE_COUNT; n++) v[n] = (v[n] > V_MAX) ? V_MAX : ((v[n] < 0.0) ? 0.0 : v[n]);
 			Residual( v, f );
 			double norm = Norm( f );
-			for (int it = 0; it < 100; it++)
+			double shift = shiftCap;
+			const int maxIt = (shiftCap > 0.0) ? PTC_ITERATIONS : 100;
+			for (int it = 0; it < maxIt; it++)
 			{
 				if (norm < 1.0e-7) break;
-				Residual( v, f0, false );
-				for (int j = 0; j < NODE_COUNT; j++)
-				{
-					const double h = 1.0e-5;
-					const double keep = v[j];
-					v[j] = keep + h;
-					Residual( v, f2, false );
-					v[j] = keep;
-					for (int i = 0; i < NODE_COUNT; i++) J[i][j] = (f2[i] - f0[i]) / h;
-				}
-				for (int k = 0; k < 3; k++) J[N_FC1 + k][N_FC1 + k] += FcSlope( fc[k], v[N_FC1 + k] );
-				for (int k = 0; k < loadCount; k++) J[load[k].node][load[k].node] += LoadSlope( load[k], v[load[k].node] );
-				for (int n = 0; n < NODE_COUNT; n++) J[n][n] += J_REG;
+				Jacobian( v, J );
+				for (int n = 0; n < NODE_COUNT; n++) J[n][n] += shift;
 				for (int i = 0; i < NODE_COUNT; i++) dx[i] = -f[i];
 				if (!LinearSolve( J, dx )) break;
+				if (shiftCap > 0.0)
+				{
+					// pseudo-time: every step is taken, a step that makes the residual larger only makes the time step smaller
+					for (int i = 0; i < NODE_COUNT; i++) vt[i] = fmin( V_MAX, fmax( 0.0, v[i] + dx[i] ) );
+					Residual( vt, f2 );
+					const double n2 = Norm( f2 );
+					shift = (n2 < norm) ? (shift * (n2 / norm)) : fmin( shiftCap, shift * 4.0 );
+					if (shift < PTC_SHIFT_MIN) shift = PTC_SHIFT_MIN;
+					for (int i = 0; i < NODE_COUNT; i++)
+					{
+						v[i] = vt[i];
+						f[i] = f2[i];
+					}
+					norm = n2;
+					continue;
+				}
 				// the full step first (a bus with no source goes to zero in one step: a constant power load has a residual that grows on the way)
 				double step = 1.0;
 				bool better = false;
@@ -831,7 +1023,8 @@ namespace epsmodel
 		/** Solves the node voltages: from the last solution first, then from other starts (after a switch or a fault the last one can be far); true if it converged. */
 		bool Solve( void )
 		{
-			static const double STARTS[] = {-1.0, 30.0, 0.0, 22.0, 36.0};// -1: the last solution
+			// the starts: the last solution (-1) and uniform voltages
+			static const double STARTS[] = {-1.0, 30.0, 0.0, 22.0, 36.0};
 			double best[NODE_COUNT];
 			double bestNorm = 1.0e30;
 			for (const double st : STARTS)
@@ -866,6 +1059,22 @@ namespace epsmodel
 				{
 					bestNorm = norm;
 					for (int n = 0; n < NODE_COUNT; n++) best[n] = v[n];
+				}
+			}
+			if (bestNorm >= 1.0e-4)
+			{
+				// still nothing (a bus fed by nothing above the voltage of its last source, a cell at its current limit): the pseudo-transient iteration from the last state
+				// and from the dead network (everything at zero, the cells raise the buses)
+				for (int from = 0; from < 2 && bestNorm >= 1.0e-4; from++)
+				{
+					double v[NODE_COUNT];
+					for (int n = 0; n < NODE_COUNT; n++) v[n] = (from == 0) ? volt[n] : 0.0;
+					const double norm = Newton( v, PTC_SHIFT_START );
+					if (norm < bestNorm)
+					{
+						bestNorm = norm;
+						for (int n = 0; n < NODE_COUNT; n++) best[n] = v[n];
+					}
 				}
 			}
 			for (int n = 0; n < NODE_COUNT; n++) volt[n] = best[n];
@@ -953,12 +1162,18 @@ namespace epsmodel
 				if (f.on) f.runTime += dt;
 				else f.offTime += dt;
 				if (f.on && (f.fault != FC_FAULT_NONE)) f.faultTime += dt;
+				// the heat of the stack and the temperature of the regulator follow the current of the step (first order, exact for the step)
+				const double tIn = f.on ? (FcStackSteadyTemp( f, f.current ) - FC_STACK_F) : 0.0;
+				f.overheatF += (tIn - f.overheatF) * (1.0 - exp( -dt / FC_STACK_TAU ));
+				const double regT = f.on ? FcRegulatorSteadyTemp( f.current ) : FC_REG_AMBIENT_F;
+				f.regT += (regT - f.regT) * (1.0 - exp( -dt / FC_REG_TAU ));
 				f.ampHours += f.current * dt / 3600.0;
 				f.o2Used += f.current * FC_O2_PER_AMP * dt / 3600.0;
 				f.h2Used += f.current * FC_H2_PER_AMP * dt / 3600.0;
 				f.waterMade += f.current * (FC_O2_PER_AMP + FC_H2_PER_AMP) * dt / 3600.0;
 			}
 			for (int k = 0; k < BRANCH_COUNT; k++) br[k].current = BranchCurrent( br[k], volt[br[k].a], volt[br[k].b] );
+			for (int k = 0; k < BRANCH_COUNT; k++) CableStep( br[k], dt );
 			// loads: current, protection device, brownout of the electronics
 			for (int k = 0; k < loadCount; k++)
 			{

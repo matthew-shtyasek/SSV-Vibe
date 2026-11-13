@@ -719,11 +719,11 @@ void PrimaryCautionWarning::MasterAlarmToneLogic( unsigned int side, bool Power_
 	return;
 }
 
-/** True if the main bus (0 = A, 1 = B, 2 = C) of the electrical power system has power; true if the system does not exist. */
-static bool BusLive( Atlantis* sts, int bus )
+/** True if the bus (a node of the electrical power system) has power; true if the system does not exist. */
+static bool BusLive( Atlantis* sts, int node )
 {
 	const eps::PowerSystem* ps = sts->GetPowerSystem();
-	return (ps == NULL) || ps->BusPowered( epsmodel::N_MNA + bus );
+	return (ps == NULL) || ps->BusPowered( node );
 }
 
 void PrimaryCautionWarning::OnPreStep( double simt, double simdt, double mjd )
@@ -733,9 +733,10 @@ void PrimaryCautionWarning::OnPreStep( double simt, double simdt, double mjd )
 
 	//// power
 	// (simplified) PS outputs
-	// the supplies need their main bus (A: MNA, B: MNB [E]); with no power on the bus the system is dead: no lamps, no tones (the electrical power system of the vessel decides)
-	bool PS_A = CW_POWER_A && BusLive( STS(), 0 );
-	bool PS_B = CW_POWER_B && BusLive( STS(), 1 );
+	// the supplies need their essential bus (C&W A: ESS 1BC through the cb C&W A of the panel O13, C&W B: ESS 2CA; Crew Training C&W USA006019, 4.4.3): the loss of a main bus does not touch
+	// them; with no power on the bus the system is dead (a lost supply A lights all the lamps of the panel F7, as in the loop below; the electrical power system of the vessel decides)
+	bool PS_A = CW_POWER_A && BusLive( STS(), epsmodel::N_ESS1BC );
+	bool PS_B = CW_POWER_B && BusLive( STS(), epsmodel::N_ESS2CA );
 
 
 	// save OLIs for usage in data output
@@ -1121,10 +1122,12 @@ void PrimaryCautionWarning::OnPreStep( double simt, double simdt, double mjd )
 			if (AnnunciatorData && ena) cwlight[addr] = true;
 		}
 	}
+	const bool annunciatorsPowered = BusLive( STS(), epsmodel::N_ESS1BC );
 	for (unsigned int i = 0; i < 40; i++)
 	{
 		bool pwr = (i == 7) ? PS_B : PS_A;
-		if (cwlight[i] || (!pwr && (PS_A || PS_B)))// the loss of a supply lights the lamps; with both lost nothing has power to light
+		// the loss of a supply lights the lamps; with both lost nothing has power to light; the lamps of the panel F7 themselves are powered from ESS 1BC: without it they are dark (USA006019, 4.4.3)
+		if (annunciatorsPowered && (cwlight[i] || (!pwr && (PS_A || PS_B))))
 			AnnunciatorLightSignals[i].SetLine();
 		else
 			AnnunciatorLightSignals[i].ResetLine();
@@ -1253,6 +1256,17 @@ void PrimaryCautionWarning::OnPreStep( double simt, double simdt, double mjd )
 		// reset SM light
 		SMAlert_ACA2.ResetLine();
 		SMAlert_ACA3.ResetLine();
+	}
+
+	// the rising edges of the alarms go to the log of the flight
+	{
+		const bool pri = bCW_TONE, bu = BackupCW_A || BackupCW_B, sm = bSM_TONE;
+		if (pri && !logPRI) STS()->LogAlarm( "PRI" );
+		if (bu && !logBU) STS()->LogAlarm( "BU" );
+		if (sm && !logSM) STS()->LogAlarm( "SM" );
+		logPRI = pri;
+		logBU = bu;
+		logSM = sm;
 	}
 
 	//// if option enabled, slow down to x1.0 when alarm is triggered

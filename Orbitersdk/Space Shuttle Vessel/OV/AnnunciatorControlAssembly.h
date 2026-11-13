@@ -73,7 +73,8 @@ class AnnunciatorControlAssembly:public AtlantisSubsystem
 {
 	private:
 		short ID;
-		DiscInPort power[2];
+		DiscInPort power[2];// the bus select switch: the first and the second main bus of the assembly
+		DiscInPort lost[2];// the supply of that main bus is lost (EPS_MAIN_LOST)
 		DiscInPort odd[2];
 		DiscInPort even[2];
 		DiscInPort cmd[40];

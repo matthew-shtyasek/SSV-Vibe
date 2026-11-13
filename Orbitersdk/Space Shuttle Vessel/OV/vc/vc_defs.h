@@ -237,6 +237,19 @@ namespace vc {
 	inline constexpr int MDUID_MFD1 = 8;
 	inline constexpr int MDUID_MFD2 = 9;
 	inline constexpr int MDUID_AFD1 = 10;
+	inline constexpr int MDU_COUNT = 11;
+	/** The main bus (0 = A, 1 = B, 2 = C) that feeds each display, by MDUID_*: the breakers R15 CB82 to CB90 (the MDUs of the cockpit) and the CRT units of the IDPs (Systems Handbook Rev F, sheet 7 DPS PWR 1). */
+	inline constexpr int MDU_MAIN_BUS[MDU_COUNT] = {2,// CDR1 (R15 CB88)
+		1,// CDR2 (CB87)
+		0,// PLT1 (CB84)
+		2,// PLT2 (CB89)
+		0,// CRT1 (with the IDP 1)
+		1,// CRT2 (IDP 2)
+		2,// CRT3 (IDP 3)
+		2,// CRT4 (IDP 4)
+		1,// MFD1 (CB86)
+		0,// MFD2 (CB83)
+		2};// AFD1 (CB90)
 };
 
 #endif// ___SPACE_SHUTTLE_VESSEL_VC_DEFINITIONS_H_INCLUDED___

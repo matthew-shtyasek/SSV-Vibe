@@ -67,6 +67,11 @@ void AnnunciatorControlAssembly::Realize( void )
 		output[k].Connect( pBundle, i + 1 );
 	}
 
+	// the main buses of the two positions of the bus select switch (Systems Handbook Rev F, sheet 4.3 ANNUN: ACA 1 from MN B or MN A, ACA 2/3 and ACA 4/5 from MN C or MN B)
+	DiscreteBundle* pLost = BundleManager()->CreateBundle( "EPS_MAIN_LOST", 16 );
+	lost[0].Connect( pLost, (ID == 1) ? 1 : 2 );
+	lost[1].Connect( pLost, (ID == 1) ? 0 : 1 );
+
 	pBundle = BundleManager()->CreateBundle( "ACA", 16 );
 	switch (ID)
 	{
@@ -100,7 +105,8 @@ void AnnunciatorControlAssembly::Realize( void )
 
 void AnnunciatorControlAssembly::OnPreStep( double simt, double simdt, double mjd )
 {
-	if (!power[0].IsSet() && !power[1].IsSet())
+	// the assembly has power from the bus that the switch selects, while that bus has its voltage
+	if (!(power[0].IsSet() && !lost[0].IsSet()) && !(power[1].IsSet() && !lost[1].IsSet()))
 	{
 		// all lights off
 		for (int i = 0; i < 40; i++) output[i].ResetLine();

@@ -54,7 +54,9 @@ class SSVOptions
 	private:
 		double values[settings::COUNT];
 
-		static constexpr const char* USER_FILE = "SSV\Settings.cfg";// in the folder Config
+		static constexpr const char* USER_FILE = "SSV\\Settings.cfg";// in the folder Config
+		// the file that the versions up to 1.17-dev.4 wrote by mistake (the backslash was not escaped): read if there is no file yet
+		static constexpr const char* OLD_USER_FILE = "SSVSettings.cfg";
 
 		void ReadItems( FILEHANDLE cfg )
 		{
@@ -100,7 +102,12 @@ class SSVOptions
 		void LoadUser( void )
 		{
 			FILEHANDLE f = oapiOpenFile( USER_FILE, FILE_IN_ZEROONFAIL, CONFIG );
-			if (f == 0) return;
+			if (f == 0)
+			{
+				f = oapiOpenFile( OLD_USER_FILE, FILE_IN_ZEROONFAIL, CONFIG );
+				if (f == 0) return;
+				oapiWriteLogV( "(SSV_OV) [INFO] Settings: read from Config\\%s (the file of the older versions); the settings MFD saves them to Config\\%s", OLD_USER_FILE, USER_FILE );
+			}
 			ReadItems( f );
 			oapiCloseFile( f, FILE_IN_ZEROONFAIL );
 			return;
@@ -114,7 +121,7 @@ class SSVOptions
 		{
 			FILEHANDLE f = oapiOpenFile( USER_FILE, FILE_OUT, CONFIG );
 			if (f == 0) return false;
-			oapiWriteLine( f, "; User settings of the vessel SSV_OV (written by the settings MFD). The options of Config\Vessels\SSV_OV.cfg are replaced by these." );
+			oapiWriteLine( f, "; User settings of the vessel SSV_OV (written by the settings MFD). The options of Config\\Vessels\\SSV_OV.cfg are replaced by these." );
 			for (int i = 0; i < settings::COUNT; i++)
 			{
 				const settings::Item& it = settings::ITEMS[i];
@@ -142,6 +149,12 @@ class SSVOptions
 		bool FlightDataLog( void ) const
 		{
 			return values[settings::FLIGHT_DATA_LOG] != 0.0;
+		}
+
+		/** @return true if the report of the run is made when the scenario is left (needs the flight data log) */
+		bool FlightReportOnExit( void ) const
+		{
+			return values[settings::FLIGHT_REPORT_ON_EXIT] != 0.0;
 		}
 
 		bool EIUDataRecorder( void ) const
@@ -187,6 +200,11 @@ class SSVOptions
 		bool RMSPayloadMassEffect( void ) const
 		{
 			return values[settings::RMS_PAYLOAD_MASS_EFFECT] != 0.0;
+		}
+
+		bool RMSJointInertia( void ) const
+		{
+			return values[settings::RMS_JOINT_INERTIA] != 0.0;
 		}
 
 		bool RMSReaction( void ) const
