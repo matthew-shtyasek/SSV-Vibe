@@ -1172,7 +1172,8 @@ namespace epsmodel
 		/**
 		 * The electronics that dropped out for low voltage come back when the sources hold them: the restart is tried (the network is solved with the loads back) and kept only if every
 		 * load keeps its voltage. A bus that cannot carry all the loads (a fuel cell that is not warm yet) did drop them, recover, restart them and drop them again, and so on (every lamp
-		 * and display flashing); now it settles with the loads that it can carry (the first half of the list, then the first quarter...) and the others wait for the next try.
+		 * and display flashing); now it settles with the loads that it can carry (the first half of the list, then the first quarter...) and the others wait for the next try. [E] no document
+	 * describes the early connection of a cell: the order of the list is the priority.
 		 */
 		void RestartLoads( const int* idx, int n )
 		{
