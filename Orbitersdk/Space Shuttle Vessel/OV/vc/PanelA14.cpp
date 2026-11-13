@@ -1,8 +1,8 @@
 /****************************************************************************
   This file is part of Space Shuttle Vessel
   Panel A14 definition: the jettison of the port RMS (PYRO PORT RMS ARM, SHLDR, RETENTION LATCHES, RMS LATCHES)
-  The panel is a part of the aft flight deck; its mesh and its texture are made for this project (the levers are the ones of the panel A6U),
-  the place on the wall is estimated [E]: PDRS Overview Workbook, figure 3-8, gives the switches but not the position.
+  The panel is a part of the aft flight deck; its mesh and its texture are made for this project (the levers are the ones of the panel A6U).
+  The place is the port big panel of the lower aft wall, over its black cover of the pyro section (see the comment below).
 
   Space Shuttle Vessel is free software; you can redistribute it and/or
   modify it under the terms of the GNU General Public License as published by
@@ -34,13 +34,15 @@ namespace vc
 {
 	const static char* MESHNAME_PANEL = "SSV\\OV\\panelA14";
 	// The place: the lower part of the aft wall of the flight deck, under the sloped desk of the panels A6 to A8. JSC-12770 vol. 12 (Crew Systems), figure 2.2-3 "equipment and location codes on the aft
-	// flight deck" shows three panels in a row there, A12, A13 and A14, with A11 on the starboard wall and A15 on the port wall. Facing aft the left is the starboard side, so A12 is the starboard one of the three
-	// and A14 the port one (the wall is 1.6 m wide between the walls: 0.53 m for each panel, A14 from -0.80 to -0.27). The height of the row is read from the figure [E].
-	// The mesh lies in the plane z = 0 (the vertical wall, facing forward); its origin is the corner with the lowest x (the texture starts at the highest x, at the left of a crew member who faces aft).
-	constexpr VECTOR3 OFFSET_PANEL = {-0.70, 1.74, 12.49};// the panel (0.34 m) in the middle of its place from -0.80 to -0.27 m
-	constexpr double PANEL_W = 0.34, PANEL_H = 0.2316;// [m]
-	constexpr double LEVER_Y = 0.1196, LEVER_Z = 0.0045;// [m] the axis of the levers: over the plane of the panel
-	constexpr double LEVER_X[6] = {0.30, 0.245, 0.19, 0.135, 0.08, 0.025};
+	// flight deck" shows three panels in a row there, A12, A13 and A14, with A11 on the starboard wall and A15 on the port wall. Facing aft the left is the starboard side, so A14 is the port one of the three.
+	// The pyro section is in the right half of the panel (COM, appendix A, the layout of A14: the toggles to the left, the PYRO PORT RMS section to the right, facing the panel), which is the port edge.
+	// The wall texture (stsvc02.dds, the wall of the group 081_cockpit: u = 0.4430 - 0.1835 x, v = 0.593 + 0.1829 (2.109 - y) for the vertical wall at z = 12.476, from y = 1.584 to 2.109) already carries two big
+	// panels with a black cover: the port one has its cover at x from -0.88 to -0.62 and y from 1.80 to 1.98, and this panel (0.262 x 0.178 m) is laid over the cover. It stands 14 mm in front of the wall.
+	// The mesh lies in the plane z = 0 (facing forward); its origin is the corner with the lowest x (the texture starts at the highest x, at the left of a crew member who faces aft).
+	constexpr VECTOR3 OFFSET_PANEL = {-0.88, 1.80, 12.49};
+	constexpr double PANEL_W = 0.2618, PANEL_H = 0.1783;// [m]
+	constexpr double LEVER_Y = 0.0921, LEVER_Z = 0.0035;// [m] the axis of the levers: over the plane of the panel
+	constexpr double LEVER_X[6] = {0.2310, 0.1887, 0.1463, 0.1040, 0.0616, 0.0193};
 
 
 	PanelA14::PanelA14( Atlantis* _sts ):AtlantisPanel( _sts, "A14" )
