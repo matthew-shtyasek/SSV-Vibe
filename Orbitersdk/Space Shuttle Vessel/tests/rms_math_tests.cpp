@@ -530,6 +530,21 @@ static void test_apu_model( void )
 	CHECK( tpeak > 700.0 );
 	CHECK( tpeak <= PEAK_INJECTOR_F + 1.0 );
 
+	// a destroyed gas generator has no soakback: the temperatures only fall to the ambient
+	{
+		Thermal d = RunningThermal();
+		d.destroyed = true;
+		double prev = d.injector;
+		for (int s = 0; s < 3600; s++)
+		{
+			ThermalStep( d, false, false, 1.0 );
+			CHECK( d.injector <= prev + 1e-9 );
+			prev = d.injector;
+		}
+		CHECK( d.injector < RUN_INJECTOR_F - 100.0 );
+		CHECK( d.soak == 0.0 );
+	}
+
 	// water cooling of the injector: a hot injector gets below the limit in 3.5 minutes at most, and heats up again when the water stops
 	for (int minutes = 1; minutes <= 150; minutes += 7)
 	{

@@ -590,6 +590,11 @@ static void test_total_blackout_leaves_the_vessel_dark_and_dead( void )
 	CHECK( e->MtuPowered() );
 	CHECK( e->EcuPowered( 0 ) && e->EcuPowered( 1 ) && e->EcuPowered( 2 ) );
 	CHECK( tb( epslines::TBL_COOLANT ) );// the pump of the cell 1 runs
+	// the emergency lighting needs no AC power, but an essential bus (COM 2.15): it is lit now
+	constexpr double LIGHT_SETTLE_S = 20.0;
+	s.Set( "CABIN_LTG_SW", CabinLighting::SW_EMERGENCY, true );
+	s.Run( LIGHT_SETTLE_S );
+	CHECK( s.cabinLighting()->GetFloodLevel( CabinLighting::FLOOD_CDR_GLARE ) > 0.5 );
 
 	// the cells are stopped one by one by their levers: the last one takes the vessel with it
 	for (int k = 0; k < 3; k++)
@@ -606,6 +611,8 @@ static void test_total_blackout_leaves_the_vessel_dark_and_dead( void )
 	CHECK( !e->EcuPowered( 0 ) );
 	CHECK( !tb( epslines::TBL_READY ) );// barberpole
 	CHECK( !tb( epslines::TBL_COOLANT ) );
+	s.Run( LIGHT_SETTLE_S );
+	CHECK_NEAR( s.cabinLighting()->GetFloodLevel( CabinLighting::FLOOD_CDR_GLARE ), 0.0, 1.0e-3 );// the emergency lighting has no essential bus
 
 	// no control power: the commands do nothing, the contactors and their talkbacks stay where they were
 	const bool contactorA = e->Model().br[epsmodel::BR_FC_MAIN].closed;
@@ -2218,6 +2225,7 @@ static void test_cabin_lighting_loads_the_electrical_system( void )
 	s.AddSystems();
 	eps::PowerSystem* e = s.AddEPS();
 	s.Realize();
+	for (int k = 0; k < 3; k++) EpsSwitch( s, epslines::SW_ESS_FC + k, true );// the EPS switches are fed by the essential buses: ESS BUS SOURCE FC 1, 2, 3 ON
 	s.Run( FC_SETTLE_S );
 	const double dark = FuelCellCurrent( e );
 	CHECK( dark > 0.0 );

@@ -77,6 +77,7 @@ namespace apumodel
 		double valve = AMBIENT_F;// gas generator valve module temperature [F]
 		double soak = 0.0;// remaining heat of the last run: 1 right after a run, decays with PASSIVE_TAU
 		bool reheat = false;// the injector was cooled with water and is heating up again
+		bool destroyed = false;// the gas generator is destroyed (explosion, fire): no soakback, the wreck only cools
 	};
 
 	/** Temperatures of an APU that is cold for a long time, or that is running. */
@@ -110,6 +111,17 @@ namespace apumodel
 	inline void ThermalStep( Thermal& t, bool running, bool injectorWater, double dt )
 	{
 		if (dt <= 0.0) return;
+
+		if (t.destroyed)
+		{
+			// the soakback is the heat of the gas generator bed that goes into the injector: a destroyed gas generator has none, what is left cools to the ambient
+			t.soak = 0.0;
+			t.reheat = false;
+			t.injector = Relax( t.injector, AMBIENT_F, TAU_SOAK, dt );
+			t.pump = Relax( t.pump, AMBIENT_F, TAU_SOAK, dt );
+			t.valve = Relax( t.valve, AMBIENT_F, TAU_SOAK, dt );
+			return;
+		}
 
 		if (running)
 		{

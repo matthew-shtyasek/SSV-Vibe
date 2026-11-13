@@ -6,6 +6,7 @@
 #include "SSVOptions.h"
 #include "ParameterValues.h"
 #include "vc/AtlantisPanel.h"
+#include "eps/PowerSystem.h"
 #include <DiscreteBundleManager.h>
 
 
@@ -159,7 +160,9 @@ void CabinLighting::OnPostStep( double simt, double simdt, double mjd )
 		meanPanel /= (cabinlight::PNL_COUNT - 1);
 
 		// the emergency lighting puts its fixtures at full bright: left glareshield, orbit station and one floodlight of the middeck
-		const bool emergency = sw[SW_EMERGENCY].IsSet();
+		// the emergency fixtures are fed by "a separate power input from an essential bus" (COM 2.15): no AC power is needed, but with the essential buses dead they are dark
+		const eps::PowerSystem* ps = STS()->GetPowerSystem();
+		const bool emergency = sw[SW_EMERGENCY].IsSet() && ((ps == NULL) || ps->AnyEssentialBusPowered());
 		target[FLOOD_CDR_GLARE] = lightmath::EmergencyLevel( target[FLOOD_CDR_GLARE], emergency );
 		target[FLOOD_OS] = lightmath::EmergencyLevel( target[FLOOD_OS], emergency );
 		target[FLOOD_MID_FWD] = lightmath::EmergencyLevel( target[FLOOD_MID_FWD], emergency );

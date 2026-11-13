@@ -329,9 +329,9 @@ namespace eps
 			first = false;
 		}
 		static const char* CELL[3] = {"A", "B", "C"};
-		// the contactors and the relays of the inverters are moved by the control buses, which are fed from the main and the essential buses: with none of them alive a switch does nothing
-		// (the momentary command is lost, the contactor and its talkback stay where they were)
-		const bool control = AnyDcBusPowered();
+		// the EPS switches are fed by the essential buses (COM 2.8: "essential buses supply power to switches that are necessary to restore power to a failed main DC or AC bus"): with none of them alive
+		// a switch does nothing (the momentary command is lost, the contactor and its talkback stay where they were)
+		const bool control = AnyEssentialBusPowered();
 		for (int k = 0; k < 3; k++)
 		{
 			if (Edge( SW_FCBUS_ON + k ))

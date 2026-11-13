@@ -207,6 +207,7 @@ void APU::Fail( const char* reason, FailMode mode, bool collateral )
 	APUSpeed[1] = 0.0;
 	FuelPress[1] = 0.0;
 	HydraulicPressure[1] = 0.0;
+	th.destroyed = (mode != FAIL_SEIZED);// an exploded or burnt gas generator has no soakback (the seized one is intact)
 	oapiWriteLogV( "(SSV_OV) [WARNING] APU %d is destroyed (%s): %s", ID, (mode == FAIL_EXPLOSION) ? "explosion" : ((mode == FAIL_FIRE) ? "fire" : "seized"), reason );
 	if (mode != FAIL_SEIZED)
 	{
@@ -703,7 +704,7 @@ void APU::OnSaveState(FILEHANDLE scn) const
 		oapiWriteScenario_string( scn, "Bay", text );
 	}
 	if (overspeedShutdown) oapiWriteScenario_int( scn, "Overspeed", 1 );
-	if (failed) oapiWriteScenario_int( scn, "Failed", 1 );
+	if (failed) oapiWriteScenario_int( scn, "Failed", th.destroyed ? 1 : 0 );
 	if (failure != 0) oapiWriteScenario_int( scn, "Failure", failure );
 }
 
@@ -808,7 +809,10 @@ bool APU::OnParseLine(const char *line)
 	}
 	else if (!_strnicmp( line, "Failed", 6 ))
 	{
+		int destroyed = 1;// the old files have no value: destroyed
+		sscanf_s( line + 6, "%d", &destroyed );
 		failed = true;
+		th.destroyed = (destroyed != 0);
 		return true;
 	}
 	else if (!_strnicmp( line, "Failure", 7 ))

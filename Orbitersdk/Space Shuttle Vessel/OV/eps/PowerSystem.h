@@ -71,6 +71,9 @@ namespace eps
 				if (BusPowered( n )) return true;
 			return false;
 		}
+		/** An essential bus has power: it feeds the EPS switches, the GPC switches, the C/W, the emergency lighting, the audio panel and the master timing unit (COM 2.8: "essential buses supply power to switches that are
+		 *  necessary to restore power to a failed main DC or AC bus and to essential electrical loads"). */
+		bool AnyEssentialBusPowered( void ) const {return BusPowered( epsmodel::N_ESS1BC ) || BusPowered( epsmodel::N_ESS2CA ) || BusPowered( epsmodel::N_ESS3AB );}
 		/** The master timing unit is powered by ESS 1BC (the cb MTU A) and by ESS 2CA (the cb MTU B): either of them keeps it (COM 2.6). */
 		bool MtuPowered( void ) const {return BusPowered( epsmodel::N_ESS1BC ) || BusPowered( epsmodel::N_ESS2CA );}
 		/** The electronics unit of a fuel cell (0-2) has power: its essential bus (ESS 1BC, 2CA, 3AB for the cells 1, 2, 3 [E]); without it the cell runs but cannot be started, stopped or read (COM 2.8). */

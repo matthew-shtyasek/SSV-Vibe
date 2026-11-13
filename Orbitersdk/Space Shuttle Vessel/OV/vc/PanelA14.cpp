@@ -33,12 +33,11 @@
 namespace vc
 {
 	const static char* MESHNAME_PANEL = "SSV\\OV\\panelA14";
-	// The place [E]: the lower part of the aft wall of the flight deck, under the sloped desk of the panels A6 to A8, where the row of the panels A11 to A15 is. The panels of the aft wall are numbered from
-	// the top left (as one faces the wall) in rows (HAER TX-116: the labels of the aft wall begin with A, the numbers go from the top left, along the rows); the panel diagrams of the Systems Brief
-	// (USA007587, appendix A) follow this order, A11 A12 A13 A14 A15 after A8; the figure "Aft Flight Station" of the Brief (1.2-4) shows a row of vertical panels low on the aft wall. Facing aft the left is
-	// the starboard side, so A11 is on the starboard side and A15 on the port side, and A14 is the fourth of five (the wall is 2 m wide at this height: 0.4 m for each). The exact position is not in the documents.
+	// The place: the lower part of the aft wall of the flight deck, under the sloped desk of the panels A6 to A8. JSC-12770 vol. 12 (Crew Systems), figure 2.2-3 "equipment and location codes on the aft
+	// flight deck" shows three panels in a row there, A12, A13 and A14, with A11 on the starboard wall and A15 on the port wall. Facing aft the left is the starboard side, so A12 is the starboard one of the three
+	// and A14 the port one (the wall is 1.6 m wide between the walls: 0.53 m for each panel, A14 from -0.80 to -0.27). The height of the row is read from the figure [E].
 	// The mesh lies in the plane z = 0 (the vertical wall, facing forward); its origin is the corner with the lowest x (the texture starts at the highest x, at the left of a crew member who faces aft).
-	constexpr VECTOR3 OFFSET_PANEL = {-0.57, 1.74, 12.49};
+	constexpr VECTOR3 OFFSET_PANEL = {-0.70, 1.74, 12.49};// the panel (0.34 m) in the middle of its place from -0.80 to -0.27 m
 	constexpr double PANEL_W = 0.34, PANEL_H = 0.2316;// [m]
 	constexpr double LEVER_Y = 0.1196, LEVER_Z = 0.0045;// [m] the axis of the levers: over the plane of the panel
 	constexpr double LEVER_X[6] = {0.30, 0.245, 0.19, 0.135, 0.08, 0.025};
