@@ -2282,6 +2282,118 @@ static void test_data_bus_failure_isolates_the_mdms_of_the_string( void )
 	CHECK( !faulted( dps::COMMFAULT_FF2 | dps::COMMFAULT_FA2 | dps::COMMFAULT_FF3 | dps::COMMFAULT_FA3 | dps::COMMFAULT_FF4 | dps::COMMFAULT_FA4 ) );
 }
 
+// an MDM that answers the return word wrong while its data are good: the GPC annunciates MDM OUTPUT once (class 3), with no bypass (DPS Workbook, 3.2.10); the answer is clean again: the next
+// corruption is annunciated again
+static void test_mdm_output_is_annunciated_once_without_a_bypass( void )
+{
+	Shuttle s;
+	s.AddVessel();
+	s.AddEPS();
+	s.Realize();
+	for (unsigned short l = 0; l < 16; l++) s.Set( "MDM_Power", l, true );
+	for (int k = 0; k < 3; k++) EpsSwitch( s, epslines::SW_ESS_FC + k, true );
+	s.Run( FC_SETTLE_S );
+	s.gncGpc->SetMajorMode( 201 );
+	s.Run( 5.0 );
+	auto lamp = [&]() { return s.Get( "ACA2_4", 8 ) > 2.5f; };// the SM ALERT
+	auto line = [&]() { char text[64] = {0}; s.gncGpc->ReadCOMPOOL_C( SCP_FAULT_MSG_LINE, text, 43 ); return std::string( text ); };
+	auto acknowledge = [&]() { s.gncGpc->WriteCOMPOOL_IS( SCP_ACK_KEY, 1 ); s.Run( 0.5 ); s.gncGpc->WriteCOMPOOL_IS( SCP_ACK_KEY, 0 ); s.Run( 0.5 ); };
+	CHECK( !lamp() );
+	s.bus->SetEchoCorrupted( dps::MDM_FF1_Address, true );
+	s.Run( 1.0 );
+	CHECK( lamp() );
+	CHECK( line().find( "MDM OUTPUT FF1" ) != std::string::npos );
+	CHECK( (s.gncGpc->ReadCOMPOOL_ID( SCP_COMMFAULT_WORD_1 ) & dps::COMMFAULT_FF1) == 0 );// no bypass
+	acknowledge();
+	CHECK( !lamp() );
+	s.Run( 5.0 );
+	CHECK( !lamp() );// not repeated every cycle
+	// the announcement is latched while the answer is wrong, and the latch is cleared by a clean answer (a repeat within 4.8 s joins the message that is there, the clock of the stand does not run)
+	auto latched = [&]() { return (s.gncGpc->ReadCOMPOOL_ID( SCP_COMMFAULT_WORD_COUNTER_1 ) & (dps::COMMFAULT_FF1 << dps::COMMFAULT_OUTPUT_LATCH_SHIFT)) != 0; };
+	CHECK( latched() );
+	s.bus->SetEchoCorrupted( dps::MDM_FF1_Address, false );
+	s.Run( 1.0 );
+	CHECK( !latched() );
+	s.bus->SetEchoCorrupted( dps::MDM_FF1_Address, true );
+	s.Run( 1.0 );
+	CHECK( latched() );
+	CHECK( (s.gncGpc->ReadCOMPOOL_ID( SCP_COMMFAULT_WORD_1 ) & dps::COMMFAULT_FF1) == 0 );// still no bypass
+}
+
+// SPEC 1 DPS UTILITY: the items 15 to 24 assign the primary and the secondary ports of the strings 1 to 4 and of the PL MDMs; the port moding is an I/O RESET of the MDMs of that unit only (DPS
+// Dictionary, SPEC 1 (7); DPS Workbook, 3.2.12). The PL buses carry the PL MDMs (PL1: PF1, PL2: PF2, the other way round when port moded). The states of the buses are in the scenario
+static void test_spec1_port_assignment_and_the_pl_buses( void )
+{
+	constexpr unsigned short ANY_CRT = 1;
+	Shuttle s;
+	s.AddVessel();
+	s.AddEPS();
+	s.Realize();
+	for (unsigned short l = 0; l < 16; l++) s.Set( "MDM_Power", l, true );
+	for (int k = 0; k < 3; k++) EpsSwitch( s, epslines::SW_ESS_FC + k, true );
+	s.Run( FC_SETTLE_S );
+	s.gncGpc->SetMajorMode( 201 );
+	s.smGpc->SetMajorMode( 201 );
+	s.Run( 5.0 );
+	auto gnc = [&]( unsigned int mask ) { return (s.gncGpc->ReadCOMPOOL_ID( SCP_COMMFAULT_WORD_1 ) & mask) != 0; };
+	auto sm = [&]( unsigned int mask ) { return (s.smGpc->ReadCOMPOOL_ID( SCP_COMMFAULT_WORD_2 ) & mask) != 0; };
+
+	// FC1 fails (FF1 lost) and FC3 and FC7 too (the MDMs of the string 3 are lost): ITEM 16 port moding of the string 1 resets only the MDMs of the string 1
+	s.bus->SetBusFailed( 1, true );
+	s.bus->SetBusFailed( 3, true );
+	s.Run( 0.5 );
+	CHECK( gnc( dps::COMMFAULT_FF1 ) && gnc( dps::COMMFAULT_FF3 ) );
+	s.gncGpc->ItemInput( 1, 16, "", ANY_CRT );
+	CHECK( s.bus->IsPortModed( 1 ) && !s.bus->IsPortModed( 2 ) );
+	s.Run( 1.0 );// FF1 is on FC5 now and answers in the cycles that follow the reset
+	CHECK( !gnc( dps::COMMFAULT_FF1 ) );
+	CHECK( gnc( dps::COMMFAULT_FA1 ) );// FA1 is on FC1 now
+	CHECK( gnc( dps::COMMFAULT_FF3 ) );// the string 3 was not reset
+	// ITEM 15: the primary ports again; the items with data and the items of the page that are not simulated are refused (no change)
+	s.gncGpc->ItemInput( 1, 15, "", ANY_CRT );
+	CHECK( !s.bus->IsPortModed( 1 ) );
+	s.gncGpc->ItemInput( 1, 16, "1", ANY_CRT );
+	CHECK( !s.bus->IsPortModed( 1 ) );
+	s.gncGpc->ItemInput( 1, 9, "", ANY_CRT );
+	CHECK( s.bus->GetPortModeMask() == 0 );
+
+	// the PL buses: PL1 fails and PF1 is lost; the port moding of the PL MDMs (ITEM 24) puts PF1 on PL2 and PF2 on the failed PL1
+	s.bus->SetBusFailed( 9, true );
+	s.Run( 0.5 );
+	CHECK( sm( dps::COMMFAULT_PF1 ) && !sm( dps::COMMFAULT_PF2 ) );
+	s.smGpc->ItemInput( 1, 24, "", ANY_CRT );
+	CHECK( s.bus->IsPortModed( dps::SimpleShuttleBus::PL_PORT_UNIT ) );
+	s.Run( 1.0 );
+	CHECK( !sm( dps::COMMFAULT_PF1 ) && sm( dps::COMMFAULT_PF2 ) );
+
+	// the states of the buses are in the scenario (also before the first step after a load), and a scenario that has none writes none
+	s.bus->SetEchoCorrupted( dps::MDM_FF4_Address, true );
+	const std::string saved = SaveScenario( s );
+	CHECK( saved.find( "DATA_BUS_FAILED" ) != std::string::npos );
+	CHECK( saved.find( "PORT_MODE" ) != std::string::npos );
+	CHECK( saved.find( "MDM_ECHO_CORRUPTED" ) != std::string::npos );
+	Shuttle b;
+	b.AddVessel();
+	LoadScenario( b, saved );
+	// saved again before the first step, the lines of the buses are the same (the states are kept until the first step, when the bus takes them)
+	const std::string again = SaveScenario( b );
+	for (const char* key : {"DATA_BUS_FAILED", "PORT_MODE", "MDM_ECHO_CORRUPTED"})
+	{
+		auto lineOf = [&]( const std::string& text ) {
+			const size_t at = text.find( std::string( key ) + " " );
+			return (at == std::string::npos) ? std::string() : text.substr( at, text.find( '\n', at ) - at );
+		};
+		CHECK( !lineOf( saved ).empty() );
+		CHECK( lineOf( again ) == lineOf( saved ) );
+	}
+	b.Realize();
+	b.Run( 0.2 );
+	CHECK( b.bus->GetFailedMask() == s.bus->GetFailedMask() );
+	CHECK( b.bus->GetPortModeMask() == s.bus->GetPortModeMask() );
+	CHECK( b.bus->GetEchoMask() == s.bus->GetEchoMask() );
+	CHECK( b.bus->IsBusFailed( 1 ) && b.bus->IsBusFailed( 9 ) && b.bus->IsPortModed( dps::SimpleShuttleBus::PL_PORT_UNIT ) && b.bus->IsEchoCorrupted( dps::MDM_FF4_Address ) );
+}
+
 // the displays of the cockpit are on the main buses of the schematic so that one lost bus leaves each crew position a display (the design of the redundancy)
 static void test_displays_survive_the_loss_of_one_main_bus( void )
 {
@@ -6248,6 +6360,8 @@ static const TestCase TESTS[] = {
 		{"gpc_detects_a_lost_mdm", test_gpc_detects_a_lost_mdm},
 		{"redundancy_management_uses_the_mdms_that_are_heard", test_redundancy_management_uses_the_mdms_that_are_heard},
 		{"data_bus_failure_isolates_the_mdms_of_the_string", test_data_bus_failure_isolates_the_mdms_of_the_string},
+		{"mdm_output_is_annunciated_once_without_a_bypass", test_mdm_output_is_annunciated_once_without_a_bypass},
+		{"spec1_port_assignment_and_the_pl_buses", test_spec1_port_assignment_and_the_pl_buses},
 		{"launch_record_for_the_fdo", test_launch_record_for_the_fdo},
 		{"pid_bumpless_gains_keep_the_integral_output", test_pid_bumpless_gains_keep_the_integral_output},
 		{"oms_command_delay_is_within_the_assumed_steps", test_oms_command_delay_is_within_the_assumed_steps},

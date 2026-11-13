@@ -69,6 +69,7 @@ namespace dps
 		constexpr unsigned short NUMWORDS_BITS = 5;
 		constexpr unsigned short ECHO_MASK = 0b00111111111111;
 		constexpr unsigned short ECHO_SHIFT = 2;
+		constexpr unsigned short CORRUPTED_ECHO_BIT = 0b100;// the bit that an MDM with a fault in its return register flips
 
 		SIMPLEBUS_COMMAND_WORD _cw;
 		_cw.MIAaddr = 0;
@@ -77,6 +78,7 @@ namespace dps
 		_cdw.MIAaddr = GetAddr();
 		_cdw.payload = (((((cw.payload & COMMAND_BITS) << NUMWORDS_BITS) | cw.numwords) & ECHO_MASK) << ECHO_SHIFT);
 		_cdw.SEV = 0b101;
+		if (GetBus()->IsEchoCorrupted( GetAddr() )) _cdw.payload ^= CORRUPTED_ECHO_BIT;
 
 		busCommand( _cw, &_cdw );
 	}

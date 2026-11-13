@@ -51,6 +51,13 @@ namespace dps
 		return;
 	}
 
+	static void AnnounceMDMOutput( SimpleGPCSystem* pGPC, const char* minorfield )
+	{
+		char cbuf[32];
+		sprintf_s( cbuf, "    MDM OUTPUT %s", minorfield );
+		pGPC->PostFault( cbuf, 3 );
+	}
+
 	SimpleFCOS_IO::SimpleFCOS_IO( SimpleGPCSystem* _gpc )
 	{
 		pGPC = _gpc;
@@ -75,8 +82,21 @@ namespace dps
 
 		unsigned int counter = pGPC->ReadCOMPOOL_ID( commfault_counter );
 
-		// check return
-		if (pGPC->SimpleCOMPOOL[SCP_MDM_RETURN] != ((WordWrapPattern & 0b00111111111111) << 2))
+		// check return: no answer at all is a strike, an answer with a wrong word is an MDM that has some problem inside (its data are good: no bypass, the crew is warned once)
+		const unsigned short answer = pGPC->SimpleCOMPOOL[SCP_MDM_RETURN];
+		const unsigned short expected = ((WordWrapPattern & 0b00111111111111) << 2);
+		const unsigned int outputLatch = commfault_word_mask << COMMFAULT_OUTPUT_LATCH_SHIFT;
+		if ((answer != 0) && (answer != expected))
+		{
+			counter &= ~commfault_word_mask;
+			if ((counter & outputLatch) == 0)
+			{
+				counter |= outputLatch;
+				AnnounceMDMOutput( pGPC, minorfield );
+			}
+			pGPC->WriteCOMPOOL_ID( commfault_counter, counter );
+		}
+		else if (answer != expected)
 		{
 			if ((counter & commfault_word_mask) != 0)
 			{
@@ -95,8 +115,8 @@ namespace dps
 		}
 		else
 		{
-			// reset counter
-			counter &= ~commfault_word_mask;
+			// reset counter (the strike and the latch of MDM OUTPUT)
+			counter &= ~(commfault_word_mask | outputLatch);
 			pGPC->WriteCOMPOOL_ID( commfault_counter, counter );
 		}
 		return;

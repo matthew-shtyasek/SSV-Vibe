@@ -105,6 +105,12 @@ namespace dps
 class SimpleGPCSystem : public AtlantisSubsystem, public dps::SimpleBTU
 {
 private:
+	// the states of the data buses that a scenario had (applied in the first step, when the bus is connected)
+	unsigned int scnFailedMask = 0;
+	unsigned int scnPortModeMask = 0;
+	unsigned int scnEchoMask = 0;
+	bool scnBusPending = false;
+
 	std::vector<SimpleGPCSoftware*> vSoftware; // all software
 	std::vector<SimpleGPCSoftware*> vActiveSoftware; // software used in current major mode
 
@@ -180,6 +186,10 @@ public:
 
 	// HACK temporary function for I/O RESET key
 	void IORESET( void );
+	/** The I/O RESET of the MDMs of a unit that was port moded (1 to 4: the strings with their FF and FA MDMs, 5: the PL MDMs): the faults of their communication are cleared, the others stay. */
+	void ResetPortFaults( unsigned int unit );
+	/** The data bus of the DPS that the GPC is connected to. */
+	dps::SimpleShuttleBus* GetDataBus( void ) const { return GetBus(); }
 
 	/**
 	 * Called when EXEC is pressed and no data has been entered.

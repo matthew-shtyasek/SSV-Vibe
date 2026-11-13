@@ -60,6 +60,7 @@ Date         Developer
 #include "SimpleGPCSystem.h"
 #include "Software/SimpleGPCSoftware.h"
 #include "SimpleShuttleBus.h"
+#include "Software/SM/SimpleFCOS_IO_SM.h"
 #include "Software/GNC/SimpleFCOS_IO_GNC.h"
 #include "Software/SM/SimpleFCOS_IO_SM.h"
 #include "Software/GNC/AscentDAP.h"
@@ -725,6 +726,13 @@ void SimpleGPCSystem::Realize()
 
 void SimpleGPCSystem::OnPreStep(double simt, double simdt, double mjd)
 {
+	if (scnBusPending)
+	{
+		// the states of the data buses that the scenario had
+		GetBus()->SetMasks( scnFailedMask, scnPortModeMask, scnEchoMask );
+		scnBusPending = false;
+	}
+
 	// if major mode changed sometime in the last timestep, update major mode
 	if (ReadCOMPOOL_IS( SCP_NEW_MM ) != static_cast<unsigned short>(-1))
 	{
@@ -1227,6 +1235,21 @@ bool SimpleGPCSystem::OnReadState(FILEHANDLE scn)
 						sscanf_s( line, "%u", &tmp );
 						WriteCOMPOOL_ID( SCP_CSBB_MANUAL_MODE_FLAG, tmp );
 					}
+					else if (!_strnicmp( pszKey, "DATA_BUS_FAILED", 16 ))
+					{
+						sscanf_s( line, "%u", &scnFailedMask );
+						scnBusPending = true;
+					}
+					else if (!_strnicmp( pszKey, "PORT_MODE", 10 ))
+					{
+						sscanf_s( line, "%u", &scnPortModeMask );
+						scnBusPending = true;
+					}
+					else if (!_strnicmp( pszKey, "MDM_ECHO_CORRUPTED", 19 ))
+					{
+						sscanf_s( line, "%u", &scnEchoMask );
+						scnBusPending = true;
+					}
 					else if (!_strnicmp( pszKey, "COMMFAULT_WORD_0", 17 ))
 					{
 						unsigned int tmp = 0;
@@ -1495,6 +1518,16 @@ void SimpleGPCSystem::OnSaveState(FILEHANDLE scn) const
 		oapiWriteScenario_int( scn, "CSBB_MANUAL_MODE_FLAG", ReadCOMPOOL_IS( SCP_CSBB_MANUAL_MODE_FLAG ) );
 	}
 
+	{
+		// the states of the data buses (only when they are not the nominal ones: the scenarios stay as they are); before the first step the ones that the scenario had
+		const unsigned int failed = scnBusPending ? scnFailedMask : GetBus()->GetFailedMask();
+		const unsigned int portModed = scnBusPending ? scnPortModeMask : GetBus()->GetPortModeMask();
+		const unsigned int echo = scnBusPending ? scnEchoMask : GetBus()->GetEchoMask();
+		if (failed != 0) oapiWriteScenario_int( scn, "DATA_BUS_FAILED", failed );
+		if (portModed != 0) oapiWriteScenario_int( scn, "PORT_MODE", portModed );
+		if (echo != 0) oapiWriteScenario_int( scn, "MDM_ECHO_CORRUPTED", echo );
+	}
+
 	oapiWriteScenario_int( scn, "COMMFAULT_WORD_0", ReadCOMPOOL_ID( SCP_COMMFAULT_WORD_0 ) );
 	oapiWriteScenario_int( scn, "COMMFAULT_WORD_1", ReadCOMPOOL_ID( SCP_COMMFAULT_WORD_1 ) );
 	oapiWriteScenario_int( scn, "COMMFAULT_WORD_2", ReadCOMPOOL_ID( SCP_COMMFAULT_WORD_2 ) );
@@ -1557,6 +1590,24 @@ bool SimpleGPCSystem::ItemInput( int spec, int item, const char* Data, unsigned 
 		WriteCOMPOOL_IS( SCP_ILLEGAL_ENTRY_FAULT, illegalentryfault );
 	}
 	return !illegalentry;
+}
+
+void SimpleGPCSystem::ResetPortFaults( unsigned int unit )
+{
+	static const unsigned int STRING_FF_FA_BITS[dps::SimpleShuttleBus::STRING_COUNT] = {
+		dps::COMMFAULT_FF1 | dps::COMMFAULT_FA1, dps::COMMFAULT_FF2 | dps::COMMFAULT_FA2, dps::COMMFAULT_FF3 | dps::COMMFAULT_FA3, dps::COMMFAULT_FF4 | dps::COMMFAULT_FA4};
+	if ((unit >= 1) && (unit <= dps::SimpleShuttleBus::STRING_COUNT))
+	{
+		const unsigned int mask = STRING_FF_FA_BITS[unit - 1];
+		WriteCOMPOOL_ID( SCP_COMMFAULT_WORD_1, ReadCOMPOOL_ID( SCP_COMMFAULT_WORD_1 ) & ~mask );
+		WriteCOMPOOL_ID( SCP_COMMFAULT_WORD_COUNTER_1, ReadCOMPOOL_ID( SCP_COMMFAULT_WORD_COUNTER_1 ) & ~(mask | (mask << dps::COMMFAULT_OUTPUT_LATCH_SHIFT)) );
+	}
+	else if (unit == dps::SimpleShuttleBus::PL_PORT_UNIT)
+	{
+		const unsigned int mask = dps::COMMFAULT_PF1 | dps::COMMFAULT_PF2;
+		WriteCOMPOOL_ID( SCP_COMMFAULT_WORD_2, ReadCOMPOOL_ID( SCP_COMMFAULT_WORD_2 ) & ~mask );
+		WriteCOMPOOL_ID( SCP_COMMFAULT_WORD_COUNTER_2, ReadCOMPOOL_ID( SCP_COMMFAULT_WORD_COUNTER_2 ) & ~(mask | (mask << dps::COMMFAULT_OUTPUT_LATCH_SHIFT)) );
+	}
 }
 
 void SimpleGPCSystem::IORESET( void )

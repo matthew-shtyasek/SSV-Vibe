@@ -71,20 +71,25 @@ namespace dps
 	using namespace std;
 
 	/**
-	 * The flight-critical data buses FC1 to FC8 (DPS Overview Workbook, 5.2): each of the four strings has two, FC n and FC n + 4. In the primary mode of a string FC n goes to the primary port of
-	 * the MDM FF n and FC n + 4 to the primary port of the MDM FA n; port moding swaps them (FC n goes to FA n, FC n + 4 to FF n). A failed data bus does not carry the commands to the MDM on it,
-	 * nor its data.
+	 * The data buses of the DPS (DPS Overview Workbook, 5.2; DPS Dictionary, SPEC 1): the flight-critical buses FC1 to FC8 and the payload buses PL1 and PL2. Each of the four strings has two
+	 * flight-critical buses, FC n and FC n + 4. In the primary mode of a string FC n goes to the primary port of the MDM FF n and FC n + 4 to the primary port of the MDM FA n; port moding swaps
+	 * them (FC n goes to FA n, FC n + 4 to FF n). PL1 goes to the MDM PF 1 and PL2 to PF 2, port moded the other way round. A failed data bus does not carry the commands to the MDM on it, nor
+	 * its data. An MDM can also answer the return word wrong while its data are good (the GPC annunciates MDM OUTPUT).
 	 */
 	class SimpleShuttleBus
 	{
 		public:
 			static constexpr unsigned int STRING_COUNT = 4;
 			static constexpr unsigned int FC_BUS_COUNT = 2 * STRING_COUNT;
+			static constexpr unsigned int PL_BUS_COUNT = 2;
+			static constexpr unsigned int BUS_COUNT = FC_BUS_COUNT + PL_BUS_COUNT;// FC1 to FC8 are the buses 1 to 8, PL1 and PL2 the buses 9 and 10
+			static constexpr unsigned int PL_PORT_UNIT = STRING_COUNT + 1;// the units of the port moding: the strings 1 to 4 and the PL MDMs (5)
 
 		private:
 			vector<SimpleBTU*> vBTU;
-			bool busFailed[FC_BUS_COUNT];// FC1 to FC8
-			bool portModed[STRING_COUNT];
+			unsigned int failedMask;// bit n - 1: the data bus n has failed
+			unsigned int portModeMask;// bit n - 1: the unit n is port moded (secondary ports)
+			unsigned int echoMask;// bit a: the MDM of the terminal a answers the return word wrong
 
 		public:
 			SimpleShuttleBus();
@@ -92,13 +97,21 @@ namespace dps
 
 			void ConnectTo( SimpleBTU* pBTU, unsigned short TermID );
 
-			/** Fails or restores the flight-critical data bus FC n (1 to 8). */
-			void SetBusFailed( unsigned int fcBus, bool failed );
-			bool IsBusFailed( unsigned int fcBus ) const;
-			/** Port moding of the string n (1 to 4): the buses of the string link the other MDM of the pair (secondary ports). */
-			void SetPortMode( unsigned int stringNo, bool secondary );
-			bool IsPortModed( unsigned int stringNo ) const;
-			/** @return false if the terminal is an MDM FF or FA whose data bus (by the string and its port mode) has failed; true for any other terminal */
+			/** Fails or restores the data bus n (1 to 8: FC1 to FC8, 9 and 10: PL1 and PL2). */
+			void SetBusFailed( unsigned int bus, bool failed );
+			bool IsBusFailed( unsigned int bus ) const;
+			/** Port moding of the unit n (1 to 4: the strings, 5: the PL MDMs): the buses link the other MDM of the pair (secondary ports). */
+			void SetPortMode( unsigned int unit, bool secondary );
+			bool IsPortModed( unsigned int unit ) const;
+			/** The MDM of the terminal answers the return word wrong (its data are good). */
+			void SetEchoCorrupted( unsigned short TermID, bool corrupted );
+			bool IsEchoCorrupted( unsigned short TermID ) const;
+			/** The states as masks, for the scenarios (the bits as above). */
+			unsigned int GetFailedMask( void ) const { return failedMask; }
+			unsigned int GetPortModeMask( void ) const { return portModeMask; }
+			unsigned int GetEchoMask( void ) const { return echoMask; }
+			void SetMasks( unsigned int failed, unsigned int portModed, unsigned int echo );
+			/** @return false if the terminal is an MDM FF, FA or PF whose data bus (by its unit and its port mode) has failed; true for any other terminal */
 			bool IsReachable( unsigned short TermID ) const;
 
 			void SendCommand( const SIMPLEBUS_COMMAND_WORD& cw, SIMPLEBUS_COMMANDDATA_WORD* cdw );

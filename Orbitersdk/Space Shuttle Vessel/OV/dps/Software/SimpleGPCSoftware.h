@@ -76,6 +76,7 @@ public:
 
 	const std::string& GetIdentifier() const { return ident; };
 	Atlantis* STS() const { return pGPC->STS(); };
+	dps::SimpleShuttleBus* GetDataBus() const { return pGPC->GetDataBus(); };
 	DiscreteBundleManager* BundleManager() const { return pGPC->BundleManager(); };
 	unsigned int GetMajorMode() const { return pGPC->GetMajorMode(); };
 	void SetMajorMode(unsigned int newMajorMode) const { pGPC->SetMajorMode(newMajorMode); };

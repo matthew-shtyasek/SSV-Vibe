@@ -172,6 +172,8 @@ namespace dps
 	inline constexpr unsigned int COMMFAULT_FA2 = 0x00002000;
 	inline constexpr unsigned int COMMFAULT_FA3 = 0x00004000;
 	inline constexpr unsigned int COMMFAULT_FA4 = 0x00008000;
+	/** In the word of the counters (SCP_COMMFAULT_WORD_COUNTER_n) the bit of an MDM is its first strike; the bit shifted by this is the latch "MDM OUTPUT announced". */
+	inline constexpr unsigned int COMMFAULT_OUTPUT_LATCH_SHIFT = 16;
 
 
 	class SimpleGPCSystem;

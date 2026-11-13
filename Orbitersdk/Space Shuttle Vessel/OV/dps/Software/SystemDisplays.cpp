@@ -35,6 +35,8 @@ Date         Developer
 #include "SystemDisplays.h"
 #include "../../Atlantis.h"
 #include "../IDP.h"
+#include "../SimpleShuttleBus.h"
+#include "../../AtlantisSubsystemDirector.h"
 #include "../../vc/MDU.h"
 #include <EngConst.h>
 
@@ -127,6 +129,8 @@ namespace dps
 		{
 			case 0:
 				return ItemInput_GPCMEMORY( item, Data );
+			case 1:
+				return ItemInput_SPEC1( item, Data );
 			case 2:
 				return ItemInput_SPEC2( item, Data );
 		}
@@ -184,6 +188,30 @@ namespace dps
 				break;
 			default:
 				return false;
+		}
+		return true;
+	}
+
+	bool SystemDisplays::ItemInput_SPEC1( int item, const char* Data )
+	{
+		// the port assignment (DPS Dictionary, SPEC 1 (7)): the items 15 to 22 are the primary and the secondary port of the strings 1 to 4, 23 and 24 of the PL MDMs; the other items of the page
+		// (the mass memories, the downlist, the uplink, the ground checkout) are not simulated
+		constexpr int FIRST_PORT_ITEM = 15;
+		constexpr int LAST_PORT_ITEM = 24;
+		constexpr int ITEMS_PER_UNIT = 2;// primary, secondary
+		if ((item < FIRST_PORT_ITEM) || (item > LAST_PORT_ITEM)) return false;
+		if ((Data != NULL) && (Data[0] != '\0')) return false;// the items of the ports take no data
+
+		const unsigned int unit = ((item - FIRST_PORT_ITEM) / ITEMS_PER_UNIT) + 1;
+		const bool secondary = (((item - FIRST_PORT_ITEM) % ITEMS_PER_UNIT) == 1);
+		dps::SimpleShuttleBus* bus = GetDataBus();
+		if (bus == NULL) return false;
+		bus->SetPortMode( unit, secondary );
+		// port moding causes an I/O RESET of the MDMs on the moded string or on the PL buses (DPS Workbook, 3.2.12): in both GPCs
+		for (const char* name : {"SimpleGPC1", "SimpleGPC2"})
+		{
+			SimpleGPCSystem* gpc = dynamic_cast<SimpleGPCSystem*>(STS()->SubsystemDirector()->GetSubsystemByName( name ));
+			if (gpc != NULL) gpc->ResetPortFaults( unit );
 		}
 		return true;
 	}
@@ -258,6 +286,9 @@ namespace dps
 					case 0:
 						OnPaint_GPCMEMORY_PASS( pMDU );// GPC MEMORY
 						return true;
+					case 1:
+						OnPaint_SPEC1_PASS( pMDU );// DPS UTILITY
+						return true;
 					case 2:
 						OnPaint_SPEC2_PASS( pMDU );// TIME
 						return true;
@@ -276,6 +307,9 @@ namespace dps
 					case 0:
 						OnPaint_GPCMEMORY_PASS( pMDU );// GPC MEMORY
 						return true;
+					case 1:
+						OnPaint_SPEC1_PASS( pMDU );// DPS UTILITY
+						return true;
 					case 99:
 						OnPaint_DISP99_PASS( pMDU );// FAULT
 						return true;
@@ -287,6 +321,9 @@ namespace dps
 				{
 					case 0:
 						OnPaint_GPCMEMORY_PASS( pMDU );// GPC MEMORY
+						return true;
+					case 1:
+						OnPaint_SPEC1_PASS( pMDU );// DPS UTILITY
 						return true;
 					case 2:
 						OnPaint_SPEC2_PASS( pMDU );// TIME
@@ -303,6 +340,9 @@ namespace dps
 					case 0:
 						OnPaint_GPCMEMORY_PASS( pMDU );// GPC MEMORY
 						return true;
+					case 1:
+						OnPaint_SPEC1_PASS( pMDU );// DPS UTILITY
+						return true;
 					case 99:
 						OnPaint_DISP99_PASS( pMDU );// FAULT
 						return true;
@@ -315,6 +355,9 @@ namespace dps
 					case 0:
 						OnPaint_GPCMEMORY_PASS( pMDU );// GPC MEMORY
 						return true;
+					case 1:
+						OnPaint_SPEC1_PASS( pMDU );// DPS UTILITY
+						return true;
 					case 99:
 						OnPaint_DISP99_PASS( pMDU );// FAULT
 						return true;
@@ -326,6 +369,9 @@ namespace dps
 				{
 					case 0:
 						OnPaint_GPCMEMORY_PASS( pMDU );// GPC MEMORY
+						return true;
+					case 1:
+						OnPaint_SPEC1_PASS( pMDU );// DPS UTILITY
 						return true;
 					case 2:
 						OnPaint_SPEC2_PASS( pMDU );// TIME
@@ -341,6 +387,9 @@ namespace dps
 				{
 					case 0:
 						OnPaint_GPCMEMORY_PASS( pMDU );// GPC MEMORY
+						return true;
+					case 1:
+						OnPaint_SPEC1_PASS( pMDU );// DPS UTILITY
 						return true;
 					case 2:
 						OnPaint_SPEC2_PASS( pMDU );// TIME
@@ -541,6 +590,83 @@ namespace dps
 		return;
 	}
 	
+	void SystemDisplays::OnPaint_SPEC1_PASS( vc::MDU* pMDU ) const
+	{
+		PrintCommonHeader( "  DPS UTILITY", pMDU );
+
+		// static parts (labels); the mass memories, the downlist, the uplink and the ground checkout are shown as in the initial state
+		pMDU->mvprint( 1, 3, "MMU ASSIGN" );
+		pMDU->mvprint( 12, 4, "1  2" );
+		pMDU->mvprint( 3, 5, "GNC  1*  2" );
+		pMDU->mvprint( 5, 6, "SM  3*  4" );
+		pMDU->mvprint( 5, 7, "PL  5*  6" );
+		pMDU->mvprint( 3, 8, "OPS 0  7*  8" );
+		pMDU->mvprint( 1, 10, "MMU STATUS" );
+		pMDU->mvprint( 12, 11, "1  RDY" );
+		pMDU->mvprint( 12, 12, "2  RDY" );
+		pMDU->mvprint( 1, 14, "MMU SOURCE/BUS" );
+		pMDU->mvprint( 3, 15, "GPC/MMU  9*" );
+		pMDU->mvprint( 3, 16, "MMU/MMU 10" );
+		pMDU->mvprint( 3, 17, "GPC/LDB 11" );
+		pMDU->mvprint( 1, 19, "CKPT RETRV" );
+		pMDU->mvprint( 7, 20, "ENA 12" );
+		pMDU->mvprint( 1, 22, "RTC" );
+		pMDU->mvprint( 3, 23, "13" );
+		pMDU->mvprint( 3, 24, "CMD 14" );
+
+		pMDU->mvprint( 24, 3, "PORT ASSIGN" );
+		pMDU->mvprint( 34, 4, "PRI  SEC" );
+		pMDU->mvprint( 24, 5, "STRING 1" );
+		pMDU->mvprint( 31, 6, "2" );
+		pMDU->mvprint( 31, 7, "3" );
+		pMDU->mvprint( 31, 8, "4" );
+		pMDU->mvprint( 24, 9, "PL 1/2" );
+
+		pMDU->mvprint( 24, 11, "VAR PARAM ID LIST" );
+		for (int i = 0; i < 10; i++)
+		{
+			char cbuf[16];
+			sprintf_s( cbuf, 16, "%d  0000", 25 + i );
+			pMDU->mvprint( 26, 12 + i, cbuf );
+		}
+
+		pMDU->mvprint( 40, 3, "UL CNTL" );
+		pMDU->mvprint( 40, 4, "AUTO" );
+		pMDU->mvprint( 49, 4, "35" );
+		pMDU->mvprint( 40, 5, " ENA" );
+		pMDU->mvprint( 49, 5, "36*" );
+		pMDU->mvprint( 40, 6, " INH" );
+		pMDU->mvprint( 49, 6, "37" );
+		pMDU->mvprint( 40, 8, "IPL SOURCE SW" );
+		pMDU->mvprint( 49, 9, "38" );
+		pMDU->mvprint( 40, 11, "G3 ARCHIVE" );
+		pMDU->mvprint( 42, 12, "LOAD" );
+		pMDU->mvprint( 49, 12, "48" );
+		pMDU->mvprint( 40, 13, "RETRIEVE" );
+		pMDU->mvprint( 49, 13, "49" );
+		pMDU->mvprint( 35, 15, "GROUND  OPS" );
+		pMDU->mvprint( 35, 16, "GSE POLL ENA 50" );
+		pMDU->mvprint( 35, 17, "SM GSE INH 51" );
+		pMDU->mvprint( 35, 18, "SM C/O ENA 52" );
+		pMDU->mvprint( 35, 19, "GNC C/O ENA 53" );
+		pMDU->mvprint( 35, 20, "BFC C/O ENA 54" );
+		pMDU->mvprint( 35, 21, "ALT PL9 TB 55" );
+
+		// the port assignment: the asterisk is next to the item of the port that the unit has now; the items of the strings are 15 to 22, of the PL MDMs 23 and 24
+		const dps::SimpleShuttleBus* bus = GetDataBus();
+		for (unsigned int unit = 1; unit <= dps::SimpleShuttleBus::PL_PORT_UNIT; unit++)
+		{
+			const bool secondary = (bus != NULL) && bus->IsPortModed( unit );
+			const int row = 4 + unit;
+			char cbuf[16];
+			sprintf_s( cbuf, 16, "%d%s", 15 + (2 * (static_cast<int>(unit) - 1)), secondary ? " " : "*" );
+			pMDU->mvprint( 36, row, cbuf );
+			sprintf_s( cbuf, 16, "%d%s", 16 + (2 * (static_cast<int>(unit) - 1)), secondary ? "*" : " " );
+			pMDU->mvprint( 41, row, cbuf );
+		}
+		return;
+	}
+
 	void SystemDisplays::OnPaint_SPEC2_PASS( vc::MDU* pMDU ) const
 	{
 		PrintCommonHeader( "  TIME", pMDU );

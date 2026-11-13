@@ -286,8 +286,10 @@ namespace dps
 			unsigned short ENTRY_ROLL_MODE_L_GAIN_C = (FF3_IOM9_CH1 & 0x0008) >> 3;
 			unsigned short ENTRY_ROLL_MODE_L_GAIN_D = (FF4_IOM9_CH1 & 0x0008) >> 3;
 
-			unsigned short ENTRY_ROLL_MODE_NO_Y_JET_COUNT = ENTRY_ROLL_MODE_NO_Y_JET_A + ENTRY_ROLL_MODE_NO_Y_JET_B + ENTRY_ROLL_MODE_NO_Y_JET_C + ENTRY_ROLL_MODE_NO_Y_JET_D;
-			unsigned short ENTRY_ROLL_MODE_L_GAIN_COUNT = ENTRY_ROLL_MODE_L_GAIN_A + ENTRY_ROLL_MODE_L_GAIN_B + ENTRY_ROLL_MODE_L_GAIN_C + ENTRY_ROLL_MODE_L_GAIN_D;
+			// the channels of the MDMs that the GPC does not listen to (commfaulted) do not vote [E]
+			auto heard = [this]( unsigned int ff, unsigned short vote ) -> unsigned short { return FFCommfaulted( ff ) ? 0 : vote; };
+			unsigned short ENTRY_ROLL_MODE_NO_Y_JET_COUNT = heard( 1, ENTRY_ROLL_MODE_NO_Y_JET_A ) + heard( 2, ENTRY_ROLL_MODE_NO_Y_JET_B ) + heard( 3, ENTRY_ROLL_MODE_NO_Y_JET_C ) + heard( 4, ENTRY_ROLL_MODE_NO_Y_JET_D );
+			unsigned short ENTRY_ROLL_MODE_L_GAIN_COUNT = heard( 1, ENTRY_ROLL_MODE_L_GAIN_A ) + heard( 2, ENTRY_ROLL_MODE_L_GAIN_B ) + heard( 3, ENTRY_ROLL_MODE_L_GAIN_C ) + heard( 4, ENTRY_ROLL_MODE_L_GAIN_D );
 
 			if (ENTRY_ROLL_MODE_L_GAIN_COUNT > ENTRY_ROLL_MODE_NO_Y_JET_COUNT)
 			{

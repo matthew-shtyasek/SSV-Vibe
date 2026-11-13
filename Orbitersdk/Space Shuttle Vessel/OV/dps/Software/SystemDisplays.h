@@ -98,10 +98,12 @@ namespace dps
 			bool timer2before;
 
 			void OnPaint_GPCMEMORY_PASS( vc::MDU* pMDU ) const;
+			void OnPaint_SPEC1_PASS( vc::MDU* pMDU ) const;
 			void OnPaint_SPEC2_PASS( vc::MDU* pMDU ) const;
 			void OnPaint_DISP99_PASS( vc::MDU* pMDU ) const;
 
 			bool ItemInput_GPCMEMORY( int item, const char* Data );
+			bool ItemInput_SPEC1( int item, const char* Data );
 			bool ItemInput_SPEC2( int item, const char* Data );
 
 			double GetConversionParameter( unsigned char engunit ) const;
