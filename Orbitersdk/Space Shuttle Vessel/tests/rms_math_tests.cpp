@@ -4871,6 +4871,51 @@ static void test_eps_long_steps( void )
 	}
 }
 
+// a bus that a cell that has just started cannot carry: the loads that dropped out come back only if the cell holds them, so the bus settles (it did drop the loads, recover to the open circuit voltage,
+// restart them and drop them again: every lamp and display flashing), and the loads come back one after the other as the cell grows
+static void test_eps_overload_settles( void )
+{
+	using namespace epsmodel;
+	constexpr int LOADS = 6;
+	constexpr double P_EACH = 1500.0;// [W] 9 kW together: 300 A, more than the 200 A of the start
+	constexpr double WARM_UP_S = 30.0, WATCH_S = 30.0, STEP_S = 0.1, GROWTH_S = 400.0;
+	Eps e;
+	int ld[LOADS];
+	for (int i = 0; i < LOADS; i++) ld[i] = e.AddLoad( N_MNA, P_EACH );
+	FcStart( e.fc[0] );
+	e.br[BR_FC_MAIN].closed = true;
+	for (int n = 0; n < NODE_COUNT; n++) e.volt[n] = 30.0;
+	for (int k = 0; k < static_cast<int>(WARM_UP_S / STEP_S); k++) e.Step( STEP_S );
+	CHECK( FcCurrent( e.fc[0], e.volt[N_FC1] ) <= FcCap( e.fc[0] ) + 1e-6 );
+	int running = 0;
+	bool wasRunning[LOADS];
+	for (int i = 0; i < LOADS; i++)
+	{
+		wasRunning[i] = !e.load[ld[i]].dropped;
+		if (wasRunning[i]) running++;
+	}
+	CHECK( (running >= 1) && (running < LOADS) );// the cell carries some of the loads, not all
+	int flashes = 0;
+	double vLow = 1.0e9;
+	for (int k = 0; k < static_cast<int>(WATCH_S / STEP_S); k++)
+	{
+		e.Step( STEP_S );
+		for (int i = 0; i < LOADS; i++)
+		{
+			const bool now = !e.load[ld[i]].dropped;
+			if (wasRunning[i] && !now) flashes++;// a load that ran and dropped out again
+			wasRunning[i] = now;
+		}
+		if (e.volt[N_MNA] < vLow) vLow = e.volt[N_MNA];
+	}
+	CHECK( e.converged );
+	CHECK( flashes == 0 );
+	CHECK( vLow >= BUS_MIN_V );
+	// the cell grows to its maximum: all the loads are back
+	for (int k = 0; k < static_cast<int>(GROWTH_S); k++) e.Step( 1.0 );
+	for (int i = 0; i < LOADS; i++) CHECK( !e.load[ld[i]].dropped );
+}
+
 static void test_eps_faults( void )
 {
 	using namespace epsmodel;
@@ -5592,6 +5637,7 @@ static const TestCase TESTS[] = {
 		{"eps_protection", test_eps_protection},
 		{"eps_inverters", test_eps_inverters},
 		{"eps_long_steps", test_eps_long_steps},
+		{"eps_overload_settles", test_eps_overload_settles},
 		{"eps_faults", test_eps_faults},
 		{"eps_tolerances", test_eps_tolerances},
 		{"rms_motors", test_rms_motors},

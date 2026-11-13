@@ -131,7 +131,6 @@ namespace dps
 	{
 	private:
 		unsigned short usIDPID;
-		MAJORFUNCTION majfunc;
 
 		unsigned short usSPEC;
 		unsigned short usDISP;
@@ -198,7 +197,6 @@ namespace dps
 		virtual bool PutKey(unsigned short usKeyboardID, char cKey);
 		void SetSpec(unsigned short spec);
 		void SetDisp(unsigned short disp);
-		void SetMajFunc(MAJORFUNCTION func);
 		void OnSaveState(FILEHANDLE scn) const override;
 		bool OnParseLine(const char* line) override;
 		bool SingleParamParseLine() const override {return true;};

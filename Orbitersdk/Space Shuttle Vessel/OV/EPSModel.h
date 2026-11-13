@@ -1151,8 +1151,55 @@ namespace epsmodel
 			}
 		}
 
+		/** True if every load that runs keeps its minimum voltage at its terminals, and the loads in idx (just restarted) keep the margin of the restart as well. */
+		bool LoadsHold( const int* idx, int n ) const
+		{
+			for (int k = 0; k < loadCount; k++)
+			{
+				const Load& l = load[k];
+				if (!l.used || !l.on || l.tripped || l.dropped) continue;
+				if (LoadTerminal( l, volt[l.node] ) < (l.vMin + l.tolVMin)) return false;
+			}
+			for (int i = 0; i < n; i++)
+			{
+				const Load& l = load[idx[i]];
+				if (LoadTerminal( l, volt[l.node] ) < (l.vMin + l.tolVMin + LOAD_RESTART_MARGIN)) return false;
+			}
+			return true;
+		}
+
+		/**
+		 * The electronics that dropped out for low voltage come back when the sources hold them: the restart is tried (the network is solved with the loads back) and kept only if every
+		 * load keeps its voltage. A bus that cannot carry all the loads (a fuel cell that is not warm yet) did drop them, recover, restart them and drop them again, and so on (every lamp
+		 * and display flashing); now it settles with the loads that it can carry (the first half of the list, then the first quarter...) and the others wait for the next try.
+		 */
+		void RestartLoads( const int* idx, int n )
+		{
+			double saved[NODE_COUNT];
+			for (int i = 0; i < NODE_COUNT; i++) saved[i] = volt[i];
+			for (int tryN = n; tryN >= 1; tryN /= 2)
+			{
+				for (int i = 0; i < tryN; i++)
+				{
+					load[idx[i]].dropped = false;
+					load[idx[i]].underTime = 0.0;
+				}
+				const bool solved = Solve();
+				if (solved && LoadsHold( idx, tryN ))
+				{
+					for (int i = tryN; i < n; i++) load[idx[i]].restartTime = 0.0;
+					return;
+				}
+				for (int i = 0; i < tryN; i++) load[idx[i]].dropped = true;
+				for (int i = 0; i < NODE_COUNT; i++) volt[i] = saved[i];
+			}
+			for (int i = 0; i < n; i++) load[idx[i]].restartTime = 0.0;
+		}
+
 		void Update( double dt )
 		{
+			int ready[MAX_LOADS];// the loads that are ready to restart
+			int readyCount = 0;
 			// fuel cells
 			for (int k = 0; k < 3; k++)
 			{
@@ -1217,11 +1264,7 @@ namespace epsmodel
 						if (vt >= (vm + LOAD_RESTART_MARGIN))
 						{
 							l.restartTime += dt;
-							if (l.restartTime >= LOAD_RESTART_DELAY)
-							{
-								l.dropped = false;
-								l.underTime = 0.0;
-							}
+							if (l.restartTime >= LOAD_RESTART_DELAY) ready[readyCount++] = k;
 						}
 						else
 						{
@@ -1230,6 +1273,7 @@ namespace epsmodel
 					}
 				}
 			}
+			if (readyCount > 0) RestartLoads( ready, readyCount );
 			// sensors of the AC buses
 			for (int k = 0; k < INVERTER_COUNT; k++)
 			{

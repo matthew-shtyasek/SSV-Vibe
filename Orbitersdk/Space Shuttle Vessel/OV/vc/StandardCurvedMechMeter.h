@@ -62,15 +62,27 @@ Date         Developer
 
 #include "AtlantisVCComponent.h"
 #include "BasicMechMeter.h"
+#include <vector>
 
 
 namespace vc
 {
+	/**
+	 * A needle (or a tape marker) that turns about an axis. The needle is not an animation of Orbiter: the position of its vertices is computed here from the vertices of the mesh file (the pose at
+	 * the initial state of the animation) and written to the device mesh, so the place of the needle does not depend on how the graphics client moves the pivot of an animation.
+	 */
 	class StandardCurvedMechMeter:public BasicMechMeter
 	{
 		protected:
-			MGROUP_ROTATE* needle_rot;
 			double needleVel;// speed of the needle [1/s of the whole scale] (the needle has inertia, see OnPostStep)
+			double state;// position of the needle: 0 to 1 of the scale
+			UINT meshIdx;// mesh of the panel that has the needle
+			std::vector<NTVERTEX> nativeVtx;// the vertices of the group in the mesh file
+			DEVMESHHANDLE shownDev;// the device mesh that has the needle drawn at shownState (a new visual has a new mesh)
+			double shownState;
+			bool logged;
+
+			void ShowNeedle( void );
 		public:
 			StandardCurvedMechMeter( Atlantis* _sts, const string& _ident );
 			virtual ~StandardCurvedMechMeter();

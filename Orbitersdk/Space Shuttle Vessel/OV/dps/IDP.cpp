@@ -55,7 +55,6 @@ namespace dps {
 	{
 		usSPEC=dps::MODE_UNDEFINED;
 		usDISP=dps::MODE_UNDEFINED;
-		majfunc=GNC;
 		cScratchPadLine[0] = 0;
 		syntaxerr = false;
 	}
@@ -117,7 +116,10 @@ namespace dps {
 
 	MAJORFUNCTION IDP::GetMajfunc() const
 	{
-		return majfunc;
+		// the switch IDP/CRT MAJ FUNC (panels C2 and A12A2), the lines that GetGPC reads: GNC, PL, or SM with neither of them (the SYS SUMM key and the GPC of the displays follow the switch)
+		if (MajorFuncGNC.IsSet()) return GNC;
+		if (MajorFuncPL.IsSet()) return PL;
+		return SM;
 	}
 
 	bool IDP::IsCompleteLine() const
@@ -238,11 +240,6 @@ namespace dps {
 	void IDP::SetSpec(unsigned short spec)
 	{
 		usSPEC=spec;
-	}
-
-	void IDP::SetMajFunc(MAJORFUNCTION func)
-	{
-		majfunc=func;
 	}
 
 	void IDP::ClearScratchPadLine()

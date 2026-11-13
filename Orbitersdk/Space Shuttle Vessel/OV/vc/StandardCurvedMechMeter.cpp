@@ -16,15 +16,23 @@ Date         Developer
 
 namespace vc
 {
+	namespace
+	{
+		constexpr double MIN_REDRAW = 1.0e-5;// [share of the scale] the needle is written again when it moved by more than this
+	}
+
 	StandardCurvedMechMeter::StandardCurvedMechMeter( Atlantis* _sts, const string& _ident ):BasicMechMeter( _sts, _ident )
 	{
-		needle_rot = NULL;
 		needleVel = 0.0;
+		state = 0.0;
+		meshIdx = (UINT)(-1);
+		shownDev = NULL;
+		shownState = -1.0;
+		logged = false;
 	}
 
 	StandardCurvedMechMeter::~StandardCurvedMechMeter()
 	{
-		if (needle_rot) delete needle_rot;
 	}
 
 	void StandardCurvedMechMeter::DefineVCAnimations( UINT vc_idx )
@@ -32,24 +40,88 @@ namespace vc
 #if _DEBUG
 		oapiWriteLogV( "Standard Curved Mech Meter[%s]:\tDefine VC Animations()", GetQualifiedIdentifier().c_str() );
 #endif
+		// no animation of Orbiter (its pivot was seen far from the one that is given: the needles of the panels F9, O2 and O3 were away from their dials and tapes): the needle is placed by ShowNeedle
+		meshIdx = vc_idx;
+		state = InitialAnimState();
+		nativeVtx.clear();
+		shownDev = NULL;
+		shownState = -1.0;
+		return;
+	}
 
-		needle_rot = new MGROUP_ROTATE( vc_idx, &grpIndex, 1, GetReference(), GetDirection(), (float)(motionrange * RAD) );
-		anim = STS()->CreateAnimation( InitialAnimState() );
-		STS()->AddAnimationComponent( anim, 0.0, 1.0, needle_rot, NULL );
+	void StandardCurvedMechMeter::ShowNeedle( void )
+	{
+		if ((meshIdx == (UINT)(-1)) || (grpIndex == (UINT)(-1))) return;
+		VISHANDLE vis = STS()->Get_vis();
+		if (vis == 0)
+		{
+			shownDev = NULL;
+			return;
+		}
+		DEVMESHHANDLE hDev = STS()->GetDevMesh( vis, meshIdx );
+		if (hDev == NULL)
+		{
+			shownDev = NULL;
+			return;
+		}
+		if (nativeVtx.empty())
+		{
+			MESHHANDLE hTemplate = STS()->GetMeshTemplate( meshIdx );
+			MESHGROUP* g = (hTemplate != NULL) ? oapiMeshGroup( hTemplate, grpIndex ) : NULL;
+			if ((g == NULL) || (g->nVtx == 0) || (g->Vtx == NULL)) return;
+			nativeVtx.assign( g->Vtx, g->Vtx + g->nVtx );
+		}
+		if ((hDev == shownDev) && (fabs( state - shownState ) < MIN_REDRAW)) return;
+
+		// the mesh file has the needle at the initial state of the animation; the turn is the rest of the scale, about the axis through the reference point
+		const double angle = (state - InitialAnimState()) * motionrange * RAD;
+		const double c = cos( angle ), s = sin( angle );
+		const VECTOR3 axis = Normalize( GetDirection() );
+		const VECTOR3 ref = GetReference();
+		std::vector<NTVERTEX> out( nativeVtx );
+		for (NTVERTEX& v : out)
+		{
+			const VECTOR3 p = _V( v.x, v.y, v.z ) - ref;
+			const VECTOR3 pr = (p * c) + (crossp( axis, p ) * s) + (axis * (dotp( axis, p ) * (1.0 - c)));
+			v.x = static_cast<float>(ref.x + pr.x);
+			v.y = static_cast<float>(ref.y + pr.y);
+			v.z = static_cast<float>(ref.z + pr.z);
+			const VECTOR3 n = _V( v.nx, v.ny, v.nz );
+			const VECTOR3 nr = (n * c) + (crossp( axis, n ) * s) + (axis * (dotp( axis, n ) * (1.0 - c)));
+			v.nx = static_cast<float>(nr.x);
+			v.ny = static_cast<float>(nr.y);
+			v.nz = static_cast<float>(nr.z);
+		}
+		GROUPEDITSPEC ges;
+		ges.flags = GRPEDIT_VTXCRD | GRPEDIT_VTXNML;
+		ges.UsrFlag = 0;
+		ges.Vtx = out.data();
+		ges.nVtx = static_cast<DWORD>(out.size());
+		ges.vIdx = NULL;
+		if (oapiEditMeshGroup( hDev, grpIndex, &ges ) == 0)
+		{
+			shownDev = hDev;
+			shownState = state;
+			if (!logged)
+			{
+				logged = true;
+				oapiWriteLogV( "(SSV_OV) [INFO] Meter %s: needle of the group %u of the mesh %u is placed by the module (%u vertices)", GetQualifiedIdentifier().c_str(), grpIndex, meshIdx, static_cast<unsigned int>(out.size()) );
+			}
+		}
 		return;
 	}
 
 	void StandardCurvedMechMeter::OnPostStep( double simt, double simdt, double mjd )
 	{
 		// the needle of an analog meter has inertia and a little elasticity: it accelerates, slows down, passes the value a little and settles; at the ends of
-		// the scale it hits the stop and bounces. A spring and a damper (1 Hz, damping 0.7: an overshoot of about 5%, about 1 s to settle), in the real time
+		// the scale it hits the stop and bounces. A spring and a damper (1 Hz, damping 0.7: an overshoot of about 5%), in the real time
 		// (the sim time can be accelerated), in small steps so that it does not depend on the frame rate. [E] the values of the meters of the orbiter are not published
 		if (simdt <= 0.0) return;
 		constexpr double W = 2.0 * 3.14159265358979 * 1.0;// [rad/s]
 		constexpr double Z = 0.7;
 		constexpr double REST = 0.25;// share of the speed that stays after the hit of the stop
 		const double tgt = range( 0.0, input.GetVoltage() / 5.0, 1.0 );
-		double x = STS()->GetAnimation( anim );
+		double x = state;
 		double dt = oapiGetSysStep();
 		if (dt > 0.1) dt = 0.1;
 		if (dt <= 0.0) return;
@@ -75,7 +147,8 @@ namespace vc
 			x = tgt;
 			needleVel = 0.0;
 		}
-		STS()->SetAnimation( anim, x );
+		state = x;
+		ShowNeedle();
 		return;
 	}
 }
