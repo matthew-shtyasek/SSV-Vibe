@@ -74,6 +74,12 @@ void PIDControl::SetGains(double pGain, double dGain, double iGain)
 	integralGain=iGain;
 }
 
+void PIDControl::SetGainsBumpless(double pGain, double dGain, double iGain)
+{
+	if ((integralGain != 0.0) && (iGain != 0.0)) integral *= integralGain / iGain;
+	SetGains(pGain, dGain, iGain);
+}
+
 void PIDControl::SetLimits(double min, double max)
 {
 	minOutput = min;

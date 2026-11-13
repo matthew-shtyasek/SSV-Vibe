@@ -268,8 +268,9 @@ namespace dps
 		WriteCOMPOOL_SS( SCP_R, static_cast<float>(-rates.y * DEG) );
 
 #if 1// for OSFS2016 only, r87 fixes issue
-		// HACK to avoid wrong data in first timestep, load parameters from scenario (or default values)
-		if (firststep)
+		// HACK to avoid wrong data in first timestep, load parameters from scenario (or default values); only in the first steps of the simulation, a software that starts
+		// later (the next phase of the flight) has the right data and the default values would be wrong for it (the dynamic pressure of 0 psf in the filter of the TAEM guidance)
+		if (firststep && (simt < SIM_START_WINDOW_S))
 		{
 			firststep = false;
 			WriteCOMPOOL_SS( SCP_QBAR, QBAR_0 );

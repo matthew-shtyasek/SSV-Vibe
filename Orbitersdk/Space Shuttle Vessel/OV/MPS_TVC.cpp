@@ -129,7 +129,7 @@ void MPS_TVC::UpdateActuator( double hydpri, double hydsec, double& cur, double 
 	if ((hydpri < 1500) && (hydsec < 1500)) return;
 
 	double temp = tgt - cur;
-	if (fabs( temp ) < (dt * 15.0))// HACK 10-20บ/s limit
+	if (fabs( temp ) < (dt * 15.0))// HACK 10-20ยบ/s limit
 	{
 		cur = tgt;
 	}

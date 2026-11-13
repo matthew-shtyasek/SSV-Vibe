@@ -58,6 +58,7 @@ namespace rcsjets
 	// OMS to aft RCS interconnect: the valves of the panels O7 and O8 decide (RCSValves.h); the software gauges the use of an OMS pod and rings a class 3 alarm above 1000 lb
 	// of a pod (JSC 10588 3.1: more could dry the communication screens of the OMS tanks, the RCS Workbook says 8.37 percent)
 	inline constexpr double OMSRCS_ALARM_LB = 1000.0;// [lb] used from a pod
+	inline constexpr const char* OMSRCS_ALARM_MSG = "    OMS RCS I/C";// class 3 message on the CRT [E]: the exact text of the software is not published
 
 	struct Def
 	{
@@ -151,6 +152,7 @@ namespace rcsjets
 	}
 
 	inline constexpr double LEVER = 15.0;// [m] to compare a force with a moment
+	inline constexpr double JET_DRY_KG = 0.2, JET_REFILLED_KG = 1.0;// [kg] a tank below the first has no useful thrust; its jets come back above the second (not with the numerical noise of the tank)
 	inline constexpr double INERTIA_X = 8.7e6, INERTIA_Y = 9.0e6, INERTIA_Z = 1.1e6;// [kg m^2] of an orbiter with the payload bay empty (about the pitch, yaw and roll axes)
 
 	/** A moment weighted by the inverse of the inertia (relative to the pitch): what matters is the angular acceleration. */
@@ -232,7 +234,7 @@ namespace rcsjets
 	 * Jets for a rotation: the set of up to k jets (of the primary ones or of the vernier ones) that turns the vehicle best about the axis with the
 	 * least net force and the least moment about the other axes.
 	 * @param excluded the jets that do not work or that are not selected (bits)
-	 * @return the bits of the jets (0 if there is none)
+	 * @return the bits of the jets (0 if there is none, or if the primary jets that are left do more harm than good about the axis)
 	 */
 	inline uint64_t SelectRotation( int axis, int sign, int k, bool vernier, uint64_t excluded, const VECTOR3& cg )
 	{
@@ -274,6 +276,10 @@ namespace rcsjets
 				bestMask = m;
 			}
 		}
+		// the best set that is left does more harm than good (more moment about the other axes and net force than about the commanded axis): the command is not
+		// executed, as in the real software (CSDL-R-881: "warning that the command is ignored due to jet failures"). The primary jets only: the vernier jets
+		// of the document have no such rule, their selection takes the jets with the largest dot product with the command
+		if (!vernier && (bestValue <= 0.0)) return 0;
 		uint64_t best = 0;
 		for (int i = 0; i < n; i++)
 		{
@@ -320,6 +326,9 @@ namespace rcsjets
 				bestMask = m;
 			}
 		}
+		// the best set that is left does more harm than good (more moment about the other axes and net force than about the commanded axis): the command is not
+		// executed, as in the real software (CSDL-R-881: "warning that the command is ignored due to jet failures")
+		if (bestValue <= 0.0) return 0;
 		uint64_t best = 0;
 		for (int i = 0; i < n; i++)
 		{
@@ -363,11 +372,31 @@ namespace rcsjets
 		return m;
 	}
 
-	/** Moment of the vernier jets (2 of them) relative to the primary ones at the full level of the DAP (6 jets, 4 for the roll) about an axis: the DAP in the vernier mode uses it. */
-	inline double VernierTorqueRatio( int axis, const VECTOR3& cg )
+	/**
+	 * Jets that the entry DAP (MM 304 and 305) does not use: "The forward RCS jets are not used during entry. After entry interface, only the four Y-axis
+	 * and six Z-axis RCS jets on each aft RCS pod are used. No X-axis or vernier jets are used." (Crew Operations Manual, USA007587, 2.22).
+	 * The X-axis jets are the ones whose name ends with A (aft firing) or F (forward firing).
+	 */
+	inline uint64_t EntryExcludedMask( void )
 	{
-		static double cache[3] = {-1.0, -1.0, -1.0};// the DAP asks every step: computed once
+		uint64_t m = RegionMask( true );
+		for (int i = 0; i < COUNT; i++)
+		{
+			const Def& d = Jets()[i];
+			if (d.vernier || (d.name[2] == 'A') || (d.name[2] == 'F')) m |= Bit( i );
+		}
+		return m;
+	}
+
+	/**
+	 * Moment of the vernier jets (2 of them) relative to the primary ones at the full level of the DAP (6 jets, 4 for the roll) about an axis, with the
+	 * nominal geometry (the reference point of the jet positions, as the jet tables of the DAP): the DAP in the vernier mode uses it.
+	 */
+	inline double VernierTorqueRatio( int axis )
+	{
+		static double cache[3] = {-1.0, -1.0, -1.0};// the DAP asks every step and the geometry does not change: computed once
 		if ((axis >= 0) && (axis < 3) && (cache[axis] >= 0.0)) return cache[axis];
+		const VECTOR3 cg = _V( 0.0, 0.0, 0.0 );
 		const VECTOR3 a = RotationAxis( axis, 1 );
 		const uint64_t pri = SelectRotation( axis, 1, (axis == ROT_ROLL) ? 4 : 6, false, 0, cg );
 		const uint64_t ver = SelectRotation( axis, 1, 2, true, 0, cg );
@@ -380,11 +409,12 @@ namespace rcsjets
 		return r;
 	}
 
-	/** Torque [N m] of the vernier jets (the set of 2 that the DAP selects) about an axis (mean of the two directions): the DAP in the vernier mode uses it. */
-	inline double VernierTorque( int axis, const VECTOR3& cg )
+	/** Torque [N m] of the vernier jets (the set of 2 that the DAP selects) about an axis (mean of the two directions), with the nominal geometry: the DAP in the vernier mode uses it. */
+	inline double VernierTorque( int axis )
 	{
-		static double cache[3] = {-1.0, -1.0, -1.0};// the DAP asks every step: computed once
+		static double cache[3] = {-1.0, -1.0, -1.0};// the DAP asks every step and the geometry does not change: computed once
 		if ((axis >= 0) && (axis < 3) && (cache[axis] >= 0.0)) return cache[axis];
+		const VECTOR3 cg = _V( 0.0, 0.0, 0.0 );
 		double sum = 0.0;
 		for (int sign = -1; sign <= 1; sign += 2)
 		{
@@ -396,6 +426,38 @@ namespace rcsjets
 		const double t = 0.5 * sum;
 		if ((axis >= 0) && (axis < 3)) cache[axis] = t;
 		return t;
+	}
+
+	/**
+	 * Torque [N m] about an axis of the primary jets that a rotation command of the level asks for (1/3, 2/3, 1 of the DAP: 1, 2, 3 couples), the mean of the two directions, with the nominal
+	 * geometry: the orbit DAP in the primary mode uses it (the jets of the table are the ones that the vessel fires, so the rate that a firing gives is the one that the DAP expects).
+	 */
+	inline double RotationTorque( int axis, double level )
+	{
+		static double cache[3][3] = {{-1.0, -1.0, -1.0}, {-1.0, -1.0, -1.0}, {-1.0, -1.0, -1.0}};// the DAP asks every step and the geometry does not change: computed once
+		int couples = static_cast<int>(floor( (level * 3.0) + 0.5 ));
+		couples = (couples < 1) ? 1 : ((couples > 3) ? 3 : couples);
+		const bool cached = (axis >= 0) && (axis < 3);
+		if (cached && (cache[axis][couples - 1] >= 0.0)) return cache[axis][couples - 1];
+		const VECTOR3 cg = _V( 0.0, 0.0, 0.0 );
+		double sum = 0.0;
+		for (int sign = -1; sign <= 1; sign += 2)
+		{
+			bool vernier;
+			const VECTOR3 a = RotationAxis( axis, sign );
+			VECTOR3 f, m;
+			SetWrench( SelectRotation( axis, sign, RotationJetCount( axis, couples / 3.0, vernier ), false, 0, cg ), cg, f, m );
+			sum += Dot3( m, a );
+		}
+		const double t = 0.5 * sum;
+		if (cached) cache[axis][couples - 1] = t;
+		return t;
+	}
+
+	/** Torque of the shortest firing of the primary jets (one couple) relative to the full level of the DAP about an axis: a third for the pitch and the yaw, a half for the roll (4 jets at the full level, 2 at the lowest). */
+	inline double SmallestFiringRatio( int axis )
+	{
+		return RotationTorque( axis, 1.0 / 3.0 ) / RotationTorque( axis, 1.0 );
 	}
 
 	// ---- the valve of a jet ----

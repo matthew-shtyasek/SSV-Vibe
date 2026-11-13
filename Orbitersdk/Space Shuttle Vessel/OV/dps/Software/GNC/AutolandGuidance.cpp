@@ -378,6 +378,9 @@ namespace dps
 
 		TGMER = 0.0;
 
+		// the filter of the airspeed starts at the airspeed (from 0 the flare phase divided by a small airspeed: the arcsine of a ratio over 1 is not a number, and the filters kept it)
+		fltrA13->SetSteadyState( V_T );
+
 		SB_FIRSTPASS = 1;
 
 		WriteCOMPOOL_IS( SCP_RETRACT_BF, 1 );// command B/F to trail
@@ -500,7 +503,7 @@ namespace dps
 				}
 				else NZ_C4 = 0.0;
 
-				GAMMA_AIRDOT_SYNC = asin( H_DOT / V_T_FILT ) * DEG;
+				GAMMA_AIRDOT_SYNC = asin( range( -1.0, H_DOT / V_T_FILT, 1.0 ) ) * DEG;
 
 				// HACK disabled integrator feedback, as it tracks pull-up circle better without it
 				TGM = (GAMMA_REF_2 - GAMMA_AIRDOT_SYNC/* - GAMMA_C3*/) / TAU_GAMMA;
@@ -564,8 +567,8 @@ namespace dps
 		{
 			SB_MODE = 1;
 			SB_SEL = ReadCOMPOOL_IS( SCP_SB_SEL );
-			fltrA14->SetInitialValue( VI );
-			fltrA14_WINDSPEED->SetInitialValue( ReadCOMPOOL_SS( SCP_VE ) - EAS_FILT );
+			fltrA14->SetSteadyState( VI );
+			fltrA14_WINDSPEED->SetSteadyState( V_T - ReadCOMPOOL_SS( SCP_VE ) );// (the input of the filter is the true airspeed minus the ground speed)
 
 			DSBC_SMART = 0.0;
 			TDX_1 = 0.0;

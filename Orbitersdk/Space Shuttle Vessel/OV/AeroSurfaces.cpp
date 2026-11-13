@@ -670,7 +670,7 @@ double AeroSurfaces::GetElevonSealPanel1AnimState( double elevon ) const
 	// -36.5 -24.0
 	double pos = 0.0;
 
-	if (elevon > 0.0)// ordered to search from 0บ out
+	if (elevon > 0.0)// ordered to search from 0ยบ out
 	{
 		if (elevon < 5.0) pos = elevon * 0.42;// 0;+5
 		else if (elevon < 10.0) pos = (elevon * 0.38) + 0.2;// +5;+10
@@ -713,7 +713,7 @@ double AeroSurfaces::GetElevonSealPanel8AnimState( double elevon ) const
 	// -36.5 -21.3
 	double pos = 0.0;
 
-	if (elevon > 0.0)// ordered to search from 0บ out
+	if (elevon > 0.0)// ordered to search from 0ยบ out
 	{
 		if (elevon < 5.0) pos = elevon * 0.38;// 0;+5
 		else if (elevon < 10.0) pos = (elevon * 0.34) + 0.2;// +5;+10
@@ -756,7 +756,7 @@ double AeroSurfaces::GetElevonSealPanel9AnimState( double elevon ) const
 	// -36.5 -20.9
 	double pos = 0.0;
 
-	if (elevon > 0.0)// ordered to search from 0บ out
+	if (elevon > 0.0)// ordered to search from 0ยบ out
 	{
 		if (elevon < 5.0) pos = elevon * 0.38;// 0;+5
 		else if (elevon < 10.0) pos = (elevon * 0.34) + 0.2;// +5;+10
@@ -799,7 +799,7 @@ double AeroSurfaces::GetElevonSealPanel15AnimState( double elevon ) const
 	// -36.5 -17.9
 	double pos = 0.0;
 
-	if (elevon > 0.0)// ordered to search from 0บ out
+	if (elevon > 0.0)// ordered to search from 0ยบ out
 	{
 		if (elevon < 5.0) pos = elevon * 0.36;// 0;+5
 		else if (elevon < 10.0) pos = (elevon * 0.34) + 0.1;// +5;+10

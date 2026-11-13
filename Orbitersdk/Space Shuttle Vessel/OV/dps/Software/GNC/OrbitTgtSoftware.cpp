@@ -181,7 +181,7 @@ pOMSBurnSoftware(NULL), pStateVectorSoftware(NULL)
 	ZOFF_ILOAD_ARRAY[18] = 1800.0;
 	LAMB_ILOAD[18] = 1;
 
-	EL_TOL = 0.005; //About 0.3°
+	EL_TOL = 0.005; //About 0.3Â°
 	EL_DH_TOL = 10.0;
 	DEL_X_GUESS[0] = 100.0;
 	DEL_X_GUESS[1] = 60.0;
@@ -860,7 +860,7 @@ void OrbitTgtSoftware::PROX_EXEC()
 	//First pass
 	if (PROX_FIRST_PASS_STATUS)
 	{
-		//Set the prox base time to the I–load values by setting up the inputs and calling the time conversion task
+		//Set the prox base time to the Iâ€“load values by setting up the inputs and calling the time conversion task
 		PROX_BASE_TIME = ConvertDDHHMMSSToSeconds(BASE_START);
 		//Put the base time into the display
 		PROX_BASE[0] = BASE_START[0];
@@ -1407,7 +1407,7 @@ VECTOR3 OrbitTgtSoftware::ORBLV(VECTOR3 RS, VECTOR3 VS, VECTOR3 DV_INER)
 
 	//Compute the transformation matrix from M50 inertial frame to the local vertical inertial Shuttle-centered rectangular coordinate frame
 	MAT_M50_LVIR = LVLHMatrix(RS, VS);
-	//Convert to a Shuttle–centered LVLH frame
+	//Convert to a Shuttleâ€“centered LVLH frame
 	return mul(MAT_M50_LVIR, DV_INER);
 }
 

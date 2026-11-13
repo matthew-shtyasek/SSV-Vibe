@@ -216,7 +216,7 @@ void LandingGear::Realize( void )
 
 void LandingGear::AddAnimation( void )
 {
-	// assume doors open in the initial ~10บ of gear motion
+	// assume doors open in the initial ~10ยบ of gear motion
 
 	static UINT LNosewheelDoorGrp[2] = {GRP_NLG_DOOR_LEFT_EXTERIOR, GRP_NLG_DOOR_LEFT_INTERIOR};
 	MGROUP_ROTATE* LNosewheelDoor = new MGROUP_ROTATE( STS()->OVmesh(), LNosewheelDoorGrp, 2, NLG_DOOR_LEFT_REF, NLG_DOOR_LEFT_AXIS, NLG_DOOR_LEFT_ANGLE );
@@ -279,6 +279,9 @@ void LandingGear::OnPostStep( double simt, double simdt, double mjd )
 
 	if ((RMG == MLG_OPEN_POS) && STS()->GroundContact()) RMG_NoWOW = false;
 	else RMG_NoWOW = true;
+
+	// the touchdown and the end of the rollout go to the log of the flight
+	STS()->LogLanding( !NLG_NoWOW, !LMG_NoWOW, !RMG_NoWOW );
 
 	// brakes
 	Brakes();

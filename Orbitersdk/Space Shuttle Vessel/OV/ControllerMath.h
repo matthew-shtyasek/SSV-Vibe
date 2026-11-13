@@ -267,6 +267,68 @@ namespace ctrlmath
 		return best;
 	}
 
+	/** Signature of a set of controllers: the names sorted and joined with '|' (the same set in any order gives the same signature). */
+	inline std::string DeviceSignature( std::vector<std::string> names )
+	{
+		std::sort( names.begin(), names.end() );
+		std::string s;
+		for (size_t i = 0; i < names.size(); i++) s += ((i > 0) ? "|" : "") + names[i];
+		return s;
+	}
+
+	/** A controller of the cache of the last enumeration: instance (text of the GUID) and name. */
+	struct CachedDevice
+	{
+		std::string guid;
+		std::string name;
+	};
+
+	/**
+	 * Text of the cache of the enumeration of the controllers (DirectInput can take 10 s or more to list them with some drivers, so the list
+	 * of the last start is used when the set of the controllers is the same): the signature of the set, one line per controller.
+	 */
+	inline std::string FormatDeviceCache( const std::string& signature, const std::vector<CachedDevice>& devices )
+	{
+		std::string text = "signature\t" + signature + "\n";
+		for (const auto& d : devices)
+		{
+			std::string name = d.name;
+			std::replace( name.begin(), name.end(), '\t', ' ' );
+			std::replace( name.begin(), name.end(), '\r', ' ' );
+			std::replace( name.begin(), name.end(), '\n', ' ' );
+			text += "device\t" + d.guid + "\t" + name + "\n";
+		}
+		return text;
+	}
+
+	/** Reads the cache written by FormatDeviceCache. @return false if the text is not a cache (the controllers then have to be enumerated) */
+	inline bool ParseDeviceCache( const std::string& text, std::string& signature, std::vector<CachedDevice>& devices )
+	{
+		devices.clear();
+		std::istringstream in( text );
+		std::string line;
+		if (!std::getline( in, line )) return false;
+		if (!line.empty() && (line.back() == '\r')) line.pop_back();
+		if (line.compare( 0, 10, "signature\t" ) != 0) return false;
+		signature = line.substr( 10 );
+		while (std::getline( in, line ))
+		{
+			if (!line.empty() && (line.back() == '\r')) line.pop_back();
+			if (line.empty()) continue;
+			const size_t tab = (line.compare( 0, 7, "device\t" ) == 0) ? line.find( '\t', 7 ) : std::string::npos;
+			if ((tab == std::string::npos) || (tab == 7))
+			{
+				devices.clear();
+				return false;
+			}
+			CachedDevice d;
+			d.guid = line.substr( 7, tab - 7 );
+			d.name = line.substr( tab + 1 );
+			devices.push_back( d );
+		}
+		return true;
+	}
+
 	/** Default dead zone of an input when it is assigned (the brakes and the SBTC use the whole range of the axis). */
 	inline double DefaultDeadzone( const std::string& input )
 	{

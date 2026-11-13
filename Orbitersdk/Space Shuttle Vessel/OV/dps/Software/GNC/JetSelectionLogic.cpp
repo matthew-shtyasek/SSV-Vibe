@@ -7,6 +7,7 @@ Date         Developer
 2022/12/23   GLS
 ********************************************/
 #include "JetSelectionLogic.h"
+#include "../../../Atlantis.h"
 
 
 namespace dps
@@ -44,6 +45,8 @@ namespace dps
 
 	bool JetSelectionLogic::OnMajorModeChange( unsigned int newMajorMode )
 	{
+		// the entry DAP uses only the Y and Z jets of the aft pods (COM 2.22: "The forward RCS jets are not used during entry")
+		STS()->SetEntryJets( (newMajorMode == 304) || (newMajorMode == 305) );
 		switch (newMajorMode)
 		{
 			/*case 102:

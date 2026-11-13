@@ -42,6 +42,7 @@ Date         Developer
 #include "UniversalPointing.h"
 #include "GNCUtilities.h"
 #include "../../../RCSMath.h"
+#include "../../../oms/OMSTVCLoop.h"
 #include "../../../SSVOptions.h"
 #include "../../../Atlantis.h"
 
@@ -80,7 +81,7 @@ static void LoadAttManeuver(const char* value, AttManeuver& maneuver)
 
 OrbitDAP::OrbitDAP(SimpleGPCSystem* pGPC)
 : SimpleGPCSoftware(pGPC, "OrbitDAP"),
-OMSTVCControlP(5.0, 0.0, 0.5, -6.0, 6.0 ), OMSTVCControlY( 4.0, 0.0, 0.75, -7.0, 7.0 ), OMSTVCControlR(5.0, 0.0, 0.5, -6.0, 6.0 ),
+OMSTVCControlP( omstvc::RATE_GAIN_PITCH, 0.0, omstvc::INTEGRAL_GAIN_PITCH, -omstvc::LIMIT_PITCH, omstvc::LIMIT_PITCH ), OMSTVCControlY( omstvc::RATE_GAIN_YAW, 0.0, omstvc::INTEGRAL_GAIN_YAW, -omstvc::LIMIT_YAW, omstvc::LIMIT_YAW ), OMSTVCControlR( omstvc::RATE_GAIN_ROLL, 0.0, omstvc::INTEGRAL_GAIN_ROLL, -omstvc::LIMIT_ROLL, omstvc::LIMIT_ROLL ),
 ControlMode(RCS),
 DAPMode(PRI), DAPSelect(A), DAPControlMode(INRTL), editDAP(-1),
 ManeuverStatus(MNVR_OFF),
@@ -97,9 +98,9 @@ pStateVector(NULL), pUniversalPointing(NULL)
 	ActiveManeuver.IsValid = false;
 	CurManeuver.IsValid = false;
 
-	Torque.data[PITCH]=ORBITER_PITCH_TORQUE;
-	Torque.data[YAW]=ORBITER_YAW_TORQUE;
-	Torque.data[ROLL]=ORBITER_ROLL_TORQUE;
+	Torque.data[PITCH]=rcsjets::RotationTorque( PITCH, 1.0 );
+	Torque.data[YAW]=rcsjets::RotationTorque( YAW, 1.0 );
+	Torque.data[ROLL]=rcsjets::RotationTorque( ROLL, 1.0 );
 
 	// The below is a nominal iloaded ISS rendezvous DAP setup
 
@@ -653,6 +654,7 @@ pStateVector(NULL), pUniversalPointing(NULL)
 
 OrbitDAP::~OrbitDAP()
 {
+	STS()->LogEnd( flightLog );
 }
 
 void OrbitDAP::InitOMSTVC( const VECTOR3& Trim, CONTROL_MODE Mode )
@@ -779,6 +781,13 @@ void OrbitDAP::StartManeuver(const MATRIX3& tgtAtt, AttManeuver::TYPE type)
 	}
 }
 
+namespace
+{
+	constexpr double ARRIVED_ANGLE_FRACTION = 0.1;// a maneuver is over when the attitude error is this part of the attitude deadband
+	constexpr double ARRIVED_RATE_FRACTION = 0.2;// and the rates are within this part of the rate deadband of the rates of the target
+	constexpr double RHC_SOFT_STOP_RATE = 1000.0;// [deg/s] rate command of a stick past the soft stop: the jets fire at the full level until the stick leaves the soft stop
+}
+
 bool OrbitDAP::GetRHCRequiredRates()
 {
 	bool outOfDetent = false;
@@ -805,13 +814,16 @@ bool OrbitDAP::GetRHCRequiredRates()
 					// if RHC was pushed past soft stop previously (high rotation rates), maintain high rotation rate; otherwise rotate at specified rate
 					degReqdRates.data[i] = max(degRotRate, abs(degAngularVelocity.data[i]))*sign( RHC[i] );
 				}
+				else if (RotPulseInProg[i] && (fabs( degReqdRates.data[i] ) >= RHC_SOFT_STOP_RATE)) { // PULSE: the stick came back from the soft stop, the command of the soft stop is over (it stayed until the stick reached the detent, and the jets fired at the full level while the stick returned: seconds): the vehicle keeps the rate that it has
+					degReqdRates.data[i] = degAngularVelocity.data[i];
+				}
 				else if(!RotPulseInProg[i]) { // PULSE
 					degReqdRates.data[i] = degReqdRates.data[i]+degRotPulse*sign( RHC[i] );
 					RotPulseInProg[i]=true;
 				}
 			}
 			else {
-				degReqdRates.data[i] = 1000*sign( RHC[i] );
+				degReqdRates.data[i] = RHC_SOFT_STOP_RATE*sign( RHC[i] );
 			}
 		}
 	}
@@ -867,6 +879,11 @@ void OrbitDAP::HandleTHCInput(double simdt)
 	}
 }
 
+bool OrbitDAP::HoldsAttitude( int axis ) const
+{
+	return (DAPControlMode == AUTO) || (RotMode[axis] == DISC_RATE);
+}
+
 void OrbitDAP::CalcEulerAxisRates()
 {
 	double timeAcc = rcsmath::ThrustReduction( oapiGetTimeAcceleration() );// the time acceleration (1 in real time)
@@ -876,7 +893,7 @@ void OrbitDAP::CalcEulerAxisRates()
 	//Rates=RotationAxis*-RotRate;
 	RotationAxis = _V(RotationAxis.y, RotationAxis.z, RotationAxis.x); // change rotation axis so PYR axes are mapped correctly
 	for(unsigned int i=0;i<3;i++) {
-		if(DAPControlMode==AUTO || RotMode[i]==DISC_RATE) {
+		if(HoldsAttitude(i)) {
 			degReqdRates.data[i]=(RotationAxis.data[i]*degRotRate) + degNullRates.data[i];// rate of the maneuver + rate of the moving frame (LVLH, universal pointing)
 			if(abs(ATT_ERR.data[i]) <= NullStartAngle(abs(radAngularVelocity.data[i] - (RAD*degNullRates.data[i])), OrbiterMass, PMI.data[i], Torque.data[i]/timeAcc)) {
 				degReqdRates.data[i] = degNullRates.data[i];
@@ -891,12 +908,57 @@ void OrbitDAP::CalcEulerAxisRates()
 	}
 }
 
-void OrbitDAP::CalcMultiAxisRates(const VECTOR3& degNullRatesLocal)
+namespace
+{
+	constexpr double CORRECTION_PER_LIMIT = 2.0;// the rate that corrects an attitude error is at least this many times the limit of the rate of an axis that rotates
+	// The rate that corrects an attitude error of the hold is constant (this part of the rate of a rotation): the rate that fell with the error (a fifth of it) was followed by the jets with a pulse every
+	// 0.3 s at the end of every correction (a vernier hold of an hour: 324 firings, 5.3 to 6.2 lb), and the jets seconds of a correction grow with its rate (a tenth of the rate of a rotation: 2.5 lb/hr,
+	// a fortieth: 1.1 to 1.3 lb/hr, this part: 0.3 to 0.45 lb/hr in a hold without disturbances; the planning figure of the real flights is 0.7 lb/hr with the disturbances that the stand does not have:
+	// the gravity gradient, the venting, the motion of the crew). Under a rate of three times the limit of the rate (CORRECTION_PER_LIMIT) the correction does not go.
+	constexpr double CORRECTION_RATE_FRACTION = 0.0125;
+	constexpr double MIN_PULSE_BAND = 1.0;// in real time the limit of the rate is at least the rate that the shortest firing gives (a pulse brings the rate error from above the limit to inside it, and the disturbance of the other axes, up to half of it, does not start the next one)
+}
+
+VECTOR3 OrbitDAP::RateLimits( double simdt, bool assumeRotating ) const
+{
+	const VECTOR3 PRI_LIMITS = _V(0.005, 0.005, 0.005);
+	const VECTOR3 VERN_LIMITS = _V(0.0015, 0.0015, 0.0015);
+	VECTOR3 Limits;
+	const double timeAcc = rcsmath::ThrustReduction( oapiGetTimeAcceleration() );// the time acceleration (1 in real time)
+	if(DAPMode != VERN) { // PRI/ALT
+		for(unsigned int i=0;i<3;i++) {
+			if(assumeRotating || RotatingAxis[i] || RHCOutOfDetent(i)) Limits.data[i] = max(2.0*PRI_LIMITS.data[i], 0.5*RotationRateChange(OrbiterMass, PMI.data[i], Torque.data[i]/timeAcc, simdt));
+			else if(NullingRates[i] || RotPulseInProg[i]) Limits.data[i] = max(PRI_LIMITS.data[i], 0.5*RotationRateChange(OrbiterMass, PMI.data[i], Torque.data[i]/timeAcc, simdt));
+			else Limits.data[i] = degRateDeadband;
+		}
+	}
+	else { // VERN
+		for(unsigned int i=0;i<3;i++) {
+			if(assumeRotating || RotatingAxis[i] || NullingRates[i] || RHCOutOfDetent(i)) Limits.data[i] = max(VERN_LIMITS.data[i], 0.5*RotationRateChange(OrbiterMass, PMI.data[i], Torque.data[i]/timeAcc, simdt));
+			else Limits.data[i] = degRateDeadband;
+		}
+	}
+	// in real time the shortest firing of a jet (the minimum on-time of the valve, 0.08 s) is longer than a step: the rate limits are not finer than half
+	// the rate change of that firing at the lowest level (1/3 of the primary jets), or the jets fire in both directions in every step
+	if (oapiGetTimeAcceleration() <= 1.0)
+	{
+		for(unsigned int i=0;i<3;i++) {
+			const double minPulse = MIN_PULSE_BAND*RotationRateChange(OrbiterMass, PMI.data[i], Torque.data[i]*((DAPMode != VERN) ? rcsjets::SmallestFiringRatio( i ) : 1.0), rcsmath::MIN_PULSE);
+			if (Limits.data[i] < minPulse && (assumeRotating || RotatingAxis[i] || NullingRates[i] || RotPulseInProg[i] || RHCOutOfDetent(i))) Limits.data[i] = minPulse;
+		}
+	}
+	return Limits;
+}
+
+void OrbitDAP::CalcMultiAxisRates(const VECTOR3& degNullRatesLocal, double simdt)
 {
 	double timeAcc = rcsmath::ThrustReduction( oapiGetTimeAcceleration() );// the time acceleration (1 in real time)
+	// the rate that brings the attitude back must be out of the dead zone of the rate (a correction of 0.01 to 0.02 deg/s under the limit of a rotating axis, 0.04 deg/s for the shortest
+	// firing of the primary jets in real time, was never fired: the attitude drifted out of the dead band by tens of degrees, LVLH of the PRI DAP 20 degrees away in 25 minutes)
+	const VECTOR3 rotatingLimits = RateLimits( simdt, true );
 
 	for(unsigned int i=0;i<3;i++) {
-		if(DAPControlMode==AUTO || RotMode[i]==DISC_RATE) {
+		if(HoldsAttitude(i)) {
 			degReqdRates.data[i]=0.0;
 			if((RotatingAxis[i] || abs(ATT_ERR.data[i])>degAttDeadband)) {
 				if(abs(ATT_ERR.data[i])<0.05) {
@@ -909,7 +971,7 @@ void OrbitDAP::CalcMultiAxisRates(const VECTOR3& degNullRatesLocal)
 						degReqdRates.data[i] = 0.0;
 					}
 					else {
-						degReqdRates.data[i] = sign(ATT_ERR.data[i])*range(0.05*degRotRate, abs(ATT_ERR.data[i])/5.0, 0.1*degRotRate);
+						degReqdRates.data[i] = sign(ATT_ERR.data[i])*(std::min)( degRotRate, (std::max)( CORRECTION_RATE_FRACTION*degRotRate, CORRECTION_PER_LIMIT*rotatingLimits.data[i] ) );
 					}
 				}
 			}
@@ -921,53 +983,77 @@ void OrbitDAP::CalcMultiAxisRates(const VECTOR3& degNullRatesLocal)
 
 	// add null rates to maintain attitude in rotation frame
 	for(int i=0;i<3;i++) {
-		if(DAPControlMode==AUTO || RotMode[i]==DISC_RATE) degReqdRates.data[i]+=degNullRatesLocal.data[i];
+		if(HoldsAttitude(i)) degReqdRates.data[i]+=degNullRatesLocal.data[i];
+	}
+}
+
+bool OrbitDAP::RHCOutOfDetent( int axis ) const
+{
+	// the hand controller commands the rate of the axis: the limit of the rate is the one of a rotation (not the rate deadband of a hold, which is as large as the rate that the stick commands)
+	if (axis == PITCH) return !pRHC_SOP->GetPitchDetent();
+	if (axis == YAW) return !pRHC_SOP->GetYawDetent();
+	return !pRHC_SOP->GetRollDetent();
+}
+
+bool OrbitDAP::ManeuverArrived( void ) const
+{
+	// the nulling of an attitude error of hundredths of a degree took the jets many firings in both directions (the direction of the rotation is not defined there, and the rate that corrects it
+	// is the rate of the maneuver): the maneuver is over when the attitude is within a part of the deadband and the rates are near the target's, the hold of the deadband takes the rest
+	// the hand controller commands the rate: a maneuver that it starts is not over
+	if (RHCOutOfDetent( PITCH ) || RHCOutOfDetent( YAW ) || RHCOutOfDetent( ROLL )) return false;
+	if (length( ATT_ERR ) > (ARRIVED_ANGLE_FRACTION * degAttDeadband)) return false;
+	for (int i = 0; i < 3; i++) {
+		if (fabs( degAngularVelocity.data[i] - degNullRates.data[i] ) > (ARRIVED_RATE_FRACTION * degRateDeadband)) return false;
+	}
+	return true;
+}
+
+double OrbitDAP::FiringAcceleration( int axis, double level ) const
+{
+	const double timeAcc = rcsmath::ThrustReduction( oapiGetTimeAcceleration() );// the time acceleration (1 in real time)
+	// vernier: the torque of the vernier jets; primary and alternate: the torque of the DAP with the options of the jets, for the couples of the level
+	const double torque = (DAPMode == VERN) ? Torque.data[axis] : (Torque.data[axis] * (rcsjets::RotationTorque( axis, level ) / rcsjets::RotationTorque( axis, 1.0 )));
+	return RotationRateChange( OrbiterMass, PMI.data[axis], torque / timeAcc, 1.0 );
+}
+
+void OrbitDAP::UpdateFiringPrediction( double simdt )
+{
+	for(unsigned int i=0;i<3;i++) {
+		const double level = lastRotLevels.data[i];
+		if (level != 0.0) {
+			const double accel = sign( level )*FiringAcceleration( i, fabs( level ) );
+			if (sign( accel ) != sign( rotPendingAccel[i] )) rotOnTime[i] = 0.0;// the other direction: a new firing
+			rotOnTime[i] += simdt;
+			rotPendingAccel[i] = accel;
+			rotPendingTime[i] = (std::max)( 0.0, rcsmath::MIN_PULSE - rotOnTime[i] );
+		}
+		else {
+			rotOnTime[i] = 0.0;
+			rotPendingTime[i] = (std::max)( 0.0, rotPendingTime[i] - simdt );
+		}
 	}
 }
 
 void OrbitDAP::SetRates(const VECTOR3 &degRates, double simdt)
 {
-	const VECTOR3 PRI_LIMITS = _V(0.005, 0.005, 0.005);
-	const VECTOR3 VERN_LIMITS = _V(0.0015, 0.0015, 0.0015);
 	//static char buf[100];
 
 
 	//double dDiff;
-	VECTOR3 Error = degRates-degAngularVelocity;
+	// the rate that the firings of the last steps still give is counted: with steps shorter than the minimum on-time of the valve the DAP saw only a part of a firing, and fired again
+	VECTOR3 degPredictedRates = degAngularVelocity;
+	for(unsigned int i=0;i<3;i++) degPredictedRates.data[i] += rotPendingAccel[i]*rotPendingTime[i];
+	VECTOR3 Error = degRates-degPredictedRates;
 	/*Error.data[YAW] = Error.data[YAW]; // temporary
 	Error.data[ROLL] = Error.data[ROLL];*/
 
 
 
-	VECTOR3 Limits;
-	double MaxThrusterLevel;
-	double timeAcc = rcsmath::ThrustReduction( oapiGetTimeAcceleration() );// the time acceleration (1 in real time)
-	if(DAPMode != VERN) { // PRI/ALT
-		for(unsigned int i=0;i<3;i++) {
-			//if(RotatingAxis[i] || NullingRates[i]) Limits.data[i] = max(PRI_LIMITS.data[i], 0.5*RotationRateChange(OrbiterMass, PMI.data[i], Torque.data[i]/timeAcc, simdt));
-			if(RotatingAxis[i]) Limits.data[i] = max(2.0*PRI_LIMITS.data[i], 0.5*RotationRateChange(OrbiterMass, PMI.data[i], Torque.data[i]/timeAcc, simdt));
-			else if(NullingRates[i] || RotPulseInProg[i]) Limits.data[i] = max(PRI_LIMITS.data[i], 0.5*RotationRateChange(OrbiterMass, PMI.data[i], Torque.data[i]/timeAcc, simdt));
-			else Limits.data[i] = degRateDeadband;
-		}
-		MaxThrusterLevel = 1.0/timeAcc;
-	}
-	else { // VERN
-		for(unsigned int i=0;i<3;i++) {
-			if(RotatingAxis[i] || NullingRates[i]) Limits.data[i] = max(VERN_LIMITS.data[i], 0.5*RotationRateChange(OrbiterMass, PMI.data[i], Torque.data[i]/timeAcc, simdt));
-			else Limits.data[i] = degRateDeadband;
-		}
-		MaxThrusterLevel = 0.1/timeAcc;
-	}
-	// in real time the shortest firing of a jet (the minimum on-time of the valve, 0.08 s) is longer than a step: the rate limits are not finer than half
-	// the rate change of that firing at the lowest level (1/3 of the primary jets), or the jets fire in both directions in every step
-	if (oapiGetTimeAcceleration() <= 1.0)
-	{
-		for(unsigned int i=0;i<3;i++) {
-			const double minPulse = 0.5*RotationRateChange(OrbiterMass, PMI.data[i], Torque.data[i]/((DAPMode != VERN) ? 3.0 : 1.0), rcsmath::MIN_PULSE);
-			if (Limits.data[i] < minPulse && (RotatingAxis[i] || NullingRates[i] || RotPulseInProg[i])) Limits.data[i] = minPulse;
-		}
-	}
-	//if(ManeuverStatus==MNVR_IN_PROGRESS) Limits=Limits*5.0;
+	const VECTOR3 Limits = RateLimits( simdt, false );
+	lastRateLimits = Limits;
+	lastRotLevels = _V( 0.0, 0.0, 0.0 );
+	const double timeAcc = rcsmath::ThrustReduction( oapiGetTimeAcceleration() );// the time acceleration (1 in real time)
+	const double MaxThrusterLevel = (DAPMode != VERN) ? (1.0/timeAcc) : (0.1/timeAcc);
 
 	bool RHCdetent[3];
 	RHCdetent[0] = pRHC_SOP->GetPitchDetent();
@@ -984,6 +1070,7 @@ void OrbitDAP::SetRates(const VECTOR3 &degRates, double simdt)
 				else if(scale < 5) thrusterLevel = MaxThrusterLevel*(0.667);
 			}
 			RotThrusterCommands[i].SetLine(static_cast<float>(thrusterLevel*sign(Error.data[i])));
+			lastRotLevels.data[i] = thrusterLevel*sign(Error.data[i])*timeAcc;
 		}
 		else {
 			RotThrusterCommands[i].ResetLine();
@@ -1006,6 +1093,7 @@ void OrbitDAP::SetRates(const VECTOR3 &degRates, double simdt)
 bool OrbitDAP::HoldOnRails( double simdt )
 {
 	bool want = rcsmath::OnRails( oapiGetTimeAcceleration(), STS()->GetOptions()->RCSRailsAbove() ) && (DAPControlMode != FREE) && (ManeuverStatus == MNVR_COMPLETE)
+		&& (HoldsAttitude( PITCH ) || HoldsAttitude( YAW ) || HoldsAttitude( ROLL ))
 		&& pRHC_SOP->GetPitchDetent() && pRHC_SOP->GetYawDetent() && pRHC_SOP->GetRollDetent();
 	if (want) want = STS()->RCSRailsConsume( simdt, rcsmath::RailsPropellantRate( ActiveManeuver.Type == AttManeuver::LVLH_TRK ) );
 	if (want != onRails)
@@ -1014,35 +1102,68 @@ bool OrbitDAP::HoldOnRails( double simdt )
 		oapiWriteLogV( "(SSV_OV) [INFO] OrbitDAP: attitude hold %s rails (time acceleration x%.0f)", want ? "on" : "off", oapiGetTimeAcceleration() );
 	}
 	if (!want) return false;
+	lastRotLevels = _V( 0.0, 0.0, 0.0 );// the jets do not fire
 
-	const double gain = (0.5 / simdt < 0.1) ? (0.5 / simdt) : 0.1;// 1/s: the error halves in one step at most
+	const double gain = RailsGain( simdt );
 	VECTOR3 rates;
 	for (int i = 0; i < 3; i++)
 	{
-		rates.data[i] = degNullRates.data[i] + (gain * ATT_ERR.data[i]);
+		// the PULSE mode of rotation holds the rate, not the attitude (the same as the jets): the rate of the axis stays
+		rates.data[i] = HoldsAttitude( i ) ? (degNullRates.data[i] + (gain * ATT_ERR.data[i])) : degAngularVelocity.data[i];
 		RotThrusterCommands[i].ResetLine();
 		RotatingAxis[i] = false;
 		NullingRates[i] = false;
 	}
-	STS()->SetAngularVel( _V( rates.data[PITCH], -rates.data[YAW], rates.data[ROLL] ) * RAD );// the body axes of the DAP to the ones of Orbiter
+	SetBodyRates( rates );
 	return true;
+}
+
+double OrbitDAP::RailsGain( double simdt )
+{
+	return (0.5 / simdt < 0.1) ? (0.5 / simdt) : 0.1;// 1/s: the error halves in one step at most
+}
+
+void OrbitDAP::SetBodyRates( const VECTOR3& degRates )
+{
+	STS()->SetAngularVel( _V( degRates.data[PITCH], -degRates.data[YAW], degRates.data[ROLL] ) * RAD );// the body axes of the DAP to the ones of Orbiter
 }
 
 void OrbitDAP::OMSTVC(const VECTOR3 &AttErr, double SimDT)
 {
+	// the step of the vessel is as long as the time acceleration makes it: the loop is slowed down in proportion to the step over the reference one, see OMSTVCLoop.h (the vessel is moved by the thrust
+	// of the gimbal as always); only from the time acceleration of the rails (x500) or with a step that the loop does not hold is the attitude held on the rails (as HoldOnRails)
+	const double scale = omstvc::StepScale( SimDT );
+	const bool onRails = omstvc::OnRails( oapiGetTimeAcceleration(), SimDT );
+	const double attGain = omstvc::ATTITUDE_GAIN / scale;
+
 	VECTOR3 biasedAttErr = AttErr + OMSAttBias;
 
-	double pitchDelta = (biasedAttErr.data[PITCH] * 0.1) - degAngularVelocity.data[PITCH]; //if positive, vessel is pitching down
-	double yawDelta = (biasedAttErr.data[YAW] * 0.1) - degAngularVelocity.data[YAW]; //if positive, vessel is rotating to right
-	double rollDelta = (biasedAttErr.data[ROLL] * 0.1) - degAngularVelocity.data[ROLL]; //if positive, vessel is rolling to left
+	double pitchDelta = (biasedAttErr.data[PITCH] * attGain) - degAngularVelocity.data[PITCH]; //if positive, vessel is pitching down
+	double yawDelta = (biasedAttErr.data[YAW] * attGain) - degAngularVelocity.data[YAW]; //if positive, vessel is rotating to right
+	double rollDelta = (biasedAttErr.data[ROLL] * attGain) - degAngularVelocity.data[ROLL]; //if positive, vessel is rolling to left
 
 	bool RCSWraparound_Pitch = (fabs( biasedAttErr.data[PITCH] ) > 10.0);
 	bool RCSWraparound_Yaw = (fabs( biasedAttErr.data[YAW] ) > 10.0);
 	bool RCSWraparound_Roll = (fabs( biasedAttErr.data[ROLL] ) > 5.0);
 
-	double dPitch = OMSTVCControlP.Step( -pitchDelta, SimDT );
-	double dYaw = OMSTVCControlY.Step( -yawDelta, SimDT );
-	double dRoll = OMSTVCControlR.Step( -rollDelta, SimDT );
+	double dPitch = 0.0, dYaw = 0.0, dRoll = 0.0;
+	if (onRails)
+	{
+		OMSTVCControlP.Reset();
+		OMSTVCControlY.Reset();
+		OMSTVCControlR.Reset();
+		SetBodyRates( degNullRates + (AttErr * RailsGain( SimDT )) );// the rate of the moving frame (LVLH, universal pointing) as on the rails of the jets
+	}
+	else
+	{
+		// the gains of the rate error slow down with the step, the one of the integral with its square (the stored integral follows, the gimbal does not jump when the step changes)
+		OMSTVCControlP.SetGainsBumpless( omstvc::RATE_GAIN_PITCH / scale, 0.0, omstvc::INTEGRAL_GAIN_PITCH / (scale * scale) );
+		OMSTVCControlY.SetGainsBumpless( omstvc::RATE_GAIN_YAW / scale, 0.0, omstvc::INTEGRAL_GAIN_YAW / (scale * scale) );
+		OMSTVCControlR.SetGainsBumpless( omstvc::RATE_GAIN_ROLL / scale, 0.0, omstvc::INTEGRAL_GAIN_ROLL / (scale * scale) );
+		dPitch = OMSTVCControlP.Step( -pitchDelta, SimDT );
+		dYaw = OMSTVCControlY.Step( -yawDelta, SimDT );
+		dRoll = OMSTVCControlR.Step( -rollDelta, SimDT );
+	}
 
 	double Ltrim = 0.0;
 	double Rtrim = 0.0;
@@ -1078,6 +1199,11 @@ void OrbitDAP::OMSTVC(const VECTOR3 &AttErr, double SimDT)
 	if (RCSWraparound_Yaw) RCSyaw = biasedAttErr.data[YAW] * 0.1;
 	if ((ControlMode != BOTH_OMS) || (RCSWraparound_Roll)) RCSroll = biasedAttErr.data[ROLL] * 0.1;// for single-engine burns, use RCS for roll control
 
+	if (onRails)
+	{
+		for (int i = 0; i < 3; i++) RotThrusterCommands[i].ResetLine();
+		return;
+	}
 	// only fire the needed axis
 	SetRates( _V( RCSpitch, RCSyaw, RCSroll ), SimDT );
 	if (RCSpitch == 0.0) RotThrusterCommands[0].ResetLine();
@@ -1142,6 +1268,65 @@ static const char* LogTargetName( int id )
 	return "none";
 }
 
+void OrbitDAP::LogRHC( double met )
+{
+	if (!flightLog.IsOpen()) return;
+	const double simt = oapiGetSimTime();
+	const bool out = !(pRHC_SOP->GetPitchDetent() && pRHC_SOP->GetYawDetent() && pRHC_SOP->GetRollDetent());
+	// an event: the push or the release; after a release, the rates every 0.5 s for 6 s (how long the vehicle turns on, and how the jets stop it)
+	const bool event = (out != rhcWasOut);
+	if (out != rhcWasOut)
+	{
+		rhcWasOut = out;
+		if (!out) rhcReleaseTime = simt;
+	}
+	if (!event && (((simt - rhcLogTime) < 0.25) || (!out && ((simt - rhcReleaseTime) > 6.0)))) return;
+	rhcLogTime = simt;
+	flightLog.Line( "RHC simt=%.2f met=%.1f acc=%.1f %s after=%.1f rhc=%.2f,%.2f,%.2f rate=%.4f,%.4f,%.4f req=%.4f,%.4f,%.4f err=%.3f,%.3f,%.3f mode=%s lvl=%.4f,%.4f,%.4f rot=%c%c%c det=%d%d%d soft=%d%d%d",
+		simt, met, oapiGetTimeAcceleration(), event ? (out ? "PUSH" : "RELEASE") : "AFTER", (simt - rhcReleaseTime),
+		pRHC_SOP->GetPitchCommand(), pRHC_SOP->GetYawCommand(), pRHC_SOP->GetRollCommand(),
+		degAngularVelocity.data[PITCH], degAngularVelocity.data[YAW], degAngularVelocity.data[ROLL],
+		degReqdRates.data[PITCH], degReqdRates.data[YAW], degReqdRates.data[ROLL],
+		ATT_ERR.data[PITCH], ATT_ERR.data[YAW], ATT_ERR.data[ROLL],
+		(DAPMode == VERN) ? "VERN" : ((DAPMode == ALT) ? "ALT" : "PRI"), lastRotLevels.data[PITCH], lastRotLevels.data[YAW], lastRotLevels.data[ROLL],
+		(RotMode[PITCH] == DISC_RATE) ? 'D' : 'P', (RotMode[YAW] == DISC_RATE) ? 'D' : 'P', (RotMode[ROLL] == DISC_RATE) ? 'D' : 'P',
+		pRHC_SOP->GetPitchDetent() ? 1 : 0, pRHC_SOP->GetYawDetent() ? 1 : 0, pRHC_SOP->GetRollDetent() ? 1 : 0,
+		pRHC_SOP->GetPitchPastSoftStop() ? 1 : 0, pRHC_SOP->GetYawPastSoftStop() ? 1 : 0, pRHC_SOP->GetRollPastSoftStop() ? 1 : 0 );
+}
+
+/** The total angle [deg] that the vehicle still has to turn to the attitude of the command and the axis of that turn in the order pitch, yaw, roll: the Euler errors are not one-valued near a turn of 180 deg, this angle is. */
+void OrbitDAP::AttitudeErrorAngle( double& angle, VECTOR3& axis ) const
+{
+	VECTOR3 a;
+	angle = CalcEulerAngle( attErrorMatrix, a ) * DEG;
+	axis = _V( a.y, a.z, a.x );
+}
+
+void OrbitDAP::LogTrace( double simt, double simdt )
+{
+	constexpr unsigned int TRACE_MAX_LINES = 30000;// the log stays small: the trace is to find a fault
+	constexpr double TRACE_INTERVAL = 0.05;// [s] between lines
+	constexpr double TRACE_AFTER = 0.5;// [s] lines after the last command
+	constexpr double TRACE_MAX_ACCELERATION = 10.0;// above it the steps are long and this is not what is looked for
+	if (!flightLog.IsOpen() || (ControlMode != RCS) || (traceLines >= TRACE_MAX_LINES) || (oapiGetTimeAcceleration() > TRACE_MAX_ACCELERATION)) return;
+	if ((lastRotLevels.data[PITCH] != 0.0) || (lastRotLevels.data[YAW] != 0.0) || (lastRotLevels.data[ROLL] != 0.0)) traceLastCommand = simt;
+	if (((simt - traceLastCommand) > TRACE_AFTER) || ((simt - traceLastLine) < TRACE_INTERVAL)) return;
+	traceLastLine = simt;
+	traceLines++;
+	const Atlantis::RCSUse& use = STS()->rcsUse;
+	const char* const ctrls[] = {"AUTO", "INRTL", "LVLH", "FREE"};
+	double errAngle;
+	VECTOR3 errAxis;
+	AttitudeErrorAngle( errAngle, errAxis );
+	flightLog.Line( "TRACE simt=%.2f dt=%.3f acc=%.1f dap=%s ctrl=%s rot=%c%c%c status=%d turning=%d%d%d nulling=%d%d%d err=%.3f,%.3f,%.3f rate=%.4f,%.4f,%.4f req=%.4f,%.4f,%.4f lim=%.4f,%.4f,%.4f lvl=%.4f,%.4f,%.4f n_p=%u n_v=%u ang=%.3f ax=%.3f,%.3f,%.3f",
+		simt, simdt, oapiGetTimeAcceleration(), (DAPMode == VERN) ? "VERN" : ((DAPMode == ALT) ? "ALT" : "PRI"), ctrls[static_cast<int>(DAPControlMode)],
+		(RotMode[PITCH] == DISC_RATE) ? 'D' : 'P', (RotMode[YAW] == DISC_RATE) ? 'D' : 'P', (RotMode[ROLL] == DISC_RATE) ? 'D' : 'P', static_cast<int>(ManeuverStatus),
+		RotatingAxis[PITCH] ? 1 : 0, RotatingAxis[YAW] ? 1 : 0, RotatingAxis[ROLL] ? 1 : 0, NullingRates[PITCH] ? 1 : 0, NullingRates[YAW] ? 1 : 0, NullingRates[ROLL] ? 1 : 0,
+		ATT_ERR.data[PITCH], ATT_ERR.data[YAW], ATT_ERR.data[ROLL], degAngularVelocity.data[PITCH], degAngularVelocity.data[YAW], degAngularVelocity.data[ROLL],
+		degReqdRates.data[PITCH], degReqdRates.data[YAW], degReqdRates.data[ROLL], lastRateLimits.data[PITCH], lastRateLimits.data[YAW], lastRateLimits.data[ROLL],
+		lastRotLevels.data[PITCH], lastRotLevels.data[YAW], lastRotLevels.data[ROLL], use.pulsesPrimary, use.pulsesVernier, errAngle, errAxis.data[PITCH], errAxis.data[YAW], errAxis.data[ROLL] );
+}
+
 void OrbitDAP::LogFlight( void )
 {
 	if (!STS()->GetOptions()->FlightDataLog())
@@ -1154,13 +1339,22 @@ void OrbitDAP::LogFlight( void )
 	const Atlantis::RCSUse& use = STS()->rcsUse;
 	if (!flightLog.IsOpen())
 	{
-		if (!flightLog.Open( STS()->GetName() )) return;
+		char tag[64];
+		sprintf_s( tag, sizeof( tag ), "%s_dap", STS()->GetName() );
+		bool resumed = false;
+		if (!flightLog.Open( STS()->GetRunId(), tag, &resumed )) return;
+		STS()->LogSegment( flightLog, resumed );
 		const SSVOptions* o = STS()->GetOptions();
-		flightLog.Line( "# SSV flight data log of the orbit DAP, built %s %s", __DATE__, __TIME__ );
-		flightLog.Line( "# vessel=%s rails_from=%.0f rcs_tolerances=%d rcs_noise=%d tolerance_scale=%.2f thrust_law=1/acc", STS()->GetName(), o->RCSRailsAbove(), o->RCSTolerances() ? 1 : 0, o->RCSNoise() ? 1 : 0, o->ToleranceScale() );
-		flightLog.Line( "# STATE: written when something changes (mode, target, time acceleration, payload); PROFILE: configuration of the DAP in use; DATA: every 30 s of simulated time" );
-		flightLog.Line( "# angles in deg, rates in deg/s, err/rate/null/pmi/cog are pitch,yaw,roll (pmi in m^2, cog in m); rcs/dfuel in kg (dfuel since the last DATA);" );
-		flightLog.Line( "# on_p/on_v: time [s] that the valves of the primary/vernier jets were open (all jets together); n_p/n_v: firings; rails=1: held by the program, without jets" );
+		if (!resumed)// the description is at the beginning of the file
+		{
+			flightLog.Line( "# SSV flight data log of the orbit DAP, built %s %s", __DATE__, __TIME__ );
+			flightLog.Line( "# vessel=%s rails_from=%.0f rcs_tolerances=%d rcs_noise=%d tolerance_scale=%.2f thrust_law=1/acc", STS()->GetName(), o->RCSRailsAbove(), o->RCSTolerances() ? 1 : 0, o->RCSNoise() ? 1 : 0, o->ToleranceScale() );
+			flightLog.Line( "# STATE: written when something changes (mode, target, time acceleration, payload); PROFILE: configuration of the DAP in use; DATA: every 30 s of simulated time" );
+			flightLog.Line( "# angles in deg, rates in deg/s, err/rate/null/pmi/cog are pitch,yaw,roll (pmi in m^2, cog in m); rcs/dfuel in kg (dfuel since the last DATA);" );
+			flightLog.Line( "# on_p/on_v: time [s] that the valves of the primary/vernier jets were open (all jets together); n_p/n_v: firings; rails=1: held by the program, without jets" );
+			flightLog.Line( "# RHC: pushes and releases of the hand controller, every 0.25 s while it is out and for 6 s after (lvl: level of the rotation jets that the DAP commanded; rot: D = DISC RATE, P = PULSE, the PULSE mode holds the rate and not the attitude; det, soft: stick in the detent, past the soft stop)" );
+			flightLog.Line( "# TRACE: every 0.05 s while a rotation jet is commanded and for 0.5 s after (time acceleration up to x10): turning/nulling: state of the axes; lim: limit of the rate error; lvl: commanded level; n_p/n_v: firings so far" );
+		}
 		memset( flightLogKey, 0xff, sizeof( flightLogKey ) );
 		flightLogProfile[0] = '\0';
 		flightLogTime = simt - 1000.0;
@@ -1169,6 +1363,7 @@ void OrbitDAP::LogFlight( void )
 		flightLogOnV = use.onTimeVernier;
 		flightLogPulsesP = use.pulsesPrimary;
 		flightLogPulsesV = use.pulsesVernier;
+		STS()->RCSCommandTimes( flightLogCmd );
 	}
 
 	const char* const modes[] = {"PRI", "ALT", "VERN"};
@@ -1212,14 +1407,15 @@ void OrbitDAP::LogFlight( void )
 	}
 
 	// state
-	const int key[12] = {static_cast<int>(DAPMode), static_cast<int>(DAPControlMode), static_cast<int>(ControlMode), static_cast<int>(DAPSelect), select, static_cast<int>(ActiveManeuver.Type),
-		static_cast<int>(ManeuverStatus), onRails ? 1 : 0, uni.option, uni.targetId, payloadCount, static_cast<int>((acc * 10.0) + 0.5)};
+	const int key[13] = {static_cast<int>(DAPMode), static_cast<int>(DAPControlMode), static_cast<int>(ControlMode), static_cast<int>(DAPSelect), select, static_cast<int>(ActiveManeuver.Type),
+		static_cast<int>(ManeuverStatus), onRails ? 1 : 0, uni.option, uni.targetId, payloadCount, static_cast<int>((acc * 10.0) + 0.5), static_cast<int>(RotMode[PITCH]) + (2 * static_cast<int>(RotMode[YAW])) + (4 * static_cast<int>(RotMode[ROLL]))};
 	if (memcmp( key, flightLogKey, sizeof( key ) ) != 0)
 	{
 		memcpy( flightLogKey, key, sizeof( key ) );
 		const VECTOR3& cog = STS()->GetOrbiterCoGOffset();
-		flightLog.Line( "STATE simt=%.1f met=%.1f acc=%.1f dap=%s ctrl=%s control=%s mnvr=%s status=%d rails=%d uni_opt=%d tgt=%d(%s) ra=%.3f dec=%.3f lat=%.3f lon=%.3f alt_nmi=%.1f bodv=%d bodv_p=%.3f bodv_y=%.3f omicron=%.3f axes3=%d mass=%.0f pmi=%.1f,%.1f,%.1f cog=%.3f,%.3f,%.3f payload_mass=%.0f payload=%s height_km=%.1f",
-			simt, STS()->GetMET(), acc, modes[static_cast<int>(DAPMode)], ctrls[static_cast<int>(DAPControlMode)], ctls[static_cast<int>(ControlMode)], types[static_cast<int>(ActiveManeuver.Type)], static_cast<int>(ManeuverStatus), onRails ? 1 : 0,
+		flightLog.Line( "STATE simt=%.1f met=%.1f acc=%.1f dap=%s ctrl=%s control=%s mnvr=%s status=%d rot=%c%c%c rails=%d uni_opt=%d tgt=%d(%s) ra=%.3f dec=%.3f lat=%.3f lon=%.3f alt_nmi=%.1f bodv=%d bodv_p=%.3f bodv_y=%.3f omicron=%.3f axes3=%d mass=%.0f pmi=%.1f,%.1f,%.1f cog=%.3f,%.3f,%.3f payload_mass=%.0f payload=%s height_km=%.1f",
+			simt, STS()->GetMET(), acc, modes[static_cast<int>(DAPMode)], ctrls[static_cast<int>(DAPControlMode)], ctls[static_cast<int>(ControlMode)], types[static_cast<int>(ActiveManeuver.Type)], static_cast<int>(ManeuverStatus),
+			(RotMode[PITCH] == DISC_RATE) ? 'D' : 'P', (RotMode[YAW] == DISC_RATE) ? 'D' : 'P', (RotMode[ROLL] == DISC_RATE) ? 'D' : 'P', onRails ? 1 : 0,
 			uni.option, uni.targetId, LogTargetName( uni.targetId ), uni.ra, uni.dec, uni.lat, uni.lon, uni.alt, uni.bodyVectorId, uni.bodyPitch, uni.bodyYaw, uni.omicron, uni.threeAxis ? 1 : 0,
 			OrbiterMass, PMI.data[0], PMI.data[1], PMI.data[2], cog.x, cog.y, cog.z, payloadMass, (payload[0] != '\0') ? payload : "-", STS()->GetAltitude() / 1000.0 );
 	}
@@ -1228,16 +1424,24 @@ void OrbitDAP::LogFlight( void )
 	if ((simt - flightLogTime) >= 30.0)
 	{
 		const double fuel = STS()->RCSPropellantTotal();
-		flightLog.Line( "DATA simt=%.1f dt=%.1f acc=%.1f err=%.3f,%.3f,%.3f rate=%.4f,%.4f,%.4f null=%.4f,%.4f,%.4f mass=%.0f rcs=%.2f dfuel=%.4f on_p=%.3f on_v=%.3f n_p=%u n_v=%u rails=%d",
+		double cmdNow[6];
+		STS()->RCSCommandTimes( cmdNow );
+		double errAngle;
+		VECTOR3 errAxis;
+		AttitudeErrorAngle( errAngle, errAxis );
+		flightLog.Line( "DATA simt=%.1f dt=%.1f acc=%.1f err=%.3f,%.3f,%.3f rate=%.4f,%.4f,%.4f null=%.4f,%.4f,%.4f mass=%.0f rcs=%.2f dfuel=%.4f on_p=%.3f on_v=%.3f n_p=%u n_v=%u rails=%d cmd_rot_s=%.1f,%.1f,%.1f cmd_trans_s=%.1f,%.1f,%.1f ang=%.3f ax=%.3f,%.3f,%.3f",
 			simt, simt - flightLogTime, acc, ATT_ERR.data[PITCH], ATT_ERR.data[YAW], ATT_ERR.data[ROLL], degAngularVelocity.data[PITCH], degAngularVelocity.data[YAW], degAngularVelocity.data[ROLL],
 			degNullRates.data[PITCH], degNullRates.data[YAW], degNullRates.data[ROLL], OrbiterMass, fuel, flightLogFuel - fuel, use.onTimePrimary - flightLogOnP, use.onTimeVernier - flightLogOnV,
-			use.pulsesPrimary - flightLogPulsesP, use.pulsesVernier - flightLogPulsesV, onRails ? 1 : 0 );
+			use.pulsesPrimary - flightLogPulsesP, use.pulsesVernier - flightLogPulsesV, onRails ? 1 : 0,
+			cmdNow[0] - flightLogCmd[0], cmdNow[1] - flightLogCmd[1], cmdNow[2] - flightLogCmd[2], cmdNow[3] - flightLogCmd[3], cmdNow[4] - flightLogCmd[4], cmdNow[5] - flightLogCmd[5],
+			errAngle, errAxis.data[PITCH], errAxis.data[YAW], errAxis.data[ROLL] );
 		flightLogTime = simt;
 		flightLogFuel = fuel;
 		flightLogOnP = use.onTimePrimary;
 		flightLogOnV = use.onTimeVernier;
 		flightLogPulsesP = use.pulsesPrimary;
 		flightLogPulsesV = use.pulsesVernier;
+		for (int i = 0; i < 6; i++) flightLogCmd[i] = cmdNow[i];
 	}
 }
 
@@ -1397,11 +1601,11 @@ void OrbitDAP::OnPreStep(double simt, double simdt, double mjd)
 		attErrorMatrix = GetRotationErrorMatrix(curM50Matrix, tgtM50Matrix);
 		ATT_ERR=GetYZX_PYRAnglesFromMatrix(attErrorMatrix)*DEG;
 		if(ManeuverStatus == MNVR_COMPLETE) {
-			CalcMultiAxisRates(degNullRates);
+			CalcMultiAxisRates(degNullRates, simdt);
 		}
 		else if(ManeuverStatus == MNVR_IN_PROGRESS) {
 			CalcEulerAxisRates();
-			if(!RotatingAxis[PITCH] && !RotatingAxis[YAW] && !RotatingAxis[ROLL]) {
+			if((!RotatingAxis[PITCH] && !RotatingAxis[YAW] && !RotatingAxis[ROLL]) || ManeuverArrived()) {
 				ManeuverStatus=MNVR_COMPLETE; //now maintaining targ. attitude
 			}
 		}
@@ -1416,9 +1620,15 @@ void OrbitDAP::OnPreStep(double simt, double simdt, double mjd)
 	{
 		if (!HoldOnRails( simdt )) SetRates(degReqdRates, simdt);
 	}
-	else OMSTVC(ATT_ERR, simdt);
+	else {
+		lastRotLevels = _V( 0.0, 0.0, 0.0 );// the jets do not fire
+		OMSTVC(ATT_ERR, simdt);
+	}
+	UpdateFiringPrediction( simdt );
 
 	LogFlight();
+	LogRHC( STS()->GetMET() );
+	LogTrace( simt, simdt );
 
 	lastStepdt = simdt;
 }
@@ -2664,12 +2874,12 @@ void OrbitDAP::UpdateDAPParameters()
 		degRotPulse=DAPConfiguration[DAPSelect][profile].PRI_ROT_PLS;
 
 		if(DAPConfiguration[DAPSelect][profile].PRI_P_OPTION!=0)
-			Torque.data[PITCH]=0.5*ORBITER_PITCH_TORQUE;
-		else Torque.data[PITCH]=ORBITER_PITCH_TORQUE;
+			Torque.data[PITCH]=0.5*rcsjets::RotationTorque( PITCH, 1.0 );
+		else Torque.data[PITCH]=rcsjets::RotationTorque( PITCH, 1.0 );
 		if(DAPConfiguration[DAPSelect][profile].PRI_Y_OPTION!=0)
-			Torque.data[YAW]=0.5*ORBITER_YAW_TORQUE;
-		else Torque.data[YAW]=ORBITER_YAW_TORQUE;
-		Torque.data[ROLL]=ORBITER_ROLL_TORQUE;
+			Torque.data[YAW]=0.5*rcsjets::RotationTorque( YAW, 1.0 );
+		else Torque.data[YAW]=rcsjets::RotationTorque( YAW, 1.0 );
+		Torque.data[ROLL]=rcsjets::RotationTorque( ROLL, 1.0 );
 	}
 	else if(DAPMode==ALT) {
 		degRotRate=DAPConfiguration[DAPSelect][profile].PRI_ROT_RATE;
@@ -2677,14 +2887,14 @@ void OrbitDAP::UpdateDAPParameters()
 		degRateDeadband=DAPConfiguration[DAPSelect][profile].ALT_RATE_DB;
 		degRotPulse=DAPConfiguration[DAPSelect][profile].PRI_ROT_PLS;
 		if(DAPConfiguration[DAPSelect][profile].ALT_JET_OPT==2) {
-			Torque.data[PITCH]=0.5*ORBITER_PITCH_TORQUE;
-			Torque.data[YAW]=0.5*ORBITER_YAW_TORQUE;
-			Torque.data[ROLL]=0.5*ORBITER_ROLL_TORQUE;
+			Torque.data[PITCH]=0.5*rcsjets::RotationTorque( PITCH, 1.0 );
+			Torque.data[YAW]=0.5*rcsjets::RotationTorque( YAW, 1.0 );
+			Torque.data[ROLL]=0.5*rcsjets::RotationTorque( ROLL, 1.0 );
 		}
 		else {
-			Torque.data[PITCH]=ORBITER_PITCH_TORQUE;
-			Torque.data[YAW]=ORBITER_YAW_TORQUE;
-			Torque.data[ROLL]=ORBITER_ROLL_TORQUE;
+			Torque.data[PITCH]=rcsjets::RotationTorque( PITCH, 1.0 );
+			Torque.data[YAW]=rcsjets::RotationTorque( YAW, 1.0 );
+			Torque.data[ROLL]=rcsjets::RotationTorque( ROLL, 1.0 );
 		}
 	}
 	else if(DAPMode==VERN) {
@@ -2693,9 +2903,9 @@ void OrbitDAP::UpdateDAPParameters()
 		degRateDeadband=DAPConfiguration[DAPSelect][profile].VERN_RATE_DB;
 		degRotPulse=DAPConfiguration[DAPSelect][profile].VERN_ROT_PLS;
 		// the torque of the vernier jets that the selection uses (not a tenth of the primary: they are 2 small jets)
-		Torque.data[PITCH]=rcsjets::VernierTorque( PITCH, _V( 0.0, 0.0, 0.0 ) );
-		Torque.data[YAW]=rcsjets::VernierTorque( YAW, _V( 0.0, 0.0, 0.0 ) );
-		Torque.data[ROLL]=rcsjets::VernierTorque( ROLL, _V( 0.0, 0.0, 0.0 ) );
+		Torque.data[PITCH]=rcsjets::VernierTorque( PITCH );
+		Torque.data[YAW]=rcsjets::VernierTorque( YAW );
+		Torque.data[ROLL]=rcsjets::VernierTorque( ROLL );
 	}
 }
 

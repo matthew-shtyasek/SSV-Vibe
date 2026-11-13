@@ -134,6 +134,8 @@ namespace dps
 		bool PY_executed;
 		bool RA_DEC_executed;
 
+		bool trackInvalid;// the required attitude of the tracking was not valid in the last cycle (for the log)
+
 		bool AUTO_ALERT;
 
 		//Star table

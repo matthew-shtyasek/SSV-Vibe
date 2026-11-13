@@ -80,3 +80,10 @@ void FILT1::SetInitialValue( double IC )
 	Y0 = IC;
 	return;
 }
+
+void FILT1::SetSteadyState( double value )
+{
+	Y0 = value;
+	X0 = value;
+	return;
+}

@@ -144,7 +144,7 @@ namespace dps
 		else DETENT_ROLL = true;
 		DETENT_YAW = true;
 
-		// FCS manual takeover (TODO is it 7บ or 6บ?)
+		// FCS manual takeover (TODO is it 7ยบ or 6ยบ?)
 		if ((fabs( L_P ) > 7.0) || (fabs( R_P ) > 7.0)) FCS_MAN_TAKEOVER_PITCH = true;
 		else FCS_MAN_TAKEOVER_PITCH = false;
 		if ((fabs( L_R ) > 7.0) || (fabs( R_R ) > 7.0)) FCS_MAN_TAKEOVER_ROLL = true;
@@ -243,7 +243,7 @@ namespace dps
 			if ((fabs( L_Y ) >= 0.65) || (fabs( R_Y ) >= 0.65) || (fabs( A_Y ) >= 0.65)) DETENT_YAW = false;
 			else DETENT_YAW = true;
 
-			// FCS manual takeover (TODO is it 7บ or 6บ?)
+			// FCS manual takeover (TODO is it 7ยบ or 6ยบ?)
 			if ((fabs( L_P ) > 7.0) || (fabs( R_P ) > 7.0) || (fabs( A_P ) > 7.0)) FCS_MAN_TAKEOVER_PITCH = true;
 			else FCS_MAN_TAKEOVER_PITCH = false;
 			if ((fabs( L_R ) > 7.0) || (fabs( R_R ) > 7.0) || (fabs( A_R ) > 7.0)) FCS_MAN_TAKEOVER_ROLL = true;
@@ -313,7 +313,7 @@ namespace dps
 			if ((fabs( L_Y ) >= 0.65) || (fabs( R_Y ) >= 0.65)) DETENT_YAW = false;
 			else DETENT_YAW = true;
 
-			// FCS manual takeover (TODO is it 7บ or 6บ?)
+			// FCS manual takeover (TODO is it 7ยบ or 6ยบ?)
 			if ((fabs( L_P ) > 7.0) || (fabs( R_P ) > 7.0)) FCS_MAN_TAKEOVER_PITCH = true;
 			else FCS_MAN_TAKEOVER_PITCH = false;
 			if ((fabs( L_R ) > 7.0) || (fabs( R_R ) > 7.0)) FCS_MAN_TAKEOVER_ROLL = true;

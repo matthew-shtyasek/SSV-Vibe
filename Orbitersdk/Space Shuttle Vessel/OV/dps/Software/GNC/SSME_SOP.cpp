@@ -79,8 +79,8 @@ namespace dps
 		for (int i = 0; i < 3; i++)
 		{
 			// always gets previous time
-			/*A data path failure occurs when the GPC’s (PASS or BFS) either do not see the main engine time reference
-			word (TREF) updating or when the two main engine identification words (ID words 1 & 2) are not one’s
+			/*A data path failure occurs when the GPCâ€™s (PASS or BFS) either do not see the main engine time reference
+			word (TREF) updating or when the two main engine identification words (ID words 1 & 2) are not oneâ€™s
 			complements.*/
 			PadDataPathFailure[i] = false;
 			switch (i)

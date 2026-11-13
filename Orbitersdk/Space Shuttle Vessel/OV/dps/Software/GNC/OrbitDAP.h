@@ -59,9 +59,9 @@ const unsigned int convert[69] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
 struct AttManeuver
 {
 	typedef enum {MNVR, LVLH_TRK, UP} TYPE; // Inertial or preburn maneuver, LVLH, universal pointing
-	bool IsValid;
+	bool IsValid = false;
 	MATRIX3 tgtMatrix; // target attitude (rotation matrix) in right-handed frame (LVLH or M50, as appropriate)
-	TYPE Type;
+	TYPE Type = MNVR;// never undefined: the log of the flight reads it (an index of a table) before any maneuver is set
 };
 
 struct DAPConfig
@@ -166,9 +166,10 @@ private:
 
 	// flight data log (see LogFlight): state of the last line written
 	flightlog::Writer flightLog;
-	int flightLogKey[12] = {};
+	int flightLogKey[13] = {};
 	char flightLogProfile[400] = "";
 	double flightLogTime = 0.0, flightLogFuel = 0.0, flightLogOnP = 0.0, flightLogOnV = 0.0;
+	double flightLogCmd[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};// command times (rotation p, y, r and translation x, y, z) at the last DATA line
 	unsigned flightLogPulsesP = 0, flightLogPulsesV = 0;
 	// ActiveManeuver is whatever attitude is currently being held (in AUTO, INRTL or LVLH)
 	// Cur/FutManeuver are maneuvers loaded using UNIV PTG; in AUTO mode, Active and Cur maneuvers are always (check this) the same
@@ -186,6 +187,19 @@ private:
 
 	bool bFirstStep;
 	double lastStepdt;
+	bool rhcWasOut = false;// the hand controller was out of the detent in the last step (log of the release)
+	double rhcLogTime = -1000.0;// [s] time of the last line of the log of the release
+	double rhcReleaseTime = -1000.0;// [s] time of the last release of the hand controller
+	// trace of the jets in the flight log (see LogTrace): what the last step of SetRates saw and commanded
+	VECTOR3 lastRateLimits = _V( 0.0, 0.0, 0.0 );// [deg/s] limits of the rate error in the last step
+	VECTOR3 lastRotLevels = _V( 0.0, 0.0, 0.0 );// level of the rotation jets that the last step commanded (of the DAP, without the reduction with time acceleration; 0: none)
+	double traceLastCommand = -1000.0;// [s] time of the last step with a jet commanded
+	// the firing that a command starts goes on for the minimum on-time of the valve (0.08 s) even if the next step does not command it: the rate that it still gives is in the rate of the DAP
+	double rotOnTime[3] = {0.0, 0.0, 0.0};// [s] time that the rotation command of the axis has been on without a break
+	double rotPendingTime[3] = {0.0, 0.0, 0.0};// [s] time of the firing that is still to come
+	double rotPendingAccel[3] = {0.0, 0.0, 0.0};// [deg/s^2] angular acceleration of that firing
+	double traceLastLine = -1000.0;// [s] time of the last line of the trace
+	unsigned int traceLines = 0;// lines written (the trace has a limit)
 
 	VECTOR3 ATT_ERR; // attitudes in degrees in M50 frame
 
@@ -246,6 +260,8 @@ public:
 	void OnSaveState(FILEHANDLE scn) const override;
 
 	VECTOR3 GetAttitudeErrors( void ) const;
+	/** The total angle [deg] still to turn to the attitude of the command (the Euler errors above are not one-valued near 180 deg). */
+	double GetAttitudeErrorAngle( void ) const {double angle; VECTOR3 axis; AttitudeErrorAngle( angle, axis ); return angle;}
 	bool GetTimeToAttitude( double& time ) const;
 
 	bool ItemInput( int item, const char* Data );
@@ -282,10 +298,27 @@ private:
 	 * Adjusts rates to compenstate for rotation of reference frame.
 	 * \param degNullRatesLocal Rotation rate (in Orbiter body frame) required to maintain constant attitude.
 	 */
-	void CalcMultiAxisRates(const VECTOR3& degNullRatesLocal);
+	void CalcMultiAxisRates(const VECTOR3& degNullRatesLocal, double simdt);
+	/**
+	 * Rate limits [deg/s] of the three axes: the rate error under which the jets of an axis are not fired.
+	 * @param assumeRotating true: the limits of an axis that rotates (the least rate error that corrects an attitude error), whatever the state of the axis
+	 */
+	VECTOR3 RateLimits( double simdt, bool assumeRotating ) const;
 
 	void SetRates(const VECTOR3 &degRates, double simdt);
+	double FiringAcceleration( int axis, double level ) const;// [deg/s^2] angular acceleration of the jets that a rotation command of the level (of the DAP, 1/3, 2/3, 1; vernier 0.1) fires
+	void UpdateFiringPrediction( double simdt );// after the commands of the step: the part of the firings that is still to come
+	void LogRHC( double simt );// flight data log: the pushes and the releases of the hand controller, and the rates in the seconds after a release
+	bool RHCOutOfDetent( int axis ) const;// the stick of the hand controller is out of the detent in the axis
+	bool ManeuverArrived( void ) const;// the attitude is near the target and the rates are near the rates of the target: the maneuver is over, the hold takes the rest
+	void LogTrace( double simt, double simdt );// flight data log: the steps with a jet commanded (the rate error, its limits and the command), to find the chatter of the jets
+	/** The total angle [deg] still to turn and the axis of that turn (pitch, yaw, roll). */
+	void AttitudeErrorAngle( double& angle, VECTOR3& axis ) const;
 	void LogFlight( void );// flight data log: DAP configuration and state when they change, data of the hold every 30 s
+	/** @return true if the DAP holds the attitude of this axis (AUTO, or the DISC RATE mode of rotation); in the PULSE mode it holds only the rate (open loop, as the real DAP) */
+	bool HoldsAttitude( int axis ) const;
+	static double RailsGain( double simdt );// [1/s] of the attitude error to the rate of the vessel on the rails
+	void SetBodyRates( const VECTOR3& degRates );// the angular rate of the vessel from the rates of the axes of the DAP
 	bool HoldOnRails( double simdt );// attitude hold by the program without the jets at a high time acceleration; false if the jets hold
 
 	void OMSTVC(const VECTOR3 &AttErr, double SimDT);

@@ -88,6 +88,8 @@ class FILT1
 		void SetGains( double G1, double G2, double G3 );
 		void SetLimits( double LIM_L, double LIM_U );
 		void SetInitialValue( double IC );
+		/** Starts a lag filter in its steady state for a constant input: the output and the previous input are both the value (SetInitialValue sets only the output, and the first output dips). */
+		void SetSteadyState( double value );
 };
 
 #endif// _FILT1_H

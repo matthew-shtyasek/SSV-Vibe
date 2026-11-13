@@ -12,9 +12,39 @@ Date         Developer
 2023/01/01   GLS
 ********************************************/
 #include "OMS_TVC.h"
+#include "OMSTVCLoop.h"
 #include "../Atlantis.h"
 #include <cassert>
 #include <MathSSV.h>
+
+VECTOR3 CalcOMSThrustDir( unsigned int side, double pitch, double yaw )
+{
+	VECTOR3 dir;
+	VECTOR3 axisP;
+	VECTOR3 axisY;
+
+	if (side == 0)
+	{
+		dir = L_OMS_DIR;
+		axisP = L_OMS_AXIS_PITCH;
+		axisY = L_OMS_AXIS_YAW;
+	}
+	else
+	{
+		dir = R_OMS_DIR;
+		axisP = R_OMS_AXIS_PITCH;
+		axisY = R_OMS_AXIS_YAW;
+	}
+
+	MATRIX3 mrot = rotm( axisP, pitch * RAD );
+	dir = mul( mrot, dir );
+	axisY = mul( mrot, axisY );
+
+	mrot = rotm( axisY, yaw * RAD );
+	dir = mul( mrot, dir );
+
+	return dir;
+}
 
 
 namespace oms
@@ -77,32 +107,33 @@ namespace oms
 
 	void OMS_TVC::OnPreStep( double simt, double simdt, double mjd )
 	{
+		const double band = 1.0 / omstvc::StepScale( simdt );// the dead band of the actuator shrinks with the long step, see OMSTVCLoop.h
 		// command position
 		if (OMS_ENG_PRI_ENA_1 && OMS_ENG_PRI_ENA_2)
 		{
 			// pri
-			double r = 3.0 * simdt;// 3บ/sec
+			double r = 3.0 * simdt;// 3ยบ/sec
 			double p = (OMS_PRI_P_ACTR_CMD.GetVoltage() + 0.0448) / 0.6097;
 			double y;
 			if (ID == 0) y = (OMS_PRI_Y_ACTR_CMD.GetVoltage() + 0.2595) / 0.6114;
 			else y = (OMS_PRI_Y_ACTR_CMD.GetVoltage() + 0.2595) / -0.6114;
 
-			Actuator( PRI_P_driving, pitch, p, r, 6.0 );
-			Actuator( PRI_Y_driving, yaw, y, r, 7.0 );
+			Actuator( PRI_P_driving, pitch, p, r, 6.0, band );
+			Actuator( PRI_Y_driving, yaw, y, r, 7.0, band );
 
 			STS()->GimbalOMS( ID, pitch, yaw );
 		}
 		else if (OMS_ENG_SEC_ENA_1 && OMS_ENG_SEC_ENA_2)
 		{
 			// sec
-			double r = 3.0 * simdt;// 3บ/sec
+			double r = 3.0 * simdt;// 3ยบ/sec
 			double p = (OMS_SEC_P_ACTR_CMD.GetVoltage() + 0.0448) / 0.6097;
 			double y;
 			if (ID == 0) y = (OMS_SEC_Y_ACTR_CMD.GetVoltage() + 0.2595) / 0.6114;
 			else y = (OMS_SEC_Y_ACTR_CMD.GetVoltage() + 0.2595) / -0.6114;
 
-			Actuator( SEC_P_driving, pitch, p, r, 6.0 );
-			Actuator( SEC_Y_driving, yaw, y, r, 7.0 );
+			Actuator( SEC_P_driving, pitch, p, r, 6.0, band );
+			Actuator( SEC_Y_driving, yaw, y, r, 7.0, band );
 
 			STS()->GimbalOMS( ID, pitch, yaw );
 		}
@@ -121,13 +152,14 @@ namespace oms
 		return;
 	}
 
-	void OMS_TVC::Actuator( bool &driving, double &cur, double tgt, double step, double max )
+	void OMS_TVC::Actuator( bool &driving, double &cur, double tgt, double step, double max, double bandScale )
 	{
 		double error = tgt - cur;
+		const double stop = 0.06 * bandScale, start = 0.4 * bandScale;
 
 		// actuator hysteresis
-		if (fabs( error ) < 0.06) driving = false;
-		else if (fabs( error ) > 0.4) driving = true;
+		if (fabs( error ) < stop) driving = false;
+		else if (fabs( error ) > start) driving = true;
 
 		if (driving)
 		{
@@ -135,14 +167,14 @@ namespace oms
 			{
 				double tmp = cur + step;
 				error -= step;
-				if (error < 0.06) tmp = tgt - 0.06;
+				if (error < stop) tmp = tgt - stop;
 				cur = range( -max, tmp, max );
 			}
 			else
 			{
 				double tmp = cur - step;
 				error += step;
-				if (error > -0.06) tmp = tgt + 0.06;
+				if (error > -stop) tmp = tgt + stop;
 				cur = range( -max, tmp, max );
 			}
 		}

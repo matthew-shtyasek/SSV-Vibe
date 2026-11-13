@@ -155,7 +155,7 @@ class OMSBurnSoftware : public SimpleGPCSoftware
 
 	//PEG-4 targets for OMS-1, OMS-2 and AOA/ATO
 	float HTGT_OMS[3]; //Height in feet
-	float THETA_OMS[3]; //Target in–plane downrange angle in radians
+	float THETA_OMS[3]; //Target inâ€“plane downrange angle in radians
 	float C1_OMS[3], C2_OMS[3]; //Target intercept and slope in fps and ND
 	float DTIG_OMS[3]; //Time from ET separation to ignition in seconds
 

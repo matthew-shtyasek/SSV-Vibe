@@ -24,7 +24,7 @@ void LTVC_TSK(double C1, double C2, double EARTH_MU, double EP_TRANSFER, VECTOR3
 	K = (R1_MAG - R0_MAG) / R0_MAG;
 	//Compute the transfer angle from burnout to target
 	Z = R0_MAG * R1_MAG - dotp(RP, RT);
-	//Check if the angle between the desired thrust cutoff position vector and plane–projected target vector is too small
+	//Check if the angle between the desired thrust cutoff position vector and planeâ€“projected target vector is too small
 	if (Z > R0_MAG*R1_MAG*EP_TRANSFER)
 	{
 		double W, A, B, C, D;

@@ -63,6 +63,7 @@ namespace dps
 
 		RA_flash = DEC_flash = LAT_flash = LON_flash = ALT_flash = P_flash = Y_flash = OMICRON_flash = false;
 		PY_executed = RA_DEC_executed = false;
+		trackInvalid = false;
 		AUTO_ALERT = false;
 
 		BODV_SCL[0][0] = 0.0f; BODV_SCL[0][1] = 0.0f;
@@ -1218,19 +1219,16 @@ namespace dps
 		else if (OPT_PROC == 2)
 		{
 			TRACK();
-				if (!std::isfinite( Q_RBOD_M50_S ) || !std::isfinite( Q_RBOD_M50_V.x ) || !std::isfinite( Q_RBOD_M50_V.y ) || !std::isfinite( Q_RBOD_M50_V.z ) || !std::isfinite( REQD_BRATE.x ) || !std::isfinite( REQD_BRATE.y ) || !std::isfinite( REQD_BRATE.z ))
+				const bool invalid = !std::isfinite( Q_RBOD_M50_S ) || !std::isfinite( Q_RBOD_M50_V.x ) || !std::isfinite( Q_RBOD_M50_V.y ) || !std::isfinite( Q_RBOD_M50_V.z ) || !std::isfinite( REQD_BRATE.x ) || !std::isfinite( REQD_BRATE.y ) || !std::isfinite( REQD_BRATE.z );
+				if (invalid)
 				{
 					// no valid attitude (for example a target with no state vector): the current attitude is held instead of spinning the orbiter
-					static bool logged = false;
-					if (!logged)
-					{
-						logged = true;
-						oapiWriteLogV( "(SSV_OV) [WARNING] UNIV PTG: the required attitude of the tracking is not valid (TGT ID %d): holding the current attitude", TGT_ID_C );
-					}
+					if (!trackInvalid) oapiWriteLogV( "(SSV_OV) [WARNING] UNIV PTG: the required attitude of the tracking is not valid (TGT ID %d): holding the current attitude", TGT_ID_C );
 					Q_RBOD_M50_S = Q_BOD_M50_S;
 					Q_RBOD_M50_V = Q_BOD_M50_V;
 					REQD_BRATE = _V( 0, 0, 0 );
 				}
+				trackInvalid = invalid;
 		}
 		else
 		{

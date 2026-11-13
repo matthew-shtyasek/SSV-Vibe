@@ -47,7 +47,7 @@ R_M50_AT_LIFTOFF{0.0, 0.0, 0.0}, pTargetVessel(NULL)
 {
 	SQR_EMU = sqrt(EARTH_MU);
 
-	//Near circular orbit at 28.5° inclination
+	//Near circular orbit at 28.5Â° inclination
 	R_RESET = R_TV_RESET = _V(21824624.2, 0, 0);
 	V_RESET = V_TV_RESET = _V(0, 22330.0, 12124.2);
 	T_RESET = 0.0;
@@ -661,7 +661,7 @@ void StateVectorSoftware::ONORBIT_USER_PARAMETER_CALCULATIONS()
 		WriteCOMPOOL_VD(SCP_DEL_V_TARG, ReadCOMPOOL_VD(SCP_V_TARGET) - ReadCOMPOOL_VD(SCP_V_AVGG));
 	}
 
-	//TBD: Calculate quantities for GN&C/SM–PL interface
+	//TBD: Calculate quantities for GN&C/SMâ€“PL interface
 }
 
 void StateVectorSoftware::REL_EXEC()

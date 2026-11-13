@@ -332,7 +332,7 @@ namespace mps
 	inline constexpr int RAM_AD08_MCC_PC_QUAL_AVGR = 400;
 
 	/*INFO Each controller normally requires two of three valid command paths
-	from the GPC’s to control the SSME (start commands require three of three functional command
+	from the GPCâ€™s to control the SSME (start commands require three of three functional command
 	paths). SSME controller software change RCN 4354 implemented in version OI-6 and subs added the
 	capability for the engine to accept a shutdown enable/shutdown command pair on a single channel
 	under special circumstances: an internal timer has expired (currently set at 512.86 seconds from engine

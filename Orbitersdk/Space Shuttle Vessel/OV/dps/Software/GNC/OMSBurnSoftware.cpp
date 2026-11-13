@@ -155,14 +155,14 @@ pOrbitDAP(NULL), pStateVector(NULL)
 
 	//OMS-1
 	HTGT_OMS[0] = 729134.0f; //120 NM
-	THETA_OMS[0] = 2.32129f; //133°
+	THETA_OMS[0] = 2.32129f; //133Â°
 	C1_OMS[0] = 0.0f;
 	C2_OMS[0] = 0.0f;
 	DTIG_OMS[0] = 102.0f; //2 mins since MECO
 
 	//OMS-2
 	HTGT_OMS[1] = 674449.0f; //111 NM
-	THETA_OMS[1] = 5.49779f; //315°
+	THETA_OMS[1] = 5.49779f; //315Â°
 	C1_OMS[1] = 0.0f;
 	C2_OMS[1] = 0.0f;
 	DTIG_OMS[1] = 1740.0f; //29 mins since ET sep
@@ -1763,7 +1763,7 @@ void OMSBurnSoftware::OPS2_ORB_ALT_TSK(VECTOR3 R, VECTOR3 V, double &HA, double 
 	RDOT = RDOT + 4.0*K*MM*NN / NU;
 	AM = AM - K * (2.0 - 3.0*S_INC);
 
-	//Compute two quantities to be used in later computations – the product of the eccentricity and	the sine of the eccentric anomaly (M)
+	//Compute two quantities to be used in later computations â€“ the product of the eccentricity and	the sine of the eccentric anomaly (M)
 	//and the product of the eccentricity and the cosine of the eccentric anomaly (N)
 	M = RMAG * RDOT / sqrt(EARTH_MU*AM);
 	N = 1.0 - RMAG / AM;
@@ -1802,7 +1802,7 @@ void OMSBurnSoftware::OPS2_ORB_ALT_TSK(VECTOR3 R, VECTOR3 V, double &HA, double 
 		//Recompute the correction to apogee and perigee (DELTA) to include a true anomaly factor
 		DELTA = DELTA * (pow(N, 2) - pow(M, 2)) + 4.0*M*MM*N*NN*K;
 
-		//Compute a term (KK) to correct the time–to–next–apsis (TT_X)
+		//Compute a term (KK) to correct the timeâ€“toâ€“nextâ€“apsis (TT_X)
 		KK = (AM*AM*E) / (4.0*P);
 
 		// To prevent numerical problems in applying this correction term (KK), a check is performed to	ensure that it is in the allowable range(if KK > K S_INC)
@@ -1813,11 +1813,11 @@ void OMSBurnSoftware::OPS2_ORB_ALT_TSK(VECTOR3 R, VECTOR3 V, double &HA, double 
 			DELTB = 2.0*K*(M*N*(MM*MM - NN * NN) - MM * NN*(M*M - N * N));
 			if (DELTB != 0)
 			{
-				//For a nonzero value of DELTB, compute the time correction term (KK) and the time–to–next–apsis (TT_X)
+				//For a nonzero value of DELTB, compute the time correction term (KK) and the timeâ€“toâ€“nextâ€“apsis (TT_X)
 				KK = -(sign(RDOT)*KK + DELTA) / DELTB;
 				TT_X = TT_X + (1.0 + 2.0*sign(RDOT)*E)*NU / (KK + sign(KK)*sqrt(KK*KK + 2.0));
 
-				//If the time–to–next–apsis (TT_X) is negative add half the period to this time and update the TXX_FLAG
+				//If the timeâ€“toâ€“nextâ€“apsis (TT_X) is negative add half the period to this time and update the TXX_FLAG
 				if (TT_X < 0)
 				{
 					TT_X = TT_X + PI * NU;

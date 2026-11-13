@@ -72,8 +72,8 @@ namespace dps
 		// command body flap UP (-1.0) or DN (+1.0)
 		BodyFlapCommand.SetLine( static_cast<float>(DBFRC) );
 
-		NWS1_CMPTR_CMD.SetLine( static_cast<float>(range( -5.0, DNWC * (5.0 / 11.2), 5.0 )) );// [-5.0v;+5.0v] [-11.2บ;+11.2บ]
-		NWS2_CMPTR_CMD.SetLine( static_cast<float>(range( -5.0, DNWC * (5.0 / 11.2), 5.0 )) );// [-5.0v;+5.0v] [-11.2บ;+11.2บ]
+		NWS1_CMPTR_CMD.SetLine( static_cast<float>(range( -5.0, DNWC * (5.0 / 11.2), 5.0 )) );// [-5.0v;+5.0v] [-11.2ยบ;+11.2ยบ]
+		NWS2_CMPTR_CMD.SetLine( static_cast<float>(range( -5.0, DNWC * (5.0 / 11.2), 5.0 )) );// [-5.0v;+5.0v] [-11.2ยบ;+11.2ยบ]
 		return;
 	}
 

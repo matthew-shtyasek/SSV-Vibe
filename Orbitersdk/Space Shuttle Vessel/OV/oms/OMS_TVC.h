@@ -101,7 +101,7 @@ namespace oms
 			DiscOutPort OMS_SEC_P_ACTR_POS;// V43H2504C
 			DiscOutPort OMS_SEC_Y_ACTR_POS;// V43H2506C
 
-			void Actuator( bool &driving, double &cur, double tgt, double step, double max );
+			void Actuator( bool &driving, double &cur, double tgt, double step, double max, double bandScale );
 
 		public:
 			OMS_TVC( AtlantisSubsystemDirector* _director, const string& _ident, unsigned int ID );

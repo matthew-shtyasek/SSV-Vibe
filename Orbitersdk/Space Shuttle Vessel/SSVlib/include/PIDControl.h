@@ -95,6 +95,11 @@ public:
 
 	void SetGains(double pGain, double dGain, double iGain);
 	/**
+	 * Sets the gains and scales the stored integral by the ratio of the old and the new integral gain, so that the output of the integral term does not jump
+	 * (the gains that follow the length of the step of the simulation).
+	 */
+	void SetGainsBumpless(double pGain, double dGain, double iGain);
+	/**
 	 * Sets limits on output
 	 */
 	void SetLimits(double min, double max);

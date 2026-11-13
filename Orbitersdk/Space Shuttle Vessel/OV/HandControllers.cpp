@@ -29,12 +29,16 @@
 #include <dinput.h>
 #include <OrbiterAPI.h>
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 
@@ -77,7 +81,8 @@ namespace
 
 	struct Device
 	{
-		LPDIRECTINPUTDEVICE8 dev;
+		LPDIRECTINPUTDEVICE8 dev;// NULL while the controller is not connected (hot-plug): its configuration stays
+		GUID guid;
 		DIJOYSTATE2 state;
 		std::string name;
 		std::vector<std::string> axes;// names of the axes found, for the log of detected devices
@@ -86,10 +91,13 @@ namespace
 		DIJOYSTATE2 learnState;// state at the moment of BeginLearn
 		double learnAxes[8];
 		bool valid = false;// the last reading of the state was good
+		bool learnPending = false;// connected while the learning waits: its first state is the state to compare with
 	};
 
-	BOOL CALLBACK EnumDevicesCallback( const DIDEVICEINSTANCE* inst, VOID* ctx );
 	BOOL CALLBACK EnumAxesCallback( const DIDEVICEOBJECTINSTANCE* obj, VOID* ctx );
+	BOOL CALLBACK EnumFoundCallback( const DIDEVICEINSTANCE* inst, VOID* ctx );
+
+	constexpr ULONGLONG RESCAN_PERIOD_MS = 1000;// compare the list of the game controllers of Windows with the last one once per second
 
 	std::string Trim( const std::string& s )
 	{
@@ -115,6 +123,92 @@ namespace
 	}
 
 	double Clamp( double v ) { return std::max( -1.0, std::min( 1.0, v ) ); }
+
+	// the usages of the HID devices that DirectInput lists as game controllers
+	constexpr USHORT HID_PAGE_GENERIC_DESKTOP = 0x01;
+	constexpr USHORT HID_USAGE_JOYSTICK = 0x04;
+	constexpr USHORT HID_USAGE_GAMEPAD = 0x05;
+	constexpr USHORT HID_USAGE_MULTI_AXIS = 0x08;
+	constexpr USHORT HID_PAGE_SIMULATION = 0x02;// rudder pedals, throttles
+	constexpr USHORT HID_PAGE_GAME = 0x05;
+
+	/**
+	 * The game controllers that Windows knows, as a text. The list is quick (a fraction of a millisecond), unlike the enumeration of DirectInput
+	 * that takes 10 s or more with some drivers (measured: 10 to 15 s for two T.16000M, at every call), so a change of this text is the only
+	 * reason to enumerate again.
+	 */
+	std::string ControllersSignature( void )
+	{
+		UINT count = 0;
+		if (GetRawInputDeviceList( NULL, &count, sizeof( RAWINPUTDEVICELIST ) ) == (UINT)-1) return "?";
+		if (count == 0) return "";
+		std::vector<RAWINPUTDEVICELIST> list( count );
+		count = GetRawInputDeviceList( list.data(), &count, sizeof( RAWINPUTDEVICELIST ) );
+		if (count == (UINT)-1) return "?";
+
+		std::vector<std::string> names;
+		for (UINT i = 0; i < count; i++)
+		{
+			if (list[i].dwType != RIM_TYPEHID) continue;
+			RID_DEVICE_INFO info;
+			info.cbSize = sizeof( info );
+			UINT size = sizeof( info );
+			if (GetRawInputDeviceInfoA( list[i].hDevice, RIDI_DEVICEINFO, &info, &size ) == (UINT)-1) continue;
+			const bool desktop = (info.hid.usUsagePage == HID_PAGE_GENERIC_DESKTOP) &&
+				((info.hid.usUsage == HID_USAGE_JOYSTICK) || (info.hid.usUsage == HID_USAGE_GAMEPAD) || (info.hid.usUsage == HID_USAGE_MULTI_AXIS));
+			if (!desktop && (info.hid.usUsagePage != HID_PAGE_SIMULATION) && (info.hid.usUsagePage != HID_PAGE_GAME)) continue;
+			char name[512];
+			UINT length = sizeof( name );
+			if (GetRawInputDeviceInfoA( list[i].hDevice, RIDI_DEVICENAME, name, &length ) == (UINT)-1) continue;
+			name[sizeof( name ) - 1] = '\0';
+			names.push_back( name );
+		}
+		return ctrlmath::DeviceSignature( names );
+	}
+
+	std::string GuidToText( const GUID& g )
+	{
+		wchar_t w[64] = {};
+		if (StringFromGUID2( g, w, 64 ) <= 0) return "";
+		std::string s;
+		for (const wchar_t* p = w; *p; p++) s += (char)*p;
+		return s;
+	}
+
+	bool TextToGuid( const std::string& s, GUID& g )
+	{
+		const std::wstring w( s.begin(), s.end() );
+		return (s.size() == 38) && (s[0] == '{') && SUCCEEDED( IIDFromString( w.c_str(), &g ) );
+	}
+
+	BOOL CALLBACK FindOwnWindow( HWND hwnd, LPARAM param )
+	{
+		DWORD pid = 0;
+		GetWindowThreadProcessId( hwnd, &pid );
+		if ((pid != GetCurrentProcessId()) || !IsWindowVisible( hwnd ) || (GetWindow( hwnd, GW_OWNER ) != NULL)) return TRUE;
+		*reinterpret_cast<HWND*>(param) = hwnd;
+		return FALSE;
+	}
+
+	/**
+	 * The window of the simulation for the cooperative level of a controller. The foreground window can be another program (the user switched to
+	 * it while the simulation loads): a controller made for that window never gets its data (the hand controller did not work, STS EDW22 final approach).
+	 */
+	HWND OrbiterWindow( void )
+	{
+		HWND hwnd = GetActiveWindow();
+		if (hwnd != NULL) return hwnd;
+		hwnd = GetForegroundWindow();
+		if (hwnd != NULL)
+		{
+			DWORD pid = 0;
+			GetWindowThreadProcessId( hwnd, &pid );
+			if (pid == GetCurrentProcessId()) return hwnd;
+		}
+		hwnd = NULL;
+		EnumWindows( FindOwnWindow, reinterpret_cast<LPARAM>(&hwnd) );
+		return hwnd;
+	}
 }
 
 
@@ -122,6 +216,18 @@ struct HandControllers::Impl
 {
 	LPDIRECTINPUT8 di = NULL;
 	bool initialized = false;
+	// the look for connected and disconnected controllers is done by a thread of its own (enumerating can take a while with some drivers),
+	// the main thread only takes its result and makes the devices
+	std::thread scanner;
+	std::atomic<bool> scannerStop{ false };
+	std::mutex scanLock;
+	std::vector<std::pair<GUID, std::string>> scanFound;// controllers that are connected (last result of the thread)
+	std::atomic<unsigned int> scanVersion{ 0 };// number of results of the thread
+	std::string scanFoundSignature;// ControllersSignature at the time of that result (under scanLock)
+	std::string scanKnownSignature;// the signature of the controllers that the devices were made for before the thread started (the cache)
+	bool scanKnown = false;// scanKnownSignature is valid: the thread enumerates only when the signature changes, not at its start
+	unsigned int scanTaken = 0;// the last result that the main thread took
+	void ScanThread( void );
 	bool raw = false;// read the controllers even if none is configured
 	int learning = -1;// input that waits for an assignment
 	std::vector<Device> devices;
@@ -147,26 +253,15 @@ struct HandControllers::Impl
 	bool ParseSubDevice( const std::string& text, int& type, int& id ) const;
 	double Evaluate( const Connection& c ) const;
 	void WriteDetectedDevices( void ) const;
+	void Setup( Device& d ) const;
+	void Rescan( const std::vector<std::pair<GUID, std::string>>& found );
+	bool LoadCache( std::string& signature, std::vector<std::pair<GUID, std::string>>& found ) const;
+	void SaveCache( const std::string& signature, const std::vector<std::pair<GUID, std::string>>& found ) const;
 };
 
 
 namespace
 {
-	BOOL CALLBACK EnumDevicesCallback( const DIDEVICEINSTANCE* inst, VOID* ctx )
-	{
-		HandControllers::Impl* impl = static_cast<HandControllers::Impl*>(ctx);
-		LPDIRECTINPUTDEVICE8 dev = NULL;
-		if (FAILED( impl->di->CreateDevice( inst->guidInstance, &dev, NULL ) )) return DIENUM_CONTINUE;
-
-		Device d;
-		d.dev = dev;
-		d.name = FileSafe( inst->tszProductName );
-		ZeroMemory( &d.state, sizeof( d.state ) );
-		for (int k = 0; k < 8; k++) d.axisnorm[k] = 0.0;
-		impl->devices.push_back( d );
-		return DIENUM_CONTINUE;
-	}
-
 	BOOL CALLBACK EnumAxesCallback( const DIDEVICEOBJECTINSTANCE* obj, VOID* ctx )
 	{
 		Device* d = static_cast<Device*>(ctx);
@@ -196,6 +291,14 @@ namespace
 		else if (IsEqualGUID( obj->guidType, GUID_RyAxis )) d->axes.push_back( "Axis RY" );
 		else if (IsEqualGUID( obj->guidType, GUID_RzAxis )) d->axes.push_back( "Axis RZ" );
 		else if (IsEqualGUID( obj->guidType, GUID_Slider )) d->axes.push_back( "Slider" );
+		return DIENUM_CONTINUE;
+	}
+
+	BOOL CALLBACK EnumFoundCallback( const DIDEVICEINSTANCE* inst, VOID* ctx )
+	{
+		// the controllers that are connected now: instance and name
+		std::vector<std::pair<GUID, std::string>>* found = static_cast<std::vector<std::pair<GUID, std::string>>*>(ctx);
+		found->push_back( std::make_pair( inst->guidInstance, FileSafe( inst->tszProductName ) ) );
 		return DIENUM_CONTINUE;
 	}
 }
@@ -401,9 +504,10 @@ void HandControllers::Impl::WriteDetectedDevices( void ) const
 	for (size_t i = 0; i < devices.size(); i++)
 	{
 		DIDEVCAPS caps;
+		ZeroMemory( &caps, sizeof( caps ) );
 		caps.dwSize = sizeof( DIDEVCAPS );
-		devices[i].dev->GetCapabilities( &caps );
-		file << "Joystick" << (i + 1) << ": " << devices[i].name << "\n";
+		if (devices[i].dev) devices[i].dev->GetCapabilities( &caps );
+		file << "Joystick" << (i + 1) << ": " << devices[i].name << (devices[i].dev ? "" : " (not connected)") << "\n";
 		file << "    axes: " << caps.dwAxes << " (";
 		for (size_t k = 0; k < devices[i].axes.size(); k++) file << (k ? ", " : "") << devices[i].axes[k];
 		file << "), buttons: " << caps.dwButtons << ", POV hats: " << caps.dwPOVs << "\n";
@@ -419,6 +523,15 @@ HandControllers::HandControllers( void ):impl( new Impl() )
 
 HandControllers::~HandControllers( void )
 {
+	impl->scannerStop = true;
+	if (impl->scanner.joinable())
+	{
+		// an enumeration of DirectInput that is running cannot be stopped
+		const auto t0 = std::chrono::steady_clock::now();
+		impl->scanner.join();
+		const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+		if (ms > 500) oapiWriteLogV( "(SSV_OV) [WARNING] Hand controllers: waited %lld ms for the enumeration of the controllers to end (slow driver)", ms );
+	}
 	for (auto& d : impl->devices)
 	{
 		if (d.dev)
@@ -429,6 +542,172 @@ HandControllers::~HandControllers( void )
 	}
 	if (impl->di) impl->di->Release();
 	delete impl;
+}
+
+void HandControllers::Impl::Setup( Device& d ) const
+{
+	HWND hwnd = OrbiterWindow();
+	d.axes.clear();
+	d.dev->SetDataFormat( &c_dfDIJoystick2 );
+	if (FAILED( d.dev->SetCooperativeLevel( hwnd, DISCL_NONEXCLUSIVE | DISCL_FOREGROUND ) )) d.dev->SetCooperativeLevel( GetDesktopWindow(), DISCL_NONEXCLUSIVE | DISCL_BACKGROUND );
+	d.dev->EnumObjects( EnumAxesCallback, &d, DIDFT_AXIS );
+	d.dev->Acquire();
+}
+
+void HandControllers::Impl::ScanThread( void )
+{
+	// own DirectInput object: nothing is shared with the main thread except the list of the result
+	CoInitializeEx( NULL, COINIT_MULTITHREADED );
+	LPDIRECTINPUT8 scanDi = NULL;
+	if (SUCCEEDED( DirectInput8Create( oapiGetOrbiterInstance(), DIRECTINPUT_VERSION, IID_IDirectInput8, (void**)&scanDi, NULL ) ))
+	{
+		// the enumeration takes 10 s or more with some drivers: it is done at the start (if the cache of the last start does not hold) and
+		// then only when the list of the game controllers of Windows (quick) changes
+		bool known = scanKnown;
+		std::string knownSignature = scanKnownSignature;
+		while (!scannerStop)
+		{
+			const std::string signature = ControllersSignature();
+			if (!known || (signature != knownSignature))
+			{
+				std::vector<std::pair<GUID, std::string>> found;
+				if (SUCCEEDED( scanDi->EnumDevices( DI8DEVCLASS_GAMECTRL, EnumFoundCallback, &found, DIEDFL_ATTACHEDONLY ) ))
+				{
+					{
+						std::lock_guard<std::mutex> lock( scanLock );
+						scanFound = found;
+						scanFoundSignature = signature;
+					}
+					scanVersion++;
+				}
+				// (the signature taken before the enumeration: a change during it starts another one)
+				known = true;
+				knownSignature = signature;
+			}
+			for (int i = 0; (i < (int)(RESCAN_PERIOD_MS / 50)) && !scannerStop; i++) std::this_thread::sleep_for( std::chrono::milliseconds( 50 ) );
+		}
+		scanDi->Release();
+	}
+	CoUninitialize();
+}
+
+void HandControllers::Impl::Rescan( const std::vector<std::pair<GUID, std::string>>& found )
+{
+	// hot-plug: controllers that are connected or disconnected while the simulation runs. A controller that went away keeps its place and
+	// its configuration (it reads as centered); when it comes back (the same instance, or one of the same name) it gets them again.
+	// A new controller gets the configuration like at the start.
+	std::vector<bool> taken( found.size(), false );
+	bool changed = false;
+
+	// the controllers that were connected: still there, or lost
+	for (size_t i = 0; i < devices.size(); i++)
+	{
+		Device& d = devices[i];
+		if (!d.dev) continue;
+		bool still = false;
+		for (size_t k = 0; k < found.size(); k++)
+		{
+			if (!taken[k] && IsEqualGUID( found[k].first, d.guid ))
+			{
+				taken[k] = true;
+				still = true;
+				break;
+			}
+		}
+		if (still) continue;
+		d.dev->Unacquire();
+		d.dev->Release();
+		d.dev = NULL;
+		d.valid = false;
+		ZeroMemory( &d.state, sizeof( d.state ) );
+		for (int k = 0; k < 4; k++) d.state.rgdwPOV[k] = 0xFFFFFFFF;
+		for (int k = 0; k < 8; k++) d.axisnorm[k] = 0.0;
+		oapiWriteLogV( "(SSV_OV) [INFO] Hand controllers: Joystick%d = \"%s\" disconnected", (int)(i + 1), d.name.c_str() );
+		changed = true;
+	}
+
+	// the controllers that were not there
+	for (size_t k = 0; k < found.size(); k++)
+	{
+		if (taken[k]) continue;
+		LPDIRECTINPUTDEVICE8 dev = NULL;
+		if (FAILED( di->CreateDevice( found[k].first, &dev, NULL ) )) continue;
+
+		// a controller that was lost: the same instance, or else the first lost one with the same name
+		int own = -1;
+		for (size_t i = 0; (i < devices.size()) && (own < 0); i++)
+		{
+			if (!devices[i].dev && IsEqualGUID( devices[i].guid, found[k].first )) own = (int)i;
+		}
+		for (size_t i = 0; (i < devices.size()) && (own < 0); i++)
+		{
+			if (!devices[i].dev && (devices[i].name == found[k].second)) own = (int)i;
+		}
+
+		if (own >= 0)
+		{
+			Device& d = devices[own];
+			d.dev = dev;
+			d.guid = found[k].first;
+			Setup( d );
+			d.learnPending = true;
+			oapiWriteLogV( "(SSV_OV) [INFO] Hand controllers: Joystick%d = \"%s\" connected again", own + 1, d.name.c_str() );
+		}
+		else
+		{
+			Device d;
+			d.dev = dev;
+			d.guid = found[k].first;
+			d.name = found[k].second;
+			ZeroMemory( &d.state, sizeof( d.state ) );
+			for (int n = 0; n < 8; n++) d.axisnorm[n] = 0.0;
+			devices.push_back( d );
+			const int index = (int)devices.size() - 1;
+			Setup( devices[index] );
+			devices[index].learnPending = true;
+			oapiWriteLogV( "(SSV_OV) [INFO] Hand controllers: Joystick%d = \"%s\" connected", index + 1, d.name.c_str() );
+			LoadConfig( index );
+		}
+		changed = true;
+	}
+
+	if (changed) WriteDetectedDevices();
+}
+
+bool HandControllers::Impl::LoadCache( std::string& signature, std::vector<std::pair<GUID, std::string>>& found ) const
+{
+	found.clear();
+	std::ifstream file( std::string( CONFIG_PATH ) + "DeviceCache.txt" );
+	if (!file.is_open()) return false;
+	std::stringstream text;
+	text << file.rdbuf();
+	std::vector<ctrlmath::CachedDevice> devices;
+	if (!ctrlmath::ParseDeviceCache( text.str(), signature, devices )) return false;
+	for (const auto& d : devices)
+	{
+		GUID g;
+		if (!TextToGuid( d.guid, g ))
+		{
+			found.clear();
+			return false;
+		}
+		found.push_back( std::make_pair( g, d.name ) );
+	}
+	return true;
+}
+
+void HandControllers::Impl::SaveCache( const std::string& signature, const std::vector<std::pair<GUID, std::string>>& found ) const
+{
+	std::vector<ctrlmath::CachedDevice> devices;
+	for (const auto& f : found)
+	{
+		ctrlmath::CachedDevice d;
+		d.guid = GuidToText( f.first );
+		d.name = f.second;
+		devices.push_back( d );
+	}
+	std::ofstream file( std::string( CONFIG_PATH ) + "DeviceCache.txt" );
+	if (file.is_open()) file << ctrlmath::FormatDeviceCache( signature, devices );
 }
 
 void HandControllers::Init( void )
@@ -443,27 +722,47 @@ void HandControllers::Init( void )
 		return;
 	}
 
-	impl->di->EnumDevices( DI8DEVCLASS_GAMECTRL, EnumDevicesCallback, impl, DIEDFL_ATTACHEDONLY );
-
-	HWND hwnd = GetActiveWindow();
-	if (hwnd == NULL) hwnd = GetForegroundWindow();
-	for (size_t i = 0; i < impl->devices.size(); i++)
+	// The enumeration of DirectInput takes 10 to 15 s with some drivers (it froze the start of the simulation, and the window could change meanwhile).
+	// If the set of the game controllers is the one of the last start, its list is taken from the cache; otherwise the thread enumerates.
+	const std::string signature = ControllersSignature();
+	std::string cachedSignature;
+	std::vector<std::pair<GUID, std::string>> cached;
+	const bool haveCache = impl->LoadCache( cachedSignature, cached ) && (cachedSignature == signature) && (signature != "?");
+	if (haveCache)
 	{
-		Device& d = impl->devices[i];
-		d.dev->SetDataFormat( &c_dfDIJoystick2 );
-		if (FAILED( d.dev->SetCooperativeLevel( hwnd, DISCL_NONEXCLUSIVE | DISCL_FOREGROUND ) )) d.dev->SetCooperativeLevel( GetDesktopWindow(), DISCL_NONEXCLUSIVE | DISCL_BACKGROUND );
-		d.dev->EnumObjects( EnumAxesCallback, &d, DIDFT_AXIS );
-		d.dev->Acquire();
-		oapiWriteLogV( "(SSV_OV) [INFO] Hand controllers: Joystick%d = \"%s\"", (int)(i + 1), d.name.c_str() );
-		impl->LoadConfig( (int)i );
+		impl->Rescan( cached );
+		size_t made = 0;
+		for (const auto& d : impl->devices) if (d.dev) made++;
+		// (a controller of the cache that cannot be made: the cache is old, the thread enumerates)
+		impl->scanKnown = (made == cached.size());
+		impl->scanKnownSignature = signature;
+		oapiWriteLogV( "(SSV_OV) [INFO] Hand controllers: %d controller(s) from the cache%s", (int)made, impl->scanKnown ? "" : " (not all: the enumeration runs)" );
 	}
+	else oapiWriteLog( "(SSV_OV) [INFO] Hand controllers: the list of the controllers is made by a thread in the background (the enumeration of DirectInput can take 10 s or more)" );
+	impl->scanTaken = 0;
+	impl->scanner = std::thread( &HandControllers::Impl::ScanThread, impl );
 	impl->WriteDetectedDevices();
 	return;
 }
 
 void HandControllers::Poll( void )
 {
-	if (!impl->di || impl->devices.empty()) return;
+	if (!impl->di) return;
+	const unsigned int version = impl->scanVersion;
+	if (version != impl->scanTaken)
+	{
+		impl->scanTaken = version;
+		std::vector<std::pair<GUID, std::string>> found;
+		std::string signature;
+		{
+			std::lock_guard<std::mutex> lock( impl->scanLock );
+			found = impl->scanFound;
+			signature = impl->scanFoundSignature;
+		}
+		impl->Rescan( found );
+		impl->SaveCache( signature, found );
+	}
+	if (impl->devices.empty()) return;
 
 	bool any = !impl->panelbindings.empty();
 	for (int i = 0; i < INPUT_COUNT; i++) if (!impl->conns[i].empty()) any = true;
@@ -471,6 +770,14 @@ void HandControllers::Poll( void )
 
 	for (auto& d : impl->devices)
 	{
+		if (!d.dev)
+		{
+			// not connected: centered
+			d.valid = false;
+			ZeroMemory( &d.state, sizeof( d.state ) );
+			for (int k = 0; k < 4; k++) d.state.rgdwPOV[k] = 0xFFFFFFFF;
+			continue;
+		}
 		HRESULT hr = d.dev->Poll();
 		if (FAILED( hr ))
 		{
@@ -497,6 +804,15 @@ void HandControllers::Poll( void )
 		d.axisnorm[AX_RZ] = Clamp( d.state.lRz / 1000.0 );
 		d.axisnorm[AX_SLIDER0] = Clamp( d.state.rglSlider[0] / 1000.0 );
 		d.axisnorm[AX_SLIDER1] = Clamp( d.state.rglSlider[1] / 1000.0 );
+	}
+
+	// a controller that was connected while an input waits for its assignment: its first state is the state to compare with
+	for (auto& d : impl->devices)
+	{
+		if (!d.learnPending || !d.valid) continue;
+		d.learnPending = false;
+		d.learnState = d.state;
+		for (int k = 0; k < 8; k++) d.learnAxes[k] = d.axisnorm[k];
 	}
 
 	// buttons connected to the panels: the changes are queued
@@ -683,6 +999,8 @@ bool HandControllers::LearnStep( int input )
 	for (size_t i = 0; (i < impl->devices.size()) && (dev < 0); i++)
 	{
 		const Device& d = impl->devices[i];
+		// a controller that reads as centered (disconnected, or no state) has not moved: an axis that it had out of its center would look like a movement
+		if (!d.valid) continue;
 		if (IsAxisInput( input ))
 		{
 			const int a = ctrlmath::DetectAxisMove( d.learnAxes, d.axisnorm, 8, 0.5 );

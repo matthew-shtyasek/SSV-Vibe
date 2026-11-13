@@ -56,7 +56,7 @@ namespace dps
 		if (fabs( L ) > fabs( R )) RPTA = L;// output will be L if they are symmetrical
 		else RPTA = R;
 
-		// 1.125บ deadband
+		// 1.125ยบ deadband
 		if (fabs( RPTA ) < 1.125) RPTA = 0.0;
 		return;
 	}

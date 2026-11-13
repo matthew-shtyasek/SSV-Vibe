@@ -166,7 +166,7 @@ class OrbitTgtSoftware : public SimpleGPCSoftware
 
 	//Desired elevation angle at TPI, radians
 	double EL_ANG;
-	//Rotation flag for near 180° transfers
+	//Rotation flag for near 180Â° transfers
 	int S_ROTATE;
 	//Offset position vector
 	VECTOR3 R_OFFSET;
@@ -213,15 +213,15 @@ class OrbitTgtSoftware : public SimpleGPCSoftware
 	double R_TOL;
 	//Maximum allowed number of iterations
 	int N_MAX_ITER;
-	//Angular tolerance used to determine if the transfer angle	is near 180°
+	//Angular tolerance used to determine if the transfer angle	is near 180Â°
 	double CONE;
 	//Maximum step size used during any given iteration
 	double DEL_T_MAX;
 	//Small deviation to prevent orbit from being almost parabolic
 	double DU;
-	//Parameter to test if transfer angle is close to 0°
+	//Parameter to test if transfer angle is close to 0Â°
 	double EP_TRANSFER;
-	//Parameter to test convergence of the Newton–Raphson iteration
+	//Parameter to test convergence of the Newtonâ€“Raphson iteration
 	double EPS_U;
 	//Minimum allowed number of iterations
 	int N_MIN;
