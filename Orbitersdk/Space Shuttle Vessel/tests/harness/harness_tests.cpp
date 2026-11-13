@@ -875,11 +875,10 @@ static void test_mtu_gmt_runs_and_met_starts_at_the_ignition( void )
 }
 
 // the primary C&W is powered from the essential buses (C&W A: ESS 1BC, C&W B: ESS 2CA; Crew Training C&W USA006019, 4.4.3), not from the main buses: the loss of the main bus A puts on its own
-// lamps (MAIN BUS UNDERVOLT, AC VOLTAGE) and not the whole panel F7 (the loss of the supply A lights all the lamps)
+// lamps (MAIN BUS UNDERVOLT, AC VOLTAGE) and not the whole panel F7; the lamps are fed through the cb C&W A (table 9-1): with the cb out the panel is dark, and the cb C&W B out lights the B/U C&W lamp
 static void test_primary_cw_is_powered_from_the_essential_buses( void )
 {
 	constexpr int MAX_LAMPS_OF_A_BUS = 6;// the lamps of the main bus A that is lost
-	constexpr int MIN_LAMPS_OF_A_LOST_SUPPLY = 30;// 39 lamps of the panel, all but the back up lamp
 	Shuttle s;
 	s.AddVessel();
 	eps::PowerSystem* e = s.AddEPS();
@@ -904,12 +903,19 @@ static void test_primary_cw_is_powered_from_the_essential_buses( void )
 	const int afterBusLoss = lit();
 	if (afterBusLoss > (before + MAX_LAMPS_OF_A_BUS)) printf( "  lamps of the panel F7: %d before, %d after the loss of the main bus A\n", before, afterBusLoss );
 	CHECK( afterBusLoss <= (before + MAX_LAMPS_OF_A_BUS) );
-	// the test is not empty: the loss of the supply A (the cb out) lights the lamps
+	// the lamps are fed through the cb C&W A: with the cb out the panel is dark (it does not light all the lamps: that is the failure of the supply itself, which is not modelled)
 	s.Set( "CW_SW_2", 11, false );
 	s.Run( 2.0 );
-	CHECK( lit() >= MIN_LAMPS_OF_A_LOST_SUPPLY );
-	// but the lamps themselves are powered from ESS 1BC: without that bus the panel is dark (not all lit)
+	CHECK( lit() == 0 );
 	s.Set( "CW_SW_2", 11, true );
+	s.Run( 2.0 );
+	const int restored = lit();// (the lamps that the loss of the power put out do not come back by themselves)
+	// the test is not empty: the loss of the supply B (the cb C&W B out) lights the B/U C&W lamp
+	s.Set( "CW_SW_2", 12, false );
+	s.Run( 2.0 );
+	CHECK( lit() > restored );
+	s.Set( "CW_SW_2", 12, true );
+	// the lamps themselves are powered from ESS 1BC: without that bus the panel is dark
 	EpsSwitch( s, epslines::SW_ESS_FC, false );// ESS BUS SOURCE FC 1 OFF
 	EpsSwitch( s, epslines::SW_ESS_MN, false );// ESS BUS SOURCE MN B/C OFF
 	s.Run( 5.0 );

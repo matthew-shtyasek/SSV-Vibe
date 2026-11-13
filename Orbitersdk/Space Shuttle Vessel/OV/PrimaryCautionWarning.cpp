@@ -734,7 +734,8 @@ void PrimaryCautionWarning::OnPreStep( double simt, double simdt, double mjd )
 	//// power
 	// (simplified) PS outputs
 	// the supplies need their essential bus (C&W A: ESS 1BC through the cb C&W A of the panel O13, C&W B: ESS 2CA; Crew Training C&W USA006019, 4.4.3): the loss of a main bus does not touch
-	// them; with no power on the bus the system is dead (a lost supply A lights all the lamps of the panel F7, as in the loop below; the electrical power system of the vessel decides)
+	// them; with no power on the bus the system is dead (the electrical power system of the vessel decides). The lamps of the panel F7 are fed through the same cb C&W A: with the cb out the panel is dark
+	// (USA006019, 4.4 and table 9-1); the lamps would all be lit by a failure of the supply A itself, which is not modelled (the cb and the bus are the cases of the game)
 	bool PS_A = CW_POWER_A && BusLive( STS(), epsmodel::N_ESS1BC );
 	bool PS_B = CW_POWER_B && BusLive( STS(), epsmodel::N_ESS2CA );
 
@@ -1122,12 +1123,12 @@ void PrimaryCautionWarning::OnPreStep( double simt, double simdt, double mjd )
 			if (AnnunciatorData && ena) cwlight[addr] = true;
 		}
 	}
-	const bool annunciatorsPowered = BusLive( STS(), epsmodel::N_ESS1BC );
+	constexpr unsigned int BACKUP_CW_LAMP = 7;// the B/U C&W ALARM lamp of the matrix
+	const bool annunciatorsPowered = PS_A;// the lamps are powered from ESS 1BC through the cb C&W A of the panel O13 (USA006019, table 9-1): the cb out or ESS 1BC lost: the panel is dark
 	for (unsigned int i = 0; i < 40; i++)
 	{
-		bool pwr = (i == 7) ? PS_B : PS_A;
-		// the loss of a supply lights the lamps; with both lost nothing has power to light; the lamps of the panel F7 themselves are powered from ESS 1BC: without it they are dark (USA006019, 4.4.3)
-		if (annunciatorsPowered && (cwlight[i] || (!pwr && (PS_A || PS_B))))
+		// the loss of the supply B (the cb C&W B out or ESS 2CA lost) lights the B/U C&W lamp (USA006019, 4.4.3)
+		if (annunciatorsPowered && (cwlight[i] || ((i == BACKUP_CW_LAMP) && !PS_B)))
 			AnnunciatorLightSignals[i].SetLine();
 		else
 			AnnunciatorLightSignals[i].ResetLine();

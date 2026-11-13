@@ -33,11 +33,14 @@
 namespace vc
 {
 	const static char* MESHNAME_PANEL = "SSV\\OV\\panelA14";
-	// the frame of the mesh is the one of the panels A6U and A7A3 (a plane tilted like theirs); the panel is above A6U, left of the display A134 [E]
-	constexpr VECTOR3 OFFSET_PANEL = {0.18, 2.891, 12.272};
-	constexpr double PANEL_W = 0.34, PANEL_H = 0.22;// [m]
-	constexpr double PANEL_SLOPE = -0.3291;// dz/dy of the plane
-	constexpr double LEVER_Y = 0.115;
+	// The place [E]: the lower part of the aft wall of the flight deck, under the sloped desk of the panels A6 to A8, where the row of the panels A11 to A15 is. The panels of the aft wall are numbered from
+	// the top left (as one faces the wall) in rows (HAER TX-116: the labels of the aft wall begin with A, the numbers go from the top left, along the rows); the panel diagrams of the Systems Brief
+	// (USA007587, appendix A) follow this order, A11 A12 A13 A14 A15 after A8; the figure "Aft Flight Station" of the Brief (1.2-4) shows a row of vertical panels low on the aft wall. Facing aft the left is
+	// the starboard side, so A11 is on the starboard side and A15 on the port side, and A14 is the fourth of five (the wall is 2 m wide at this height: 0.4 m for each). The exact position is not in the documents.
+	// The mesh lies in the plane z = 0 (the vertical wall, facing forward); its origin is the corner with the lowest x (the texture starts at the highest x, at the left of a crew member who faces aft).
+	constexpr VECTOR3 OFFSET_PANEL = {-0.57, 1.74, 12.49};
+	constexpr double PANEL_W = 0.34, PANEL_H = 0.2316;// [m]
+	constexpr double LEVER_Y = 0.1196, LEVER_Z = 0.0045;// [m] the axis of the levers: over the plane of the panel
 	constexpr double LEVER_X[6] = {0.30, 0.245, 0.19, 0.135, 0.08, 0.025};
 
 
@@ -65,7 +68,7 @@ namespace vc
 	void PanelA14::DefineVC()
 	{
 		const VECTOR3 switch_rot = _V( -1.0, 0.0, 0.0 );
-		const VECTOR3 switch_pull = _V( 0.0, 0.3126, 0.9499 );
+		const VECTOR3 switch_pull = _V( 0.0, 0.0, 1.0 );
 
 		AddAIDToMouseEventList( AID_A14 );
 
@@ -76,7 +79,7 @@ namespace vc
 			const float v = static_cast<float>((PANEL_H - LEVER_Y) / PANEL_H);
 			pLever[i]->DefineGroup( GROUPS[i] );
 			pLever[i]->SetInitialAnimState( 0.5f );
-			pLever[i]->SetReference( _V( 0.0, LEVER_Y, -0.03312 ), switch_rot );
+			pLever[i]->SetReference( _V( 0.0, LEVER_Y, LEVER_Z ), switch_rot );
 			pLever[i]->SetPullDirection( switch_pull );
 			pLever[i]->SetMouseRegion( AID_A14, u - 0.04f, v - 0.18f, u + 0.04f, v + 0.18f );
 		}
@@ -91,7 +94,7 @@ namespace vc
 
 		oapiVCRegisterArea( AID_A14, PANEL_REDRAW_NEVER, PANEL_MOUSE_ONREPLAY | PANEL_MOUSE_LBDOWN | PANEL_MOUSE_LBUP | PANEL_MOUSE_LBPRESSED );
 		oapiVCSetAreaClickmode_Quadrilateral( AID_A14,
-			_V( PANEL_W, PANEL_H, PANEL_SLOPE * PANEL_H ) + ofs, _V( 0.0, PANEL_H, PANEL_SLOPE * PANEL_H ) + ofs,
+			_V( PANEL_W, PANEL_H, 0.0 ) + ofs, _V( 0.0, PANEL_H, 0.0 ) + ofs,
 			_V( PANEL_W, 0.0, 0.0 ) + ofs, _V( 0.0, 0.0, 0.0 ) + ofs );
 		return;
 	}
