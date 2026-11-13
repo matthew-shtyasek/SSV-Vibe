@@ -196,7 +196,7 @@ void APU::StartFire( const char* reason )
 {
 	if (burning) return;
 	burning = true;
-	fireOut = 0.0;
+	bay.stoppedTime = 0.0;
 	oapiWriteLogV( "(SSV_OV) [WARNING] APU %d: fire in the aft compartment (%s)", ID, reason );
 }
 
@@ -226,6 +226,7 @@ void APU::Fail( const char* reason, FailMode mode, bool collateral )
 		if ((wsb != NULL) && (oapiRand() < lossChance))
 		{
 			wsb->SetFailure( WSB::FAIL_HYD_LEAK, true );
+			bay.fuel += apumodel::HYD_FLUID_FIRE_LB;// the fluid burns in the compartment
 			oapiWriteLogV( "(SSV_OV) [WARNING] APU %d: the hydraulic system %d loses its fluid", ID, ID );
 		}
 	}
@@ -239,7 +240,7 @@ void APU::Fail( const char* reason, FailMode mode, bool collateral )
 	return;
 }
 
-void APU::UpdateFire( double simt, double simdt, bool leakNow )
+void APU::UpdateFire( double simt, double simdt, bool leakNow, double leakedLb )
 {
 	const double p = STS()->GetAtmPressure();
 	if (!failed)
@@ -255,21 +256,25 @@ void APU::UpdateFire( double simt, double simdt, bool leakNow )
 		if (leakNow && (oapiRand() < apumodel::IgnitionProbability( simdt, p ))) StartFire( "the leaking hydrazine ignited in the air" );
 		return;
 	}
-	if (!apumodel::AirForFire( p ))
+	// the fire burns what is in the compartment; the ground fire crew comes to a vessel that stands on the ground
+	const bool stopped = STS()->GroundContact() && (STS()->GetGroundspeed() < apumodel::CREW_SPEED_MAX);
+	switch (apumodel::FireStep( bay, simdt, p, leakNow ? leakedLb : 0.0, stopped ))
 	{
-		burning = false;
-		oapiWriteLogV( "(SSV_OV) [INFO] APU %d: the fire went out (no air)", ID );
-	}
-	else if (!leakNow)
-	{
-		fireOut += simdt;
-		if (fireOut >= apumodel::FIRE_AFTER_LEAK)
-		{
+		case apumodel::FIRE_OUT_AIR:
 			burning = false;
-			oapiWriteLogV( "(SSV_OV) [INFO] APU %d: the fire burned out", ID );
-		}
+			oapiWriteLogV( "(SSV_OV) [INFO] APU %d: the fire went out (no air)", ID );
+			break;
+		case apumodel::FIRE_OUT_FUEL:
+			burning = false;
+			oapiWriteLogV( "(SSV_OV) [INFO] APU %d: the fire burned out (nothing left to burn)", ID );
+			break;
+		case apumodel::FIRE_OUT_CREW:
+			burning = false;
+			oapiWriteLogV( "(SSV_OV) [INFO] APU %d: the ground fire crew put the fire out", ID );
+			break;
+		default:
+			break;
 	}
-	else fireOut = 0.0;
 	return;
 }
 
@@ -352,7 +357,20 @@ void APU::SpreadDamage( bool explosion )
 
 void APU::OnPreStep(double simt, double simdt, double mjd)
 {
+	// the explosion of a training scenario: the flash and the smoke are seen only if the APU explodes while the scenario runs (a scenario that starts
+	// with a destroyed APU shows a leak only); no second APU is destroyed with it, the training says which ones are lost
+	if ((explodeIn >= 0.0) && !failed)
+	{
+		explodeIn -= simdt;
+		if (explodeIn < 0.0)
+		{
+			explodeIn = -1.0;
+			Fail( "explosion of the training scenario", FAIL_EXPLOSION, false );
+		}
+	}
+
 	// the hydrazine leaks from the broken lines while the fuel tank isolation valves are open; a leak that lasts can burn another APU
+	double leakedLb = 0.0;// [lb] that leaked in this step
 	if (failed && leaking)
 	{
 		if (APU_FuelTankValves.IsSet() && (FuelMass[1] > 0.0))
@@ -362,7 +380,8 @@ void APU::OnPreStep(double simt, double simdt, double mjd)
 				leakJitterTime = simt;
 				leakJitter = Gauss();
 			}
-			FuelMass[1] = (std::max)( 0.0, FuelMass[1] - (apumodel::LeakRate( leakFactor, leakJitter ) * simdt) );
+			leakedLb = (std::min)( FuelMass[1], apumodel::LeakRate( leakFactor, leakJitter ) * simdt );
+			FuelMass[1] -= leakedLb;
 			leakTime += simdt;
 			if (!leakFireChecked && (leakTime >= apumodel::FIRE_SPREAD_TIME))
 			{
@@ -377,7 +396,7 @@ void APU::OnPreStep(double simt, double simdt, double mjd)
 	// fire and effects seen from outside
 	{
 		const bool leakNow = failed && leaking && APU_FuelTankValves.IsSet() && (FuelMass[1] > 0.0);
-		UpdateFire( simt, simdt, leakNow );
+		UpdateFire( simt, simdt, leakNow, leakedLb );
 		UpdateEffects( simdt, leakNow );
 	}
 
@@ -676,6 +695,13 @@ void APU::OnSaveState(FILEHANDLE scn) const
 		oapiWriteScenario_string( scn, "Leak", leak );
 	}
 	if (burning) oapiWriteScenario_int( scn, "Fire", 1 );
+	if ((explodeIn >= 0.0) && !failed) oapiWriteScenario_float( scn, "Explode", explodeIn );
+	if (burning || (bay.spill > 0.0) || (bay.fuel < apumodel::BAY_COMBUSTIBLES_LB))
+	{
+		char text[64];
+		sprintf_s( text, sizeof( text ), "%.4f %.4f", bay.spill, bay.fuel );
+		oapiWriteScenario_string( scn, "Bay", text );
+	}
 	if (overspeedShutdown) oapiWriteScenario_int( scn, "Overspeed", 1 );
 	if (failed) oapiWriteScenario_int( scn, "Failed", 1 );
 	if (failure != 0) oapiWriteScenario_int( scn, "Failure", failure );
@@ -762,7 +788,17 @@ bool APU::OnParseLine(const char *line)
 	{
 		// the leak burns already (trigger of the training scenarios)
 		burning = true;
-		fireOut = 0.0;
+		bay.stoppedTime = 0.0;
+		return true;
+	}
+	else if (!_strnicmp( line, "Explode", 7 ))
+	{
+		sscanf_s( line + 7, "%lf", &explodeIn );
+		return true;
+	}
+	else if (!_strnicmp( line, "Bay", 3 ))
+	{
+		sscanf_s( line + 3, "%lf %lf", &bay.spill, &bay.fuel );
 		return true;
 	}
 	else if (!_strnicmp( line, "Overspeed", 9 ))

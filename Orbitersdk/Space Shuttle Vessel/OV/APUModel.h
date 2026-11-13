@@ -165,7 +165,17 @@ namespace apumodel
 	// fire of the hydrazine that leaks: it needs air (on orbit the compartment is purged with nitrogen); the figures are estimates, no source
 	inline constexpr double FIRE_MIN_PRESSURE = 10000.0;// [Pa] ambient pressure from which a leak can burn (about 16 km of altitude)
 	inline constexpr double IGNITION_RATE = 1.0 / 90.0;// [1/s] ignition of a leak in the air (a mean of 90 s)
-	inline constexpr double FIRE_AFTER_LEAK = 45.0;// [s] that a fire lasts after the leak ended
+	// the fuel of the fire (all the figures are estimates, no source): the fire burns what is in the compartment, not for a time. After the valve is closed it burns the hydrazine
+	// that is left in the lines (fast), then what burns slowly: the lube oil and the insulation that it soaked, and the hydraulic fluid if the system lost it.
+	// STS-9: the fire of two APUs burned itself out in the aft compartment, damaged it, and was not seen by the crew.
+	inline constexpr double SEA_LEVEL_PRESSURE = 101325.0;// [Pa] the air that burns at the rate below
+	inline constexpr double BAY_COMBUSTIBLES_LB = 2.0;// [lb] lube oil and soaked insulation of one APU that can burn
+	inline constexpr double HYD_FLUID_FIRE_LB = 4.0;// [lb] hydraulic fluid (MIL-H-83282) that a broken system adds to the fire
+	inline constexpr double BURN_RATE_HYDRAZINE = 2.0;// [lb/s] at sea level: more than the leak (1 lb/s), so the hydrazine burns as it comes
+	inline constexpr double BURN_RATE_COMBUSTIBLES = 0.04;// [lb/s] at sea level (2 lb: 50 s)
+	inline constexpr double FIRE_OUT_LB = 0.001;// [lb] left: the fire is out
+	inline constexpr double CREW_RESPONSE_S = 180.0;// [s] that the vessel stands burning on the ground before the ground fire crew puts the fire out
+	inline constexpr double CREW_SPEED_MAX = 2.0;// [m/s] ground speed under which the vessel stands (the crew can approach)
 	inline constexpr double EXPLOSION_IGNITES = 0.5;// probability that an explosion in the air starts a fire at once
 	inline constexpr double BOOM_TIME = 1.5;// [s] of the flash of an explosion
 	inline constexpr double DEBRIS_TIME = 20.0;// [s] of the smoke and debris of an explosion
@@ -181,6 +191,39 @@ namespace apumodel
 	{
 		if (!AirForFire( pressure ) || (dt <= 0.0)) return 0.0;
 		return 1.0 - std::exp( -IGNITION_RATE * dt );
+	}
+
+	/** What burns in the compartment of one APU. */
+	struct BayFire
+	{
+		double spill = 0.0;// [lb] hydrazine that leaked and did not burn yet
+		double fuel = BAY_COMBUSTIBLES_LB;// [lb] what burns slowly
+		double stoppedTime = 0.0;// [s] that the vessel stood on the ground while it burned
+	};
+
+	enum FireResult {FIRE_ON, FIRE_OUT_AIR, FIRE_OUT_FUEL, FIRE_OUT_CREW};
+
+	/**
+	 * One step of a burning compartment: the hydrazine that leaked in the step (leakedLb) joins the spill, the fire burns the spill and the combustibles at the rates of the
+	 * air (the share of the sea level pressure), it stays while there is fuel or the leak goes on, goes out without air (the compartment of the vessel on orbit), and the ground
+	 * fire crew puts it out after CREW_RESPONSE_S of the vessel standing on the ground.
+	 */
+	inline FireResult FireStep( BayFire& f, double dt, double pressure, double leakedLb, bool stoppedOnGround )
+	{
+		if (!AirForFire( pressure )) return FIRE_OUT_AIR;
+		const double air = (std::min)( 1.0, pressure / SEA_LEVEL_PRESSURE );
+		f.spill += leakedLb;
+		f.spill -= (std::min)( f.spill, BURN_RATE_HYDRAZINE * air * dt );
+		f.fuel -= (std::min)( f.fuel, BURN_RATE_COMBUSTIBLES * air * dt );
+		f.stoppedTime = stoppedOnGround ? (f.stoppedTime + dt) : 0.0;
+		if (f.stoppedTime >= CREW_RESPONSE_S)
+		{
+			f.spill = 0.0;
+			f.fuel = 0.0;
+			return FIRE_OUT_CREW;
+		}
+		if (((f.spill + f.fuel) < FIRE_OUT_LB) && (leakedLb <= 0.0)) return FIRE_OUT_FUEL;
+		return FIRE_ON;
 	}
 
 	/** Probability that a working APU starts to leak and burn at random (the STS-9 kind) in a step dt [s], with the rate [1/hour] of the option. */

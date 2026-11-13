@@ -128,6 +128,8 @@ public:
 	bool IsFailed() const {return failed;}
 	/** True if the destroyed APU leaks hydrazine (while the FUEL TK VLV switch is in OPEN and there is fuel). */
 	bool IsLeaking() const {return leaking && (FuelMass[0] > 0.0);}
+	/** True if the hydrazine, the oil and the hydraulic fluid of the destroyed APU burn in the aft compartment. */
+	bool IsBurning() const {return burning;}
 	bool IsCooling() const {return coolingTime > 0.0;}
 	bool SingleParamParseLine() const override {return true;};
 	double GetSubsystemMass() const override;
@@ -148,7 +150,7 @@ private:
 	void Fail( const char* reason, FailMode mode = FAIL_SEIZED, bool collateral = true );
 	void SpreadDamage( bool explosion );// destroys another APU that works
 	void StartFire( const char* reason );// the hydrazine that leaks burns (in the air)
-	void UpdateFire( double simt, double simdt, bool leakNow );// ignition, end of the fire, random fire of the option
+	void UpdateFire( double simt, double simdt, bool leakNow, double leakedLb );// ignition, the fuel of the fire, its end, random fire of the option
 	void UpdateEffects( double simdt, bool leakNow );// flash, fire, smoke and vapour seen from outside
 	void CreateEffects( void );// streams and light (when they are needed the first time)
 
@@ -173,7 +175,8 @@ private:
 	double leakJitter = 0.0, leakJitterTime = -10.0;
 	bool leakFireChecked = false;// the check of the fire that spreads to another APU was done
 	bool burning = false;// the hydrazine that leaks burns (needs air)
-	double fireOut = 0.0;// [s] since the leak ended while it burns
+	apumodel::BayFire bay;// what burns in the compartment of this APU
+	double explodeIn = -1.0;// training scenario ("Explode <s>"): [s] until the APU explodes (in the air or not); negative: none
 	double boomTime = 0.0, debrisTime = 0.0;// [s] left of the flash and of the smoke of an explosion
 	PSTREAM_HANDLE psFlash = NULL, psFire = NULL, psSmoke = NULL, psVapor = NULL;
 	double lvFlash = 0.0, lvFire = 0.0, lvSmoke = 0.0, lvVapor = 0.0;// levels of the streams
