@@ -171,6 +171,10 @@ namespace dps
 			SimpleGPCSystem* pGPC;
 
 			void MDMReturnWord( unsigned short addr, unsigned short commfault_word, unsigned short commfault_counter, unsigned int commfault_word_mask, const char* minorfield );
+			/** @return true if the communication with the MDM is faulted (the bit of the MDM in the word of the faults: set by two returns of the word in a row without an answer, cleared by the I/O RESET) */
+			bool MDMFaulted( unsigned short commfault_word, unsigned int commfault_word_mask ) const;
+			/** Checks that the MDM answers (MDMReturnWord) unless it is faulted already. @return true if the MDM is in service: it is polled and commanded; a faulted one is left alone until the I/O RESET */
+			bool MDMInService( unsigned short addr, unsigned short commfault_word, unsigned short commfault_counter, unsigned int commfault_word_mask, const char* minorfield );
 			void InputMDMDiscretes( unsigned short addr, unsigned short mode, unsigned short moduleaddr, unsigned short modulech, unsigned short memoryaddr );
 			void OutputMDMDiscretes( unsigned short addr, unsigned short mode, unsigned short moduleaddr, unsigned short modulech, unsigned short memoryaddr );
 			void InputMDMAnalogs( unsigned short addr, unsigned short mode, unsigned short moduleaddr, unsigned short modulech, unsigned short memoryaddr );

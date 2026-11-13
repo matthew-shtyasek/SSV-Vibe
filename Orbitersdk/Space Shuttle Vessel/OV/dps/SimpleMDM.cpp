@@ -58,6 +58,24 @@ namespace dps
 		return;
 	}
 
+	void SimpleMDM::ReturnCommandWord( const SIMPLEBUS_COMMAND_WORD& cw )
+	{
+		constexpr unsigned short COMMAND_BITS = 0b111111111;// the bits of the command word that come back (the rest of the payload and the number of the words)
+		constexpr unsigned short NUMWORDS_BITS = 5;
+		constexpr unsigned short ECHO_MASK = 0b00111111111111;
+		constexpr unsigned short ECHO_SHIFT = 2;
+
+		SIMPLEBUS_COMMAND_WORD _cw;
+		_cw.MIAaddr = 0;
+
+		SIMPLEBUS_COMMANDDATA_WORD _cdw;
+		_cdw.MIAaddr = GetAddr();
+		_cdw.payload = (((((cw.payload & COMMAND_BITS) << NUMWORDS_BITS) | cw.numwords) & ECHO_MASK) << ECHO_SHIFT);
+		_cdw.SEV = 0b101;
+
+		busCommand( _cw, &_cdw );
+	}
+
 	void SimpleMDM::busRead( const SIMPLEBUS_COMMAND_WORD& cw, SIMPLEBUS_COMMANDDATA_WORD* cdw )
 	{
 		return;

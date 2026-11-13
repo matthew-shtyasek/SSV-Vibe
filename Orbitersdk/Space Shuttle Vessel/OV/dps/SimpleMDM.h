@@ -111,6 +111,8 @@ namespace dps
 
 			void busCommand( const SIMPLEBUS_COMMAND_WORD& cw, SIMPLEBUS_COMMANDDATA_WORD* cdw ) override;
 			void busRead( const SIMPLEBUS_COMMAND_WORD& cw, SIMPLEBUS_COMMANDDATA_WORD* cdw ) override;
+			/** The answer of the MDM to the mode control "return the command word" (the GPC checks that the MDM answers: SimpleFCOS_IO::MDMReturnWord); an MDM without power does not answer. */
+			void ReturnCommandWord( const SIMPLEBUS_COMMAND_WORD& cw );
 
 			virtual void IOM_TAC( unsigned short task, unsigned int ch, unsigned short& data, gnc::RadarAltimeter* pRA );
 			virtual void IOM_DIL( unsigned short task, unsigned int ch, unsigned short& data, DiscInPort dip[3][16] );

@@ -102,6 +102,17 @@ namespace dps
 		return;
 	}
 
+	bool SimpleFCOS_IO::MDMFaulted( unsigned short commfault_word, unsigned int commfault_word_mask ) const
+	{
+		return (pGPC->ReadCOMPOOL_ID( commfault_word ) & commfault_word_mask) != 0;
+	}
+
+	bool SimpleFCOS_IO::MDMInService( unsigned short addr, unsigned short commfault_word, unsigned short commfault_counter, unsigned int commfault_word_mask, const char* minorfield )
+	{
+		if (!MDMFaulted( commfault_word, commfault_word_mask )) MDMReturnWord( addr, commfault_word, commfault_counter, commfault_word_mask, minorfield );
+		return !MDMFaulted( commfault_word, commfault_word_mask );
+	}
+
 	void SimpleFCOS_IO::InputMDMDiscretes( unsigned short addr, unsigned short mode, unsigned short moduleaddr, unsigned short modulech, unsigned short memoryaddr )
 	{
 		SIMPLEBUS_COMMAND_WORD cw;

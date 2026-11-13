@@ -14,6 +14,7 @@
 #include "../../OV/APUModel.h"
 #include "../../OV/dps/SimpleMDM.h"
 #include "../../OV/dps/MasterTimingUnit.h"
+#include "../../OV/dps/Software/SM/SimpleFCOS_IO_SM.h"
 #include "../../OV/vc/vc_defs.h"
 #include "../../OV/EPSItems.h"
 #include "../../OV/RCSJets.h"
@@ -2111,15 +2112,18 @@ static void test_mdms_are_powered_by_two_main_buses( void )
 }
 
 // the GPC finds an MDM that does not answer (its power is lost): two returns of the command word without an answer in a row are a failure of the communication (the bit of the MDM in the
-// word of the faults, the message I/O ERROR of class 3 with the SM ALERT), one is not (a good answer clears the first strike). The failure stays until the I/O RESET, also when the power is back
-// (DPS Workbook, 3.2.10 and 3.2.12). The GNC GPC checks the MDMs FF and FA
+// word of the faults, the message I/O ERROR of class 3 with the SM ALERT), one is not. The failure stays until the I/O RESET, also when the power is back (as in the software of the GPC).
+// The GNC GPC checks the MDMs FF and FA, the SM GPC the PF, OF and OA
 static void test_gpc_detects_a_lost_mdm( void )
 {
 	constexpr double GPC_STEP_S = 0.05;
-	struct Case { const char* name; unsigned short word; unsigned int mask; unsigned short power; const char* message; };
+	struct Case { const char* name; bool sm; unsigned short word; unsigned int mask; std::vector<unsigned short> power; const char* message; };
 	const Case cases[] = {
-		{"FF1", SCP_COMMFAULT_WORD_1, 0x00000001, 0, "I/O ERROR  FF1"},
-		{"FA1", SCP_COMMFAULT_WORD_1, 0x00001000, 4, "I/O ERROR  FA1"}};
+		{"FF1", false, SCP_COMMFAULT_WORD_1, 0x00000001, {0}, "I/O ERROR  FF1"},
+		{"FA1", false, SCP_COMMFAULT_WORD_1, 0x00001000, {4}, "I/O ERROR  FA1"},
+		{"PF1", true, SCP_COMMFAULT_WORD_2, dps::COMMFAULT_PF1, {8}, "I/O ERROR  PF1"},
+		{"OF1", true, SCP_COMMFAULT_WORD_2, dps::COMMFAULT_OF1, {12, 14}, "I/O ERROR  OF1"},
+		{"OA1", true, SCP_COMMFAULT_WORD_2, dps::COMMFAULT_OA1, {11}, "I/O ERROR  OA1"}};
 	for (const Case& c : cases)
 	{
 		Shuttle s;
@@ -2129,39 +2133,43 @@ static void test_gpc_detects_a_lost_mdm( void )
 		for (unsigned short l = 0; l < 16; l++) s.Set( "MDM_Power", l, true );
 		for (int k = 0; k < 3; k++) EpsSwitch( s, epslines::SW_ESS_FC + k, true );
 		s.Run( FC_SETTLE_S );
-		s.gncGpc->SetMajorMode( 201 );
+		dps::SimpleGPCSystem* gpc = c.sm ? s.smGpc : s.gncGpc;
+		gpc->SetMajorMode( 201 );
 		s.Run( 5.0 );
-		auto faulted = [&]() { return (s.gncGpc->ReadCOMPOOL_ID( c.word ) & c.mask) != 0; };
-		auto line = [&]() { char text[64] = {0}; s.gncGpc->ReadCOMPOOL_C( SCP_FAULT_MSG_LINE, text, 43 ); return std::string( text ); };
+		auto power = [&]( bool on ) { for (unsigned short l : c.power) s.Set( "MDM_Power", l, on ); };
+		auto faulted = [&]() { return (gpc->ReadCOMPOOL_ID( c.word ) & c.mask) != 0; };
+		auto line = [&]() { char text[64] = {0}; gpc->ReadCOMPOOL_C( SCP_FAULT_MSG_LINE, text, 43 ); return std::string( text ); };
+		printf( "  %s: %s\n", c.name, line().c_str() );
 		CHECK( !faulted() );
 		CHECK( line().find( "I/O ERROR" ) == std::string::npos );
 
 		// no answer in one step only: not a failure; and again later (the answer in between clears the first strike)
 		for (int k = 0; k < 2; k++)
 		{
-			s.Set( "MDM_Power", c.power, false );
+			power( false );
 			s.Step( GPC_STEP_S );
-			s.Set( "MDM_Power", c.power, true );
+			power( true );
 			s.Run( 1.0 );
 			CHECK( !faulted() );
 		}
 
 		// lost: the failure is found in a moment, with the message
-		s.Set( "MDM_Power", c.power, false );
+		power( false );
 		s.Run( 0.5 );
 		CHECK( faulted() );
 		CHECK( line().find( c.message ) != std::string::npos );
+		printf( "  %s lost: %s\n", c.name, line().c_str() );
 
 		// the power is back: the failure stays until the I/O RESET
-		s.Set( "MDM_Power", c.power, true );
+		power( true );
 		s.Run( 5.0 );
 		CHECK( faulted() );
-		s.gncGpc->IORESET();
+		gpc->IORESET();
 		s.Run( 1.0 );
 		CHECK( !faulted() );// the MDM answers again
 
 		// lost again: found again
-		s.Set( "MDM_Power", c.power, false );
+		power( false );
 		s.Run( 0.5 );
 		CHECK( faulted() );
 	}

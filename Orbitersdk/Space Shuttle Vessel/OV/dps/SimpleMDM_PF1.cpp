@@ -292,6 +292,9 @@ namespace dps
 						break;
 				}
 				break;
+			case 0b1100:// return the command word
+				ReturnCommandWord( cw );
+				break;
 		}
 		return;
 	}
