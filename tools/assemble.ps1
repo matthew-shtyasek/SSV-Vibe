@@ -25,6 +25,13 @@ foreach ($d in 'Config', 'Meshes', 'Missions', 'Scenarios', 'Sound', 'Textures',
 }
 Copy-Item (Join-Path $repo 'SSV Release Notes.txt'), (Join-Path $repo 'SSV-LICENSE.txt'), (Join-Path $repo 'README.md') $Orbiter -Force
 Copy-Item (Join-Path $repo 'Modules\SSV_*.dll') (Join-Path $Orbiter 'Modules') -Force
+$reportExe = Join-Path $repo 'build\flight-report\flight-report.exe'
+if (Test-Path $reportExe)
+{
+	$reportDir = Join-Path $Orbiter 'Utils\SSV_FlightReport'
+	New-Item -ItemType Directory -Force $reportDir | Out-Null
+	Copy-Item $reportExe $reportDir -Force
+}
 
 if ($Fdo -ne '')
 {

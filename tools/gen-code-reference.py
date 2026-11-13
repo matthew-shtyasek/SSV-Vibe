@@ -15,13 +15,13 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "Orbitersdk", "Space Shuttle Vessel")
 HST_DIR = "Orbitersdk/Space Shuttle Vessel/HST/"  # third-party (HST add-on): not described here
 OUT = os.path.join(ROOT, "Doc", "Space Shuttle Vessel", "CODE_REFERENCE.md")
-BEGIN = re.compile(r"This file is part of Space Shuttle Vessel", re.I)
-END = re.compile(r"Space Shuttle Vessel is free software", re.I)
+BEGIN = re.compile(r"This file is part of Space Shuttle (?:Vessel|Ultra)", re.I)# the files of the upstream have the name of the project that it came from (Ultra)
+END = re.compile(r"Space Shuttle (?:Vessel|Ultra) is free software", re.I)
 SYMBOL = re.compile(r"^\s*(?:namespace|class|struct)\s+([A-Za-z_]\w*)\s*(?:[:{]|$)", re.M)
 
 
 def description(text):
-    head = text[:4000]
+    head = text[:20000]# the notice of the modifications of the upstream files (a line for each year) goes before the license block
     b, e = BEGIN.search(head), END.search(head)
     if not b or not e or e.start() < b.end():
         # no license block: the comment lines at the very top of the file are the description
@@ -52,6 +52,8 @@ def main():
         rel = os.path.relpath(path, SRC).replace("\\", "/")
         text = io.open(path, encoding="latin-1").read()
         desc = description(text)
+        if not desc and path.lower().endswith(".cpp") and os.path.exists(path[:-4] + ".h"):
+            desc = description(io.open(path[:-4] + ".h", encoding="latin-1").read())# a source without its own license block is described by its header
         if not desc:
             missing.append(rel)
             continue

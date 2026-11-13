@@ -56,9 +56,14 @@ else
 	$libdirs = (Resolve-Path (Join-Path $Atl 'lib\x86')).Path + ';'
 }
 $props = Join-Path $build 'extra.props'
+# warnings that are always bugs are errors: C4129 unknown escape sequence (a path with single backslashes), C4700 uninitialized variable,
+# C4715 not all paths return a value, C4789 buffer overrun (the build has no other warnings)
 @"
 <Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemDefinitionGroup>
+    <ClCompile>
+      <TreatSpecificWarningsAsErrors>4129;4700;4715;4789;%(TreatSpecificWarningsAsErrors)</TreatSpecificWarningsAsErrors>
+    </ClCompile>
     <Link>
       <AdditionalLibraryDirectories>${libdirs}%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
     </Link>

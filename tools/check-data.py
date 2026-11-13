@@ -4,7 +4,8 @@
     A wrong index means a switch, a light or a talkback that moves or lights another part, or nothing.
  2. the meshes of 1: the vertex and triangle counts agree with the file, the triangles use existing vertices, there are no NaN values,
     and the textures that the meshes name exist in Textures.
- 3. the scenarios: the blocks BEGIN_ and END_ are balanced.
+ 3. the scenarios: the blocks BEGIN_ and END_ are balanced, and a running APU has a speed that a running APU can have (the limits of the controller are
+    read from APUModel.h; the code takes another value with a warning in Orbiter.log, and a state saved with an impossible speed tripped the controller).
 
 Usage: python tools/check-data.py          (exit code 1 if there are errors; warnings do not change it)
 """
@@ -131,12 +132,25 @@ def check_mesh(path, groups, textures, textures_index):
                 errors.append('%s: the group %s has a triangle with a vertex that does not exist' % (name, g['label']))
                 break
     for t in textures:
+        t = re.sub(r'(\.\w+)\s+[A-Za-z]+\s*$', r'\1', t)# the flags after the name (D: a dynamic texture of Orbiter) are not a part of the file name
         base = os.path.basename(t.replace('\\', '/')).lower()
         if base not in textures_index:
             warnings.append('%s: the texture %s was not found in Textures' % (name, t))
 
 
+def apu_speed_limits():
+    """Underspeed and overspeed limits [%] of the controller of the APU, from the model of the code."""
+    text = open(os.path.join(SRC, 'OV', 'APUModel.h'), encoding='latin-1').read()
+    under = re.search(r'UNDERSPEED_PCT\s*=\s*([0-9.]+)', text)
+    over = re.search(r'OVERSPEED_PCT\s*=\s*([0-9.]+)', text)
+    if not under or not over:
+        errors.append('OV/APUModel.h: UNDERSPEED_PCT or OVERSPEED_PCT was not found')
+        return None
+    return float(under.group(1)), float(over.group(1))
+
+
 def check_scenarios():
+    limits = apu_speed_limits()
     for dp, dn, fn in os.walk(SCENARIOS):
         for f in fn:
             if not f.lower().endswith('.scn'):
@@ -144,8 +158,22 @@ def check_scenarios():
             path = os.path.join(dp, f)
             stats['scenarios'] += 1
             stack = []
+            apu = None
             for n, line in enumerate(open(path, encoding='latin-1').read().split('\n'), 1):
                 l = line.strip()
+                if limits:
+                    m = re.match(r'@SUBSYSTEM (APU\d)$', l)
+                    if m:
+                        apu = {'name': m.group(1), 'state': None}
+                    elif l.startswith('@ENDSUBSYSTEM'):
+                        apu = None
+                    elif apu is not None:
+                        ms = re.match(r'State\s+(\d+)', l)
+                        if ms:
+                            apu['state'] = int(ms.group(1))
+                        mv = re.match(r'Speed\s+([-0-9.eE+]+)', l)
+                        if mv and apu['state'] in (1, 2) and not (limits[0] <= float(mv.group(1)) <= limits[1]):
+                            errors.append('%s:%d: %s runs at the speed %s%% (limits of the controller %g to %g%%)' % (os.path.relpath(path, ROOT), n, apu['name'], mv.group(1), limits[0], limits[1]))
                 if l.startswith('BEGIN_'):
                     stack.append(l[6:].split()[0] if l[6:].split() else '')
                 elif l.startswith('END_'):

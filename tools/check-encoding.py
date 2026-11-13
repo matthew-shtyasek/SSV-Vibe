@@ -6,7 +6,7 @@ or in the code would change the bytes sent to the displays (the MDU font uses th
 and left alone.
 
 Usage:
-    python tools/check-encoding.py            report
+    python tools/check-encoding.py            report (exit code 1 if a file can be converted: the CI and tools/check-all.ps1 fail)
     python tools/check-encoding.py --fix      convert the safe Windows-1252 files to UTF-8 (without BOM; the line endings are kept)
 """
 import os
@@ -87,11 +87,13 @@ def main():
         for p, text, b in safe:
             open(p, 'wb').write(text.encode('utf-8'))
             print('  converted: ' + os.path.relpath(p, ROOT))
-    else:
+    elif safe:
         for p, _, _ in safe:
             print('  can be converted: ' + os.path.relpath(p, ROOT))
         print('Run with --fix to convert them.')
+        return 1
+    return 0
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

@@ -47,6 +47,14 @@ jobs:
         shell: pwsh
         run: python tools/check-data.py
 
+      - name: Check that the list of subsystems of the test stand is the one of Atlantis.cpp
+        shell: pwsh
+        run: python tools/gen-harness-vessel.py --check
+
+      - name: Check the encoding of the sources (no Windows-1252 file that can be converted to UTF-8)
+        shell: pwsh
+        run: python tools/check-encoding.py
+
       - name: Version
         id: ver
         shell: pwsh
@@ -62,6 +70,10 @@ jobs:
       - name: Build the modules and run the tests
         shell: pwsh
         run: ./tools/build.ps1 -Orbiter "$PWD/orbiter-sdk" -Threads $env:NUMBER_OF_PROCESSORS -Priority Normal -Toolset v143 -WinSdk 10.0 -Tests
+
+      - name: Tests (the models and the subsystems without Orbiter) with the AddressSanitizer (reads and writes out of the arrays, use after free)
+        shell: pwsh
+        run: '& "./Orbitersdk/Space Shuttle Vessel/tests/run_tests.ps1" -SdkInclude "$PWD/orbiter-sdk/Orbitersdk/include" -Asan'
 
       - name: Package
         shell: pwsh

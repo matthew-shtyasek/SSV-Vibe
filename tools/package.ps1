@@ -7,12 +7,16 @@
 # are not in the repository (the configurations and modules of its parts, the rest of the meshes and textures) are added, and the package is
 # checked: every mesh and module that the configurations of HST_EX name must be in it. -Docs adds files to Doc\SSV-Vibe.
 #
-# Usage: .\package.ps1 -Version v1.17-dev.1 [-Out dist] [-HstEx <folder>] [-Docs <file>,<file>]
+# -Private <folder> adds private content (the LDEF and the mission STS-32) with the same layout as the folder of the game; -Public leaves out the LDEF and the mission STS-32 (for GitHub).
+#
+# Usage: .\package.ps1 -Version v1.17-dev.1 [-Out dist] [-HstEx <folder>] [-Private <folder>] [-Public] [-Docs <file>,<file>]
 param(
 	[Parameter(Mandatory = $true)][string]$Version,
 	[string]$Out = 'dist',
 	[string]$HstEx = '',
-	[string[]]$Docs = @()
+	[string[]]$Docs = @(),
+	[string]$Private = '',
+	[switch]$Public
 )
 
 $ErrorActionPreference = 'Stop'
@@ -38,10 +42,38 @@ foreach ($d in 'Config', 'Meshes', 'Missions', 'Scenarios', 'Sound', 'Textures',
 $modules = Join-Path $stage 'Modules'
 New-Item -ItemType Directory -Force $modules | Out-Null
 Copy-Item (Join-Path $repo 'Modules\SSV_*.dll') $modules -Force
+# the program that makes the debrief of a run when the scenario is left (build-report-exe.ps1 builds it)
+$reportExe = Join-Path $repo 'build\flight-report\flight-report.exe'
+if (Test-Path $reportExe)
+{
+	$reportDir = Join-Path $stage 'Utils\SSV_FlightReport'
+	New-Item -ItemType Directory -Force $reportDir | Out-Null
+	Copy-Item $reportExe $reportDir -Force
+}
+else { Write-Warning 'flight-report.exe not found (tools\build-report-exe.ps1): the package has no debrief of the flights' }
 foreach ($f in 'README.md', 'DEV_BUILD.md', 'DEV_BUILD_RU.md', 'SSV Release Notes.txt', 'SSV-LICENSE.txt')
 {
 	$p = Join-Path $repo $f
 	if (Test-Path $p) { Copy-Item $p $stage -Force }
+}
+
+# private content (the LDEF and the mission STS-32: the same relative paths as in the folder of the game) is added as it is
+if ($Private -ne '')
+{
+	robocopy $Private $stage /E /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
+	if ($LASTEXITCODE -ge 8) { throw 'robocopy of the private content failed' }
+}
+
+# the package of a user has all the content (the Hubble with the files of the HST(EX), the LDEF, the missions STS-31 and STS-32), as the folder of the game of the user; with -Public (for GitHub)
+# the LDEF and the mission STS-32 (no license) are found by the names of the files and left out, and the folders that stay empty are removed. The Hubble goes with the permission of the authors of
+# the HST(EX) (credits in Doc\Space Shuttle Vessel\CREDITS.tex)
+if ($Public)
+{
+	$thirdPartyPattern = 'STS-32|LDEF'
+	$leftOut = @(Get-ChildItem $stage -Recurse -File | Where-Object { $_.FullName.Substring($stage.Length) -match $thirdPartyPattern })
+	$leftOut | Remove-Item -Force
+	Get-ChildItem $stage -Recurse -Directory | Sort-Object { $_.FullName.Length } -Descending | Where-Object { -not (Get-ChildItem $_.FullName -Force) } | Remove-Item -Force
+	Write-Host "third-party files left out of the package: $($leftOut.Count)"
 }
 
 # the controller files of the user are not part of the repository, the examples are
@@ -99,5 +131,15 @@ try { $commit = (& git -C $repo rev-parse --short HEAD) } catch { }
 
 $zip = Join-Path $outdir "$name.zip"
 if (Test-Path $zip) { Remove-Item -Force $zip }
-Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -CompressionLevel Optimal
+# the zip with the separator / in the names (the Compress-Archive of Windows PowerShell 5.1 writes \, and other programs extract such a zip wrongly)
+Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+$fs = [IO.File]::Open($zip, [IO.FileMode]::Create)
+$arc = New-Object IO.Compression.ZipArchive($fs, [IO.Compression.ZipArchiveMode]::Create)
+foreach ($f in (Get-ChildItem $stage -Recurse -File))
+{
+	$rel = $f.FullName.Substring($stage.Length + 1) -replace '\\', '/'
+	[void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($arc, $f.FullName, $rel, [IO.Compression.CompressionLevel]::Optimal)
+}
+$arc.Dispose()
+$fs.Dispose()
 Write-Host "$zip ($([math]::Round((Get-Item $zip).Length / 1MB, 1)) MB)"
