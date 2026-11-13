@@ -141,6 +141,8 @@ namespace vc
 			void OnPreStep( double simt, double simdt, double mjd ) override;
 
 			void DefineMesh( UINT _panelmesh );
+			/** The display has power (the buses of the vessel; the mission and event timers also need the master timing unit); a display without power is blank. */
+			virtual bool Powered( void ) const;
 			void DefineComponent( UINT _grpIndex, bool _IsNumber = true, bool _HasDecimalPoint = false, bool _IsDoubleSign = false, int _default_state = _7SD_STATE_NUM0 );
 
 			virtual void VisualCreated( void ) override;

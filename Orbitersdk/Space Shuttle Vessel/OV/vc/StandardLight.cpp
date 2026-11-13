@@ -58,7 +58,9 @@ namespace vc
 	{
 		unsigned short tmp;
 
-		if (input[0].IsSet() || input[1].IsSet()) tmp = 1;
+		// the lamps are fed by the buses of the vessel: with none of them alive the lamp is dark whatever the computer or the switch commands
+		const bool power = STS()->DcPowerAvailable();
+		if (power && (input[0].IsSet() || input[1].IsSet())) tmp = 1;
 		else tmp = 0;
 
 		if (tmp != state)
@@ -149,14 +151,16 @@ namespace vc
 	{
 		unsigned short tmp;
 
-		if (input[0].IsSet() || input[1].IsSet())
+		// the lamps are fed by the buses of the vessel: with none of them alive the lamp is dark whatever the computer or the switch commands
+		const bool power = STS()->DcPowerAvailable();
+		if (power && (input[0].IsSet() || input[1].IsSet()))
 		{
 			if (input[2].IsSet() || input[3].IsSet()) tmp = 3;
 			else tmp = 1;
 		}
 		else
 		{
-			if (input[2].IsSet() || input[3].IsSet()) tmp = 2;
+			if (power && (input[2].IsSet() || input[3].IsSet())) tmp = 2;
 			else tmp = 0;
 		}
 

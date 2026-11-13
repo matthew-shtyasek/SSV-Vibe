@@ -313,27 +313,30 @@ namespace eps
 			first = false;
 		}
 		static const char* CELL[3] = {"A", "B", "C"};
+		// the contactors and the relays of the inverters are moved by the control buses, which are fed from the main and the essential buses: with none of them alive a switch does nothing
+		// (the momentary command is lost, the contactor and its talkback stay where they were)
+		const bool control = AnyDcBusPowered();
 		for (int k = 0; k < 3; k++)
 		{
 			if (Edge( SW_FCBUS_ON + k ))
 			{
-				model.br[BR_FC_MAIN + k].closed = true;
-				Event( simt, "SWITCH FC/MAIN BUS %s ON", CELL[k] );
+				if (control) model.br[BR_FC_MAIN + k].closed = true;
+				Event( simt, "SWITCH FC/MAIN BUS %s ON%s", CELL[k], control ? "" : ": no control power, nothing moves" );
 			}
 			if (Edge( SW_FCBUS_OFF + k ))
 			{
-				model.br[BR_FC_MAIN + k].closed = false;
-				Event( simt, "SWITCH FC/MAIN BUS %s OFF", CELL[k] );
+				if (control) model.br[BR_FC_MAIN + k].closed = false;
+				Event( simt, "SWITCH FC/MAIN BUS %s OFF%s", CELL[k], control ? "" : ": no control power, nothing moves" );
 			}
 			if (Edge( SW_TIE_ON + k ))
 			{
-				tieSwitch[k] = true;
-				Event( simt, "SWITCH MN BUS TIE %s ON", CELL[k] );
+				if (control) tieSwitch[k] = true;
+				Event( simt, "SWITCH MN BUS TIE %s ON%s", CELL[k], control ? "" : ": no control power, nothing moves" );
 			}
 			if (Edge( SW_TIE_OFF + k ))
 			{
-				tieSwitch[k] = false;
-				Event( simt, "SWITCH MN BUS TIE %s OFF", CELL[k] );
+				if (control) tieSwitch[k] = false;
+				Event( simt, "SWITCH MN BUS TIE %s OFF%s", CELL[k], control ? "" : ": no control power, nothing moves" );
 			}
 			// the inverters of AC bus k+1: the control power of each phase is its AC CONTR circuit breaker
 			for (int p = 0; p < 3; p++)
@@ -343,7 +346,7 @@ namespace eps
 				Inverter& iv = model.inv[i];
 				// the switches INV PWR and INV/AC BUS need the control power of the breaker AC CONTR (COM 2.8): once the AC power is established the breakers are opened,
 				// so that no switch (or its failure) can disconnect the bus by mistake; an open breaker does not stop the inverter, it makes the switches useless
-				if (cb)
+				if (cb && control)
 				{
 					if (Edge( SW_INVPWR_ON + k )) iv.pwrOn = true;
 					if (Edge( SW_INVPWR_OFF + k )) iv.pwrOn = false;
@@ -400,7 +403,10 @@ namespace eps
 			const bool reac = reacO2[k].IsSet() && reacH2[k].IsSet() && tanks;
 			// START is a momentary switch that has to be held until the COOLANT PUMP dP talkback shows gray (3 to 4 s, in real time): the pump and the hydrogen pump get their
 			// AC power from the controller of the cell while it is held
-			const bool startHeld = sw[SW_FC_START + k].IsSet();
+			// the electronics unit of the cell is on its essential bus: without it the lever does nothing (the cell runs on)
+			const bool ecu = EcuPowered( k );
+			f.coolantFlow = (model.LivePhases( k ) >= 2);// the pump is three-phase: the heat of a cell without it stays in the stack (the model heats it by the waste heat)
+			const bool startHeld = sw[SW_FC_START + k].IsSet() && ecu;
 			double rdt = oapiGetSysStep();
 			if (rdt > 0.1) rdt = 0.1;
 			if (startHeld && !prevStartHeld[k])
@@ -425,7 +431,8 @@ namespace eps
 				startHold[k] = 0.0;
 			}
 			prevStartHeld[k] = startHeld;
-			if (Edge( SW_FC_STOP + k ))
+			if (Edge( SW_FC_STOP + k ) && !ecu) Event( simt, "FC%d STOP: the controller has no power (ESS bus), the cell runs on", k + 1 );
+			else if (Edge( SW_FC_STOP + k ))
 			{
 				if (f.on)
 				{
@@ -755,8 +762,9 @@ namespace eps
 			put( TBL_INVPWR_OFF + k, !(iv[0].pwrOn && iv[1].pwrOn && iv[2].pwrOn) );
 			put( TBL_INVAC + k, iv[0].acOn && iv[1].acOn && iv[2].acOn );
 			const FuelCell& f = model.fc[k];
-			put( TBL_READY + k, FcReady( f ) );
-			put( TBL_COOLANT + k, f.on && PumpsWork( k ) );
+			// READY FOR LOAD and COOLANT PUMP dP are sensors of the electronics unit: barberpole without the essential bus power (COM 2.8); the contactors, the inverters and the ties are latched, they keep their flags
+			put( TBL_READY + k, FcReady( f ) && EcuPowered( k ) );
+			put( TBL_COOLANT + k, f.on && PumpsWork( k ) && EcuPowered( k ) );
 
 			// the C/W parameters: the limits of the PROM (0 to 5 V): the undervolt of a main bus is below 26.4 V = 3.3 V of 40 V full scale, the sensors of the AC
 			// buses and the reactant valves are discretes, the pump of the cell below 4.8 V

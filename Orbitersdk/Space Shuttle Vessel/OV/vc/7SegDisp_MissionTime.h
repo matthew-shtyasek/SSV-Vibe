@@ -85,6 +85,7 @@ namespace vc
 			void Realize( void ) override;
 
 			void Controller( void ) override;
+			bool Powered( void ) const override;
 	};
 }
 

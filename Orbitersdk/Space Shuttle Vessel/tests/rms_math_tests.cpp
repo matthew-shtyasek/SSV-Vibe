@@ -4916,6 +4916,35 @@ static void test_eps_overload_settles( void )
 	for (int i = 0; i < LOADS; i++) CHECK( !e.load[ld[i]].dropped );
 }
 
+// the coolant pump of a cell stops (its AC bus is lost): the waste heat stays in the stack and the temperature rises, by about 60 F in 6 minutes at 7 kW per cell (COM 2.8: the cell is lost
+// in about that time); with the pump turning the temperature stays at the set point of the loop
+static void test_eps_stack_heats_without_the_coolant_pump( void )
+{
+	using namespace epsmodel;
+	constexpr double LOAD_W = 21000.0;// 7 kW for each of the three cells on the tied buses
+	constexpr double RISE_MIN_F = 40.0, RISE_MAX_F = 80.0;
+	Eps cooled, hot;
+	for (Eps* e : {&cooled, &hot})
+	{
+		e->AddLoad( N_MNA, LOAD_W );
+		e->br[BR_TIE_AB].closed = e->br[BR_TIE_BC].closed = e->br[BR_TIE_CA].closed = true;
+		e->StartNominal();
+	}
+	hot.fc[0].coolantFlow = false;
+	for (int k = 0; k < static_cast<int>(FC_COOLANT_DEAD_TIME); k++)
+	{
+		cooled.Step( 1.0 );
+		hot.Step( 1.0 );
+	}
+	const double rise = FcStackTemp( hot.fc[0] ) - FcStackTemp( cooled.fc[0] );
+	CHECK( (rise > RISE_MIN_F) && (rise < RISE_MAX_F) );
+	CHECK( FcStackTemp( cooled.fc[0] ) < FC_STACK_F + 5.0 );
+	// the pump turns again: the heat goes away
+	hot.fc[0].coolantFlow = true;
+	for (int k = 0; k < static_cast<int>(3.0 * FC_STACK_TAU); k++) hot.Step( 1.0 );
+	CHECK( FcStackTemp( hot.fc[0] ) < FC_STACK_F + 5.0 );
+}
+
 static void test_eps_faults( void )
 {
 	using namespace epsmodel;
@@ -5638,6 +5667,7 @@ static const TestCase TESTS[] = {
 		{"eps_inverters", test_eps_inverters},
 		{"eps_long_steps", test_eps_long_steps},
 		{"eps_overload_settles", test_eps_overload_settles},
+		{"eps_stack_heats_without_the_coolant_pump", test_eps_stack_heats_without_the_coolant_pump},
 		{"eps_faults", test_eps_faults},
 		{"eps_tolerances", test_eps_tolerances},
 		{"rms_motors", test_rms_motors},

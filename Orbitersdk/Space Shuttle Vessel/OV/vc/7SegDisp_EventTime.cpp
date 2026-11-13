@@ -30,6 +30,12 @@ namespace vc
 	{
 	}
 
+	bool _7SegDisp_EventTime::Powered( void ) const
+	{
+		// the digits come from the master timing unit (ESS 1BC MTU A and ESS 2CA MTU B, COM 2.6)
+		return _7SegDisp::Powered() && STS()->MtuPowered();
+	}
+
 	bool _7SegDisp_EventTime::OnParseLine( const char* line )
 	{
 		double fTmp = 0.0;

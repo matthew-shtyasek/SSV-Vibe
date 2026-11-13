@@ -64,6 +64,17 @@ namespace eps
 		bool CoolantPumpOk( int cell ) const {return PumpsWork( cell );}
 		/** The bus has power (its voltage is above the minimum of the equipment). */
 		bool BusPowered( int node ) const {return model.volt[node] >= epsmodel::BUS_MIN_V;}
+		/** Any of the three main buses and the three essential buses has power: the control buses of the switches, the lamps, the cameras and the displays are fed from them (a vessel with none is dark and its switches do nothing). */
+		bool AnyDcBusPowered( void ) const
+		{
+			for (int n = epsmodel::N_MNA; n <= epsmodel::N_ESS3AB; n++)
+				if (BusPowered( n )) return true;
+			return false;
+		}
+		/** The master timing unit is powered by ESS 1BC (the cb MTU A) and by ESS 2CA (the cb MTU B): either of them keeps it (COM 2.6). */
+		bool MtuPowered( void ) const {return BusPowered( epsmodel::N_ESS1BC ) || BusPowered( epsmodel::N_ESS2CA );}
+		/** The electronics unit of a fuel cell (0-2) has power: its essential bus (ESS 1BC, 2CA, 3AB for the cells 1, 2, 3 [E]); without it the cell runs but cannot be started, stopped or read (COM 2.8). */
+		bool EcuPowered( int cell ) const {return BusPowered( epsmodel::N_ESS1BC + cell );}
 		/** A fuel cell (0-2) fails: epsmodel::FC_FAULT_H2PUMP (flooded in about 7 minutes) or epsmodel::FC_FAULT_COOLANT (overheated in 6 minutes). For the scenarios and the training. */
 		void FailFuelCell( int cell, int fault );
 

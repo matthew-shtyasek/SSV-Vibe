@@ -356,7 +356,7 @@ namespace vc
 		// only works in D3D9
 		if (!STS()->D3D9()) return;
 
-		bool new_power = powerswitch && PowerSource.IsSet();
+		bool new_power = powerswitch && PowerSource.IsSet() && STS()->DcPowerAvailable();
 		if (new_power != power)
 		{
 			power = new_power;

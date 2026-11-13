@@ -47,9 +47,28 @@ namespace vc
 	{
 	}
 
+	bool _7SegDisp::Powered( void ) const
+	{
+		return STS()->DcPowerAvailable();
+	}
+
 	void _7SegDisp::OnPreStep( double simt, double simdt, double mjd )
 	{
 		Controller();
+
+		// the blank state of each kind of digit: the numbers (without and with the point), the signs
+		if (!Powered())
+		{
+			for (unsigned int i = 0; i < next_state.size(); i++)
+			{
+				const int s = next_state[i];
+				if (s <= _7SD_STATE_NUMOFF) next_state[i] = _7SD_STATE_NUMOFF;
+				else if (s <= _7SD_STATE_NUMOFF_DOTON) next_state[i] = _7SD_STATE_NUMOFF_DOTOFF;
+				else if (s <= _7SD_STATE_NUMOFF_DOTOFF) next_state[i] = _7SD_STATE_NUMOFF_DOTOFF;
+				else if (s <= _7SD_STATE_SIGNOFF) next_state[i] = _7SD_STATE_SIGNOFF;
+				else next_state[i] = _7SD_STATE_SIGN2OFF;
+			}
+		}
 
 		for (unsigned int i = 0; i < state.size(); i++)
 		{

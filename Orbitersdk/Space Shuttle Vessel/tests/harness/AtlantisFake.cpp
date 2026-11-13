@@ -516,6 +516,16 @@ AtlantisSubsystemDirector* Atlantis::SubsystemDirector( void ) const
 	return psubsystems;
 }
 
+bool Atlantis::DcPowerAvailable( void ) const
+{
+	return (pPowerSystem == NULL) || pPowerSystem->AnyDcBusPowered();
+}
+
+bool Atlantis::MtuPowered( void ) const
+{
+	return (pPowerSystem == NULL) || pPowerSystem->MtuPowered();
+}
+
 dps::MasterTimingUnit* Atlantis::MTU( void ) const
 {
 	return pMTU;

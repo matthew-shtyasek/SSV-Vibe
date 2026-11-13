@@ -1054,6 +1054,10 @@ class Atlantis: public VESSEL4
 		int GetPayloadsInBay( void ) const;
 		/** The electrical power system (voltages of the buses, power of the loads). */
 		eps::PowerSystem* GetPowerSystem( void ) const {return pPowerSystem;}
+		/** The vessel has power on a DC bus (or the power is not modelled): the lamps, the displays, the cameras and the cabin equipment are dark and dead without it. */
+		bool DcPowerAvailable( void ) const;
+		/** The master timing unit has power (ESS 1BC or ESS 2CA); true if the power is not modelled. */
+		bool MtuPowered( void ) const;
 		eps::PRSD* GetPRSD( void ) const {return pPRSD;}
 		CabinLighting* GetCabinLighting( void ) const {return pCabinLighting;}
 		/** @return propellant that the aft RCS took from an OMS pod (0 = left, 1 = right) through the interconnect [kg] */

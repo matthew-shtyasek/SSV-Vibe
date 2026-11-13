@@ -118,6 +118,7 @@ namespace vc
 			bool GetStateString( unsigned long ulBufferSize, char* pszBuffer ) override;
 
 			void Controller( void ) override;
+			bool Powered( void ) const override;
 	};
 }
 

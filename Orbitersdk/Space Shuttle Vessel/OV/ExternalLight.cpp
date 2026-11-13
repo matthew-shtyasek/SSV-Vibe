@@ -47,9 +47,10 @@ void ExternalLight::DefineState( const unsigned int state, const float stateoffs
 
 void ExternalLight::TimeStep( const double dt )
 {
-	// determine state
-	if (input[0].IsSet()) next_state = 1;
-	else if (input[1].IsSet()) next_state = 2;
+	// determine state (no power on the buses of the vessel, no light)
+	const bool power = sts->DcPowerAvailable();
+	if (power && input[0].IsSet()) next_state = 1;
+	else if (power && input[1].IsSet()) next_state = 2;
 	else next_state = 0;
 
 	if (next_state != state)

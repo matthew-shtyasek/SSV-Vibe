@@ -22,6 +22,12 @@ namespace vc
 	{
 	}
 
+	bool _7SegDisp_MissionTime::Powered( void ) const
+	{
+		// the digits come from the master timing unit (ESS 1BC MTU A and ESS 2CA MTU B, COM 2.6)
+		return _7SegDisp::Powered() && STS()->MtuPowered();
+	}
+
 	void _7SegDisp_MissionTime::SetLocation( bool fwd )
 	{
 		this->fwd = fwd;

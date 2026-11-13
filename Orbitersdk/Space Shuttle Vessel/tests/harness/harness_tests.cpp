@@ -531,6 +531,11 @@ static void test_eps_fuel_cells_feed_the_buses_and_use_reactants( void )
 	s.AddSystems();
 	eps::PowerSystem* e = s.AddEPS();
 	s.Realize();
+	for (int k = 0; k < 3; k++)// ESS BUS SOURCE FC and MN ON: the controllers of the cells are on the essential buses, which the other cells feed while one is stopped
+	{
+		EpsSwitch( s, epslines::SW_ESS_FC + k, true );
+		EpsSwitch( s, epslines::SW_ESS_MN + k, true );
+	}
 	s.Run( FC_SETTLE_S );
 	for (int n = epsmodel::N_MNA; n <= epsmodel::N_MNC; n++) CHECK( e->BusPowered( n ) );
 	CHECK( e->Model().converged );
@@ -564,6 +569,64 @@ static void test_eps_fuel_cells_feed_the_buses_and_use_reactants( void )
 	EpsSwitch( s, epslines::SW_FC_START, false );
 	s.Run( FC_SETTLE_S );
 	CHECK( e->BusPowered( epsmodel::N_MNA ) );
+}
+
+// the vessel with no power on any bus is dark and dead: the switches of the contactors and of the cells do nothing (no control power, no controller), the sensor talkbacks go barberpole,
+// the master timing unit and the lamps have no power, and the lights of the cabin go out
+static void test_total_blackout_leaves_the_vessel_dark_and_dead( void )
+{
+	Shuttle s;
+	s.AddSystems();
+	eps::PowerSystem* e = s.AddEPS();
+	s.Realize();
+	for (int k = 0; k < 3; k++) EpsSwitch( s, epslines::SW_ESS_FC + k, true );// ESS BUS SOURCE FC 1, 2, 3 ON
+	s.Run( FC_SETTLE_S );
+	auto tb = [&]( int line ) {
+		char bundle[32];
+		sprintf_s( bundle, sizeof( bundle ), "%s%d", epslines::TB_BUNDLE_NAME, epslines::BundleOf( line ) );
+		return s.Get( bundle, (unsigned short)epslines::LineOf( line ) ) > 2.5f;
+	};
+	CHECK( e->AnyDcBusPowered() );
+	CHECK( e->MtuPowered() );
+	CHECK( e->EcuPowered( 0 ) && e->EcuPowered( 1 ) && e->EcuPowered( 2 ) );
+	CHECK( tb( epslines::TBL_COOLANT ) );// the pump of the cell 1 runs
+
+	// the cells are stopped one by one by their levers: the last one takes the vessel with it
+	for (int k = 0; k < 3; k++)
+	{
+		EpsSwitch( s, epslines::SW_FC_STOP + k, true );
+		s.Run( 2.0 );
+		EpsSwitch( s, epslines::SW_FC_STOP + k, false );
+		s.Run( 2.0 );
+	}
+	s.Run( 10.0 );
+	for (int k = 0; k < 3; k++) CHECK( !e->Model().fc[k].on );
+	CHECK( !e->AnyDcBusPowered() );
+	CHECK( !e->MtuPowered() );
+	CHECK( !e->EcuPowered( 0 ) );
+	CHECK( !tb( epslines::TBL_READY ) );// barberpole
+	CHECK( !tb( epslines::TBL_COOLANT ) );
+
+	// no control power: the commands do nothing, the contactors and their talkbacks stay where they were
+	const bool contactorA = e->Model().br[epsmodel::BR_FC_MAIN].closed;
+	EpsSwitch( s, epslines::SW_FCBUS_OFF, true );
+	s.Run( 2.0 );
+	EpsSwitch( s, epslines::SW_FCBUS_OFF, false );
+	s.Run( 2.0 );
+	CHECK( e->Model().br[epsmodel::BR_FC_MAIN].closed == contactorA );
+	EpsSwitch( s, epslines::SW_INVPWR_OFF, true );
+	s.Run( 2.0 );
+	EpsSwitch( s, epslines::SW_INVPWR_OFF, false );
+	s.Run( 2.0 );
+	CHECK( e->Model().inv[0].pwrOn );
+
+	// the controller of the cell has no power: the cell does not start
+	EpsSwitch( s, epslines::SW_FC_START, true );
+	s.Run( FC_START_HOLD_S );
+	EpsSwitch( s, epslines::SW_FC_START, false );
+	s.Run( 5.0 );
+	CHECK( !e->Model().fc[0].on );
+	CHECK( !e->AnyDcBusPowered() );
 }
 
 namespace
@@ -4243,6 +4306,7 @@ static const TestCase TESTS[] = {
 		{"landing_sequence", test_landing_sequence},
 		{"eps_logs_switch_events_once", test_eps_logs_switch_events_once},
 		{"eps_fuel_cells_feed_the_buses_and_use_reactants", test_eps_fuel_cells_feed_the_buses_and_use_reactants},
+		{"total_blackout_leaves_the_vessel_dark_and_dead", test_total_blackout_leaves_the_vessel_dark_and_dead},
 		{"aerosurfaces_need_hydraulic_pressure", test_aerosurfaces_need_hydraulic_pressure},
 		{"body_flap_moves_and_updates_contact_points", test_body_flap_moves_and_updates_contact_points},
 		{"landing_gear_deploy_needs_arm", test_landing_gear_deploy_needs_arm},

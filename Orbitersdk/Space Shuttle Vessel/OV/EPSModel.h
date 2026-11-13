@@ -258,6 +258,7 @@ namespace epsmodel
 		double offTime = 0.0;// [s] since the stop
 		double overheatF = 0.0;// [F] the stack is this much above the set point of the coolant loop (the heat that the loop cannot take away)
 		double regT = FC_REG_AMBIENT_F;// [F] temperature of the dual gas regulator
+		bool coolantFlow = true;// the coolant pump turns (it needs two phases of its AC bus): without it the whole waste heat stays in the stack
 	};
 
 	inline double Degradation( const FuelCell& fc )
@@ -1211,7 +1212,8 @@ namespace epsmodel
 				if (f.on && (f.fault != FC_FAULT_NONE)) f.faultTime += dt;
 				// the heat of the stack and the temperature of the regulator follow the current of the step (first order, exact for the step)
 				const double tIn = f.on ? (FcStackSteadyTemp( f, f.current ) - FC_STACK_F) : 0.0;
-				f.overheatF += (tIn - f.overheatF) * (1.0 - exp( -dt / FC_STACK_TAU ));
+				if (f.on && !f.coolantFlow && (f.fault != FC_FAULT_COOLANT)) f.overheatF += (FcWasteHeat( f, f.current ) / FC_HEAT_CAP) * F_PER_K * dt;// no flow: the heat of the cell stays in its mass (the failed pump has its own term in FcStackTemp)
+				else f.overheatF += (tIn - f.overheatF) * (1.0 - exp( -dt / FC_STACK_TAU ));
 				const double regT = f.on ? FcRegulatorSteadyTemp( f.current ) : FC_REG_AMBIENT_F;
 				f.regT += (regT - f.regT) * (1.0 - exp( -dt / FC_REG_TAU ));
 				f.ampHours += f.current * dt / 3600.0;

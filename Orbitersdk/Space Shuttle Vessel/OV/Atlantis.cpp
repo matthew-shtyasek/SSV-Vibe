@@ -6590,6 +6590,16 @@ UINT Atlantis::OVmesh( void ) const
 	return mesh_orbiter;
 }
 
+bool Atlantis::DcPowerAvailable( void ) const
+{
+	return (pPowerSystem == NULL) || pPowerSystem->AnyDcBusPowered();
+}
+
+bool Atlantis::MtuPowered( void ) const
+{
+	return (pPowerSystem == NULL) || pPowerSystem->MtuPowered();
+}
+
 dps::MasterTimingUnit* Atlantis::MTU( void ) const
 {
 	return pMTU;
