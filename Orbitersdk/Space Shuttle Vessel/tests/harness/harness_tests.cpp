@@ -2394,6 +2394,315 @@ static void test_spec1_port_assignment_and_the_pl_buses( void )
 	CHECK( b.bus->IsBusFailed( 1 ) && b.bus->IsBusFailed( 9 ) && b.bus->IsPortModed( dps::SimpleShuttleBus::PL_PORT_UNIT ) && b.bus->IsEchoCorrupted( dps::MDM_FF4_Address ) );
 }
 
+namespace
+{
+	/** The momentary switch FC/MAIN BUS of the fuel cell k (0 to 2): down kills the main bus of the cell, up puts the cell on it again. */
+	void FcMainBus( Shuttle& s, int k, bool on )
+	{
+		EpsSwitch( s, (on ? epslines::SW_FCBUS_ON : epslines::SW_FCBUS_OFF) + k, true );
+		s.Run( 0.5 );
+		EpsSwitch( s, (on ? epslines::SW_FCBUS_ON : epslines::SW_FCBUS_OFF) + k, false );
+		s.Run( 1.0 );
+	}
+
+	/** The fault messages that the computer keeps (the list of the fault summary: the line of the CRT shows the oldest one that was not acknowledged), one after the other. */
+	std::string FaultLine( dps::SimpleGPCSystem* g )
+	{
+		constexpr unsigned int LIST_SIZE = 15, TEXT_SIZE = 43;
+		std::string all;
+		for (unsigned int i = 1; i <= LIST_SIZE; i++)
+		{
+			char text[TEXT_SIZE + 1] = {0};
+			g->ReadCOMPOOL_AC( SCP_FAULT_DISPBUF, i, text, LIST_SIZE, TEXT_SIZE );
+			all += text;
+			all += "|";
+		}
+		return all;
+	}
+
+	/** A vessel with the three fuel cells on their buses, the panels as in the scenarios and the two computers in OPS 2. */
+	void PoweredVessel( Shuttle& s )
+	{
+		s.AddVessel();
+		s.Realize();
+		s.gncGpc->SetMajorMode( 201 );
+		s.smGpc->SetMajorMode( 201 );
+		s.Run( FC_SETTLE_S );
+	}
+}
+
+// the power of a GPC: the three RPCs (the essential bus of an RPC controls it, the main bus of it feeds it): any one keeps the GPC; the power lost: the memory is lost, the computer does not
+// process software, and the other computer votes it out (class 2 "GPC X * Y", DPS Workbook 3.2.4)
+static void test_gpc_power_path_and_failure_vote( void )
+{
+	Shuttle s;
+	PoweredVessel( s );
+	dps::GPCHardware* hw = s.gpcHardware();
+	CHECK( hw != NULL );
+	for (int g = 1; g <= 5; g++) CHECK( hw->Powered( g ) && hw->Running( g ) );
+	CHECK( s.gncGpc->Alive() && s.smGpc->Alive() );
+	CHECK( s.gncGpc->GetMajorMode() == 201 );
+	CHECK( s.Get( "O6_GPC1", 7 ) > 2.5f );// the talkback MODE: RUN
+	CHECK( s.Get( "O6_GPC1", 6 ) > 2.5f );// the talkback OUTPUT: gray
+
+	// two main buses lost: the third one keeps the GPC (and nobody votes)
+	FcMainBus( s, 0, false );
+	FcMainBus( s, 1, false );
+	CHECK( hw->Powered( 1 ) && s.gncGpc->Alive() );
+	CHECK( FaultLine( s.smGpc ).find( "GPC 1" ) == std::string::npos );
+	// the essential bus of the RPC of that main bus lost too: no RPC is closed with power, and that is so for all the GPCs
+	EpsSwitch( s, epslines::SW_ESS_FC + 2, false );
+	s.Run( 2.0 );
+	for (int g = 1; g <= 5; g++) CHECK( !hw->Powered( g ) );
+	CHECK( !s.gncGpc->Alive() && !s.smGpc->Alive() );
+	CHECK( !s.gncGpc->SetMajorModeKB( 202, 1 ) );// the keyboard does not reach it
+	CHECK( s.Get( "O6_GPC1", 7 ) < 2.5f );// the talkbacks go to barberpole
+	CHECK( s.Get( "O6_GPC1", 6 ) < 2.5f );
+	// the power is back: the memory was lost, the computers do not start by themselves (they need an IPL)
+	EpsSwitch( s, epslines::SW_ESS_FC + 2, true );
+	FcMainBus( s, 0, true );
+	FcMainBus( s, 1, true );
+	s.Run( 5.0 );
+	for (int g = 1; g <= 5; g++) CHECK( hw->Powered( g ) && !hw->Running( g ) && (hw->GetMemory( g ) == dps::GPCHardware::Memory::EMPTY) );
+	CHECK( !s.gncGpc->Alive() && !s.smGpc->Alive() );
+}
+
+// the power switch of one GPC off: its memory is lost and the other computer votes it out (class 2 "GPC 1 *", the master alarm)
+static void test_gpc_power_switch_off_is_voted_out( void )
+{
+	Shuttle s;
+	PoweredVessel( s );
+	CHECK( FaultLine( s.smGpc ).find( "GPC 1" ) == std::string::npos );
+	s.GpcSwitches( 1, false, Shuttle::GPC_MODE_RUN );
+	s.Run( 2.0 );
+	CHECK( !s.gncGpc->Alive() && s.smGpc->Alive() );
+	const std::string line = FaultLine( s.smGpc );
+	CHECK( line.find( "GPC 1" ) != std::string::npos );
+	CHECK( line.find( '*' ) != std::string::npos );// class 2
+	CHECK( s.Get( "ACA2_4", 8 ) < 2.5f );// not the class 3 alarm (SM ALERT)
+}
+
+// the IPL (DPS Workbook 3.7.2, JSC-12770): in HALT with an MMU on IPL SOURCE the pushbutton starts the microcode (talkback IPL), the mode STBY loads the system software, RUN starts OPS 0;
+// without an MMU the microcode does not release the GPC until the power is cycled
+static void test_gpc_ipl_from_the_mmu( void )
+{
+	Shuttle s;
+	PoweredVessel( s );
+	dps::GPCHardware* hw = s.gpcHardware();
+	auto tbRun = [&]( int g ) { char n[16]; sprintf_s( n, sizeof( n ), "O6_GPC%d", g ); return s.Get( n, 7 ) > 2.5f; };
+	auto tbIpl = [&]( int g ) { char n[16]; sprintf_s( n, sizeof( n ), "O6_GPC%d", g ); return s.Get( n, 8 ) > 2.5f; };
+	auto push = [&]( int g ) { char n[16]; sprintf_s( n, sizeof( n ), "O6_GPC%d", g ); s.Set( n, 3, true ); s.Run( 0.2 ); s.Set( n, 3, false ); };
+	constexpr unsigned short MMU_1 = 0;
+
+	// the power of the GPC 1 is cycled, the unit is in HALT with the MMU 1 selected
+	s.GpcSwitches( 1, false, Shuttle::GPC_MODE_HALT );
+	s.Run( 1.0 );
+	CHECK( !hw->Powered( 1 ) );
+	s.GpcSwitches( 1, true, Shuttle::GPC_MODE_HALT );
+	s.Set( "O6_IPL", MMU_1, true );
+	s.Run( 1.0 );
+	CHECK( hw->Powered( 1 ) && !hw->Running( 1 ) && (hw->GetMemory( 1 ) == dps::GPCHardware::Memory::EMPTY) );
+	CHECK( !tbRun( 1 ) && !tbIpl( 1 ) );
+	push( 1 );
+	CHECK( tbIpl( 1 ) );// the microcode has the unit
+	s.Run( dps::GPCHardware::IPL_BOOTSTRAP_S + 1.0 );
+	CHECK( !tbIpl( 1 ) && !tbRun( 1 ) );// barberpole: the loader is in
+	CHECK( hw->GetMemory( 1 ) == dps::GPCHardware::Memory::LOADER );
+	// STBY: the system software is loaded from the MMU, the talkback goes to RUN when it is complete
+	s.GpcSwitches( 1, true, Shuttle::GPC_MODE_STBY );
+	s.Run( dps::GPCHardware::IPL_SYSTEM_LOAD_S * 0.5 );
+	CHECK( !tbRun( 1 ) );
+	s.Run( dps::GPCHardware::IPL_SYSTEM_LOAD_S * 0.5 + 1.0 );
+	CHECK( tbRun( 1 ) && (hw->GetMemory( 1 ) == dps::GPCHardware::Memory::SYSTEM) );
+	CHECK( !s.gncGpc->Alive() );// STBY: the PASS software is not processed
+	// RUN: OPS 0 (the I/O of the MDMs starts again with no commfaults), then OPS 201 from the keyboard
+	s.GpcSwitches( 1, true, Shuttle::GPC_MODE_RUN );
+	s.Set( "O6_IPL", MMU_1, false );
+	s.Run( 1.0 );
+	CHECK( s.gncGpc->Alive() );
+	CHECK( s.gncGpc->GetMajorMode() == 0 );
+	CHECK( s.gncGpc->SetMajorModeKB( 201, 1 ) );
+	s.Run( 1.0 );
+	CHECK( s.gncGpc->GetMajorMode() == 201 );
+
+	// no MMU selected: the microcode locks the unit, the mode switch has no effect, the power cycle releases it
+	s.GpcSwitches( 3, true, Shuttle::GPC_MODE_HALT );
+	s.Run( 1.0 );
+	push( 3 );
+	s.Run( 130.0 );// longer than the 2 minutes of the procedures
+	CHECK( tbIpl( 3 ) );
+	s.GpcSwitches( 3, true, Shuttle::GPC_MODE_STBY );
+	s.Run( 1.0 );
+	CHECK( tbIpl( 3 ) );
+	s.GpcSwitches( 3, false, Shuttle::GPC_MODE_HALT );
+	s.Run( 1.0 );
+	CHECK( !tbIpl( 3 ) );
+
+	// the MMU selected has no power (the main bus A of the MMU 1): the same
+	FcMainBus( s, 0, false );
+	CHECK( !hw->MMUReady( 1 ) && hw->MMUReady( 2 ) );
+	s.Set( "O6_IPL", MMU_1, true );
+	s.GpcSwitches( 4, true, Shuttle::GPC_MODE_HALT );
+	s.Run( 1.0 );
+	push( 4 );
+	s.Run( 10.0 );
+	CHECK( tbIpl( 4 ) );
+}
+
+// the mode switch: RUN to STBY and back is an orderly restart (OPS 0, nobody votes); RUN directly to HALT is a failure to sync (the other computer votes); a GPC in HALT for 4.5 minutes goes to
+// sleep mode; the switch OUTPUT in TERMINATE takes the output of the GPC away
+static void test_gpc_mode_switch_sleep_and_output( void )
+{
+	Shuttle s;
+	PoweredVessel( s );
+	dps::GPCHardware* hw = s.gpcHardware();
+
+	// RUN, STBY (talkback to barberpole), RUN: OPS 0, and the SM computer has nothing to say
+	s.GpcSwitches( 1, true, Shuttle::GPC_MODE_STBY );
+	s.Run( 1.0 );
+	CHECK( !s.gncGpc->Alive() && (s.Get( "O6_GPC1", 7 ) < 2.5f) );
+	s.GpcSwitches( 1, true, Shuttle::GPC_MODE_RUN );
+	s.Run( 1.0 );
+	CHECK( s.gncGpc->Alive() && (s.gncGpc->GetMajorMode() == 0) );
+	CHECK( FaultLine( s.smGpc ).find( "GPC 1" ) == std::string::npos );
+	s.gncGpc->SetMajorMode( 201 );
+	s.Run( 1.0 );
+
+	// the SM computer from RUN straight to HALT: the GNC computer votes it out
+	s.GpcSwitches( 2, true, Shuttle::GPC_MODE_HALT );
+	s.Run( 1.0 );
+	CHECK( !s.smGpc->Alive() );
+	CHECK( (FaultLine( s.gncGpc ).find( "GPC 2" ) != std::string::npos) && (FaultLine( s.gncGpc ).find( '*' ) != std::string::npos) );
+
+	// sleep mode: 56 W after 4.5 minutes in HALT, not before
+	s.GpcSwitches( 3, true, Shuttle::GPC_MODE_HALT );
+	s.Run( dps::GPCHardware::SLEEP_DELAY_S - 10.0 );
+	CHECK( !hw->Sleeping( 3 ) && (s.Get( "O6_GPC3", 9 ) < 2.5f) );
+	s.Run( 20.0 );
+	CHECK( hw->Sleeping( 3 ) && (s.Get( "O6_GPC3", 9 ) > 2.5f) );
+	s.GpcSwitches( 3, true, Shuttle::GPC_MODE_STBY );
+	s.Run( 1.0 );
+	CHECK( !hw->Sleeping( 3 ) && (s.Get( "O6_GPC3", 9 ) < 2.5f) );
+
+	// OUTPUT in TERMINATE: the computer keeps running but its output is off (talkback to barberpole)
+	CHECK( hw->OutputEnabled( 1 ) && (s.Get( "O6_GPC1", 6 ) > 2.5f) );
+	s.Set( "O6_GPC1", 2, true );
+	s.Run( 0.5 );
+	CHECK( s.gncGpc->Alive() && !hw->OutputEnabled( 1 ) && (s.Get( "O6_GPC1", 6 ) < 2.5f) );
+}
+
+// the GPCs on the real power system: the essential buses control the RPCs (ESS BUS SOURCE FC), so a GPC is dead without them, and its memory with it
+static void test_gpc_needs_the_essential_buses( void )
+{
+	Shuttle s;
+	s.AddVessel();
+	s.Realize();
+	s.gncGpc->SetMajorMode( 201 );
+	s.Run( FC_SETTLE_S );
+	dps::GPCHardware* hw = s.gpcHardware();
+	for (int g = 1; g <= 5; g++) CHECK( hw->Powered( g ) );
+	CHECK( s.gncGpc->Alive() );
+	for (int k = 0; k < 3; k++) EpsSwitch( s, epslines::SW_ESS_FC + k, false );
+	s.Run( 2.0 );
+	for (int g = 1; g <= 5; g++) CHECK( !hw->Powered( g ) );
+	CHECK( !s.gncGpc->Alive() );
+	for (int k = 0; k < 3; k++) EpsSwitch( s, epslines::SW_ESS_FC + k, true );
+	s.Run( 5.0 );
+	CHECK( hw->Powered( 1 ) && (hw->GetMemory( 1 ) == dps::GPCHardware::Memory::EMPTY) && !s.gncGpc->Alive() );
+}
+
+// SPEC 1 DPS UTILITY: the items 1 to 8 assign an MMU to each major function, 9 to 11 choose the source of the overlays, 38 masks the IPL SOURCE discretes; an OPS transition loads its overlay from the
+// MMU of the function, tries the other one if it is not available (class 3 "OFF/BSY MMUx", the assignment follows) and is forced to OPS 0 if neither is (DPS Workbook 3.1.12, 3.1.13, 3.2.14)
+static void test_spec1_mmu_assignment_and_overlay_loads( void )
+{
+	constexpr unsigned short ANY_CRT = 1;
+	constexpr unsigned short MMU_1 = 0;
+	Shuttle s;
+	PoweredVessel( s );
+	dps::SimpleGPCSystem* g = s.gncGpc;
+	for (unsigned int f = 0; f < dps::SimpleGPCSystem::MMU_FUNCTION_COUNT; f++) CHECK( g->GetMMUAssignment( f ) == 1 );
+	CHECK( g->GetOverlaySource() == 9 );
+	CHECK( g->IsIPLSourceMasked() );// the state of a flight after GNC OPS 1
+	// the items: the MMU of each function, the source, the mask; the items with data and the ones that are not simulated are refused
+	g->ItemInput( 1, 2, "", ANY_CRT );
+	CHECK( g->GetMMUAssignment( dps::SimpleGPCSystem::MMU_FUNCTION_GNC ) == 2 );
+	g->ItemInput( 1, 1, "", ANY_CRT );
+	CHECK( g->GetMMUAssignment( dps::SimpleGPCSystem::MMU_FUNCTION_GNC ) == 1 );
+	g->ItemInput( 1, 8, "", ANY_CRT );
+	CHECK( g->GetMMUAssignment( dps::SimpleGPCSystem::MMU_FUNCTION_OPS0 ) == 2 );
+	g->ItemInput( 1, 10, "", ANY_CRT );
+	CHECK( g->GetOverlaySource() == 10 );
+	g->ItemInput( 1, 9, "", ANY_CRT );
+	CHECK( g->GetOverlaySource() == 9 );
+	g->ItemInput( 1, 38, "", ANY_CRT );
+	CHECK( !g->IsIPLSourceMasked() );
+	g->ItemInput( 1, 38, "", ANY_CRT );
+	CHECK( g->IsIPLSourceMasked() );
+	g->ItemInput( 1, 2, "1", ANY_CRT );
+	CHECK( g->GetMMUAssignment( dps::SimpleGPCSystem::MMU_FUNCTION_GNC ) == 1 );
+	g->ItemInput( 1, 8, "", ANY_CRT );// (back to MMU 1 below with item 7)
+	g->ItemInput( 1, 7, "", ANY_CRT );
+	CHECK( g->GetMMUAssignment( dps::SimpleGPCSystem::MMU_FUNCTION_OPS0 ) == 1 );
+
+	// the IPL SOURCE switch reserves an MMU for an IPL, unless the software masks the discretes
+	s.Set( "O6_IPL", MMU_1, true );
+	s.Run( 0.5 );
+	CHECK( g->MMUAvailable( 1 ) );// masked
+	g->ItemInput( 1, 38, "", ANY_CRT );
+	CHECK( !g->MMUAvailable( 1 ) && g->MMUAvailable( 2 ) );// BSY
+	g->ItemInput( 1, 38, "", ANY_CRT );
+	s.Set( "O6_IPL", MMU_1, false );
+
+	// the MMU 1 has no power: the OPS transition (201 to 801 needs an overlay) takes the MMU 2 and the function is assigned to it
+	FcMainBus( s, 0, false );
+	CHECK( !g->MMUAvailable( 1 ) && g->MMUAvailable( 2 ) );
+	CHECK( g->SetMajorModeKB( 801, ANY_CRT ) );
+	s.Run( 1.0 );
+	CHECK( g->GetMajorMode() == 801 );
+	CHECK( g->GetMMUAssignment( dps::SimpleGPCSystem::MMU_FUNCTION_GNC ) == 2 );
+	CHECK( FaultLine( g ).find( "OFF/BSY MMU1" ) != std::string::npos );
+	CHECK( FaultLine( g ).find( "OFF/BSY MMU2" ) == std::string::npos );
+
+	// neither MMU has power: the computer is forced to OPS 0
+	FcMainBus( s, 1, false );
+	CHECK( !g->MMUAvailable( 1 ) && !g->MMUAvailable( 2 ) );
+	CHECK( g->SetMajorModeKB( 201, ANY_CRT ) );
+	s.Run( 1.0 );
+	CHECK( g->GetMajorMode() == 0 );
+	CHECK( FaultLine( g ).find( "OFF/BSY MMU2" ) != std::string::npos );
+	FcMainBus( s, 0, true );
+	FcMainBus( s, 1, true );
+	s.Run( 1.0 );
+	CHECK( g->MMUAvailable( 1 ) && g->MMUAvailable( 2 ) );
+
+	// item 11 (GPC over the launch data bus): no other GPC has the overlay, the request is rejected; GNC OPS 3 does not use the MMUs (the archive of the GPC)
+	g->ItemInput( 1, 11, "", ANY_CRT );
+	CHECK( g->GetOverlaySource() == 11 );
+	CHECK( !g->SetMajorModeKB( 201, ANY_CRT ) );
+	g->ItemInput( 1, 9, "", ANY_CRT );
+	CHECK( g->SetMajorModeKB( 201, ANY_CRT ) );
+	s.Run( 1.0 );
+	CHECK( g->GetMajorMode() == 201 );
+
+	// the state is in the scenario (only when it is not the initial one), and after an IPL the page is initialized again
+	g->ItemInput( 1, 2, "", ANY_CRT );
+	g->ItemInput( 1, 10, "", ANY_CRT );
+	g->ItemInput( 1, 38, "", ANY_CRT );
+	const std::string saved = SaveScenario( s );
+	CHECK( saved.find( "UTIL_MMU_ASSIGN 2 1 1 1" ) != std::string::npos );
+	CHECK( saved.find( "UTIL_OVERLAY_SOURCE 10" ) != std::string::npos );
+	CHECK( saved.find( "UTIL_IPL_MASK 0" ) != std::string::npos );
+	Shuttle b;
+	b.AddVessel();
+	LoadScenario( b, saved );
+	CHECK( (b.gncGpc->GetMMUAssignment( dps::SimpleGPCSystem::MMU_FUNCTION_GNC ) == 2) && (b.gncGpc->GetOverlaySource() == 10) && !b.gncGpc->IsIPLSourceMasked() );
+	s.GpcSwitches( 1, true, Shuttle::GPC_MODE_STBY );
+	s.Run( 1.0 );
+	s.GpcSwitches( 1, true, Shuttle::GPC_MODE_RUN );
+	s.Run( 1.0 );
+	CHECK( (g->GetMajorMode() == 0) && (g->GetMMUAssignment( dps::SimpleGPCSystem::MMU_FUNCTION_GNC ) == 1) && (g->GetOverlaySource() == 9) && !g->IsIPLSourceMasked() );
+}
+
 // the displays of the cockpit are on the main buses of the schematic so that one lost bus leaves each crew position a display (the design of the redundancy)
 static void test_displays_survive_the_loss_of_one_main_bus( void )
 {
@@ -6362,6 +6671,12 @@ static const TestCase TESTS[] = {
 		{"data_bus_failure_isolates_the_mdms_of_the_string", test_data_bus_failure_isolates_the_mdms_of_the_string},
 		{"mdm_output_is_annunciated_once_without_a_bypass", test_mdm_output_is_annunciated_once_without_a_bypass},
 		{"spec1_port_assignment_and_the_pl_buses", test_spec1_port_assignment_and_the_pl_buses},
+		{"gpc_power_path_and_failure_vote", test_gpc_power_path_and_failure_vote},
+		{"gpc_power_switch_off_is_voted_out", test_gpc_power_switch_off_is_voted_out},
+		{"gpc_ipl_from_the_mmu", test_gpc_ipl_from_the_mmu},
+		{"gpc_mode_switch_sleep_and_output", test_gpc_mode_switch_sleep_and_output},
+		{"gpc_needs_the_essential_buses", test_gpc_needs_the_essential_buses},
+		{"spec1_mmu_assignment_and_overlay_loads", test_spec1_mmu_assignment_and_overlay_loads},
 		{"launch_record_for_the_fdo", test_launch_record_for_the_fdo},
 		{"pid_bumpless_gains_keep_the_integral_output", test_pid_bumpless_gains_keep_the_integral_output},
 		{"oms_command_delay_is_within_the_assumed_steps", test_oms_command_delay_is_within_the_assumed_steps},

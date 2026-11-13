@@ -222,6 +222,7 @@ Date         Developer
 #include "dps/ADC.h"
 #include "dps/MasterTimingUnit.h"
 #include "dps/SimpleGPCSystem.h"
+#include "dps/GPCHardware.h"
 #include "dps/SimpleShuttleBus.h"
 #include "dps/SimpleMDM_FF1.h"
 #include "dps/SimpleMDM_FF2.h"
@@ -7210,6 +7211,7 @@ void Atlantis::CreateSubsystems( void )
 	psubsystems->AddSubsystem( new dps::ADC( psubsystems, "ADC2A" ) );
 	psubsystems->AddSubsystem( new dps::ADC( psubsystems, "ADC2B" ) );
 
+	psubsystems->AddSubsystem( new dps::GPCHardware( psubsystems ) );// before the computers: their units are stepped first
 	psubsystems->AddSubsystem( pSimpleGPC = new dps::SimpleGPCSystem( psubsystems, "SimpleGPC1", true ) );
 	pRSLS = dynamic_cast<dps::RSLS*>(pSimpleGPC->FindSoftware( "RSLS" ));
 	assert( (pRSLS != NULL) && "Atlantis::CreateSubsystems.pRSLS" );

@@ -113,6 +113,8 @@ namespace eps
 		discsignals::DiscOutPort cwPump[3];// C/W parameters: coolant pump of each fuel cell works (bundle EPS_CW2)
 		discsignals::DiscOutPort mainLost[3];// the supply of the electronics of the main bus A, B, C is lost (bundle EPS_MAIN_LOST: the MDMs read it; no line set = supplied)
 		epsmodel::SupplyState supply[3];
+		discsignals::DiscOutPort essLost[3];// the same for the essential buses 1BC, 2CA, 3AB (lines 3 to 5 of EPS_MAIN_LOST: the GPCs read them, they control the RPCs of the GPCs)
+		epsmodel::SupplyState essSupply[3];
 		void UpdateSupplies( double simt, double simdt );
 		double acItemW[3];// [W] the AC equipment of the items that is on, by AC bus
 		static constexpr int MDM_COUNT = 17;// the MDMs of the vehicle (dps::SimpleMDM_*): each takes its power from two power inputs
@@ -122,6 +124,7 @@ namespace eps
 		void BindMdms( void );
 		discsignals::DiscInPort gpcPower[5];// GPC POWER 1-5 of the panel O6 (ON)
 		discsignals::DiscInPort gpcHalt[5], gpcRun[5];// GPC MODE 1-5 of the panel O6: HALT, RUN (neither: STBY)
+		discsignals::DiscInPort gpcSleep[5];// the GPC is in sleep mode (HALT for 4.5 minutes; set by the computer hardware on the bundle of the GPC)
 		bool first;
 		double twoCellOverTime = 0.0;// [s] that the load has been over the limit of two cells with a cell lost
 		bool twoCellOverLogged = false;

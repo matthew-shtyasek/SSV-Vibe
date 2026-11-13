@@ -255,6 +255,7 @@
     <ClCompile Include="dps\SimpleBTU.cpp" />
     <ClCompile Include="dps\Software\SimpleFCOS_IO.cpp" />
     <ClCompile Include="dps\Software\SimpleGPCSoftware.cpp" />
+    <ClCompile Include="dps\GPCHardware.cpp" />
     <ClCompile Include="dps\SimpleGPCSystem.cpp" />
     <ClCompile Include="dps\SimpleMDM.cpp" />
     <ClCompile Include="dps\SimpleMDM_FA1.cpp" />
@@ -557,7 +558,9 @@
     <ClInclude Include="dps\SimpleBTU.h" />
     <ClInclude Include="dps\Software\SimpleFCOS_IO.h" />
     <ClInclude Include="dps\Software\SimpleGPCSoftware.h" />
+    <ClInclude Include="dps\GPCHardware.h" />
     <ClInclude Include="dps\SimpleGPCSystem.h" />
+    <ClInclude Include="GPCPower.h" />
     <ClInclude Include="dps\SimpleMDM.h" />
     <ClInclude Include="dps\SimpleMDM_FA1.h" />
     <ClInclude Include="dps\SimpleMDM_FA2.h" />

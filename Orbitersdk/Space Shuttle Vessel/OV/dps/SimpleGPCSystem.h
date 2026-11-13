@@ -96,6 +96,7 @@ namespace dps
 	class SimpleGPCSoftware;
 	class SimpleFCOS_IO;
 	class GeneralDisplays;
+	class GPCHardware;
 
 /**
  * Simple class to simulate GPC and associated software.
@@ -110,6 +111,28 @@ private:
 	unsigned int scnPortModeMask = 0;
 	unsigned int scnEchoMask = 0;
 	bool scnBusPending = false;
+
+	// the hardware of the computer (power, mode, IPL): the computer processes software only while its unit is running; the unit is the physical GPC 1 (GNC) or 2 (SM)
+	GPCHardware* pHW = NULL;
+	bool hwSynced = false;
+	unsigned int hwRestarts = 0;// the restarts of the unit that this computer has taken into account
+	unsigned int partnerFails = 0;// the failures of the other computer that it has voted on
+
+	// DPS UTILITY (SPEC 1): the mass memories (MMU) that the major functions use, the source of the overlays of the OPS transitions, and the mask of the IPL source discretes
+	unsigned short mmuAssign[4] = {1, 1, 1, 1};// the MMU (1 or 2) of the GNC, SM and PL major functions and of OPS 0 (initialized to MMU 1)
+	unsigned short overlaySource = 9;// item 9 (GPC or MMU), 10 (MMU, forced) or 11 (GPC over the launch data bus); initialized to 9
+	bool iplSourceMasked = true;// the software ignores the IPL SOURCE switch for the loads that are not an IPL (initialized to unmasked after an IPL, masked by GNC OPS 1)
+
+	/** @return true if the OPS transition (the keyboard) has to load an overlay: another OPS, but not OPS 0 and not GNC OPS 3 (the G3 archive is in the upper memory of the GPC) */
+	bool NeedsOverlay( unsigned short newMM ) const;
+	/** The load of an overlay from the MMU assigned to the major function; if it is not available (no power, or reserved for an IPL) the other one is tried and assigned (DPS Workbook, 3.2.14);
+	 * class 3 "OFF/BSY MMUx" for each MMU that is not available. @return false if neither is available */
+	bool LoadOverlayFromMMU( void );
+
+	/** The unit starts the processing in OPS 0 (after an IPL, or after STBY or HALT): the software begins again in OPS 0 with no commfaults, the ports of its strings are primary again. */
+	void RestartInOPS0( void );
+	/** The other computer has left the common set without an orderly STBY (power lost, RUN directly to HALT): this one votes it out: class 2 "GPC X * Y" and the master alarm. */
+	void VoteOnPartner( void );
 
 	std::vector<SimpleGPCSoftware*> vSoftware; // all software
 	std::vector<SimpleGPCSoftware*> vActiveSoftware; // software used in current major mode
@@ -150,6 +173,22 @@ public:
 
 	void busCommand( const SIMPLEBUS_COMMAND_WORD& cw, SIMPLEBUS_COMMANDDATA_WORD* cdw ) override;
 	void busRead( const SIMPLEBUS_COMMAND_WORD& cw, SIMPLEBUS_COMMANDDATA_WORD* cdw ) override;
+
+	/** @return true if the computer processes software: its unit is powered, in RUN and under software control (no hardware: always) */
+	bool Alive( void ) const;
+
+	static constexpr unsigned int MMU_FUNCTION_GNC = 0, MMU_FUNCTION_SM = 1, MMU_FUNCTION_PL = 2, MMU_FUNCTION_OPS0 = 3, MMU_FUNCTION_COUNT = 4;
+	/** DPS UTILITY items 1 to 8: the MMU (1 or 2) that a major function uses (MMU_FUNCTION_...). */
+	unsigned short GetMMUAssignment( unsigned int function ) const { return (function < MMU_FUNCTION_COUNT) ? mmuAssign[function] : 1; }
+	void SetMMUAssignment( unsigned int function, unsigned short mmu );
+	/** DPS UTILITY items 9 to 11: the source of the overlays (9, 10 or 11). */
+	unsigned short GetOverlaySource( void ) const { return overlaySource; }
+	void SetOverlaySource( unsigned short item );
+	/** DPS UTILITY item 38: the IPL SOURCE discretes are ignored by the software (the asterisk). */
+	bool IsIPLSourceMasked( void ) const { return iplSourceMasked; }
+	void ToggleIPLSourceMask( void ) { iplSourceMasked = !iplSourceMasked; }
+	/** @return true if the MMU (1 or 2) can serve the computer for a load that is not an IPL: it has its power, and the IPL SOURCE switch does not reserve it (unless the discretes are masked) */
+	bool MMUAvailable( int mmu ) const;
 
 	unsigned short SimpleCOMPOOL[SIMPLECOMPOOL_SIZE];
 	unsigned int WriteBufferAddress;

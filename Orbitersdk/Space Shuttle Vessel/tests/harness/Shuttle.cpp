@@ -104,6 +104,22 @@ namespace fake
 		return spds;
 	}
 
+	void Shuttle::NominalPanels( void ) const
+	{
+		if (director->GetSubsystemByName( "GPCHardware" ) != NULL)
+			for (int g = 1; g <= dps::GPCHardware::UNIT_COUNT; g++) GpcSwitches( g, true, GPC_MODE_RUN );
+		if (wiring.power != NULL)
+		{
+			for (int k = 0; k < 3; k++)
+			{
+				const int line = epslines::SW_ESS_FC + k;
+				char bundle[32];
+				sprintf_s( bundle, sizeof( bundle ), "%s%d", epslines::SW_BUNDLE_NAME, epslines::BundleOf( line ) );
+				Set( bundle, static_cast<unsigned short>(epslines::LineOf( line )), true );
+			}
+		}
+	}
+
 	void Shuttle::AddDps( void )
 	{
 		if (missionData == NULL) missionData = new mission::Mission( "" );
@@ -119,6 +135,7 @@ namespace fake
 		}
 		Wire( sts, wiring );
 		for (const char* name : {"ADC1A", "ADC1B", "ADC2A", "ADC2B"}) director->AddSubsystem( new dps::ADC( director, name ) );
+		director->AddSubsystem( new dps::GPCHardware( director ) );
 		gncGpc = new dps::SimpleGPCSystem( director, "SimpleGPC1", true );
 		director->AddSubsystem( gncGpc );
 		smGpc = new dps::SimpleGPCSystem( director, "SimpleGPC2", false );

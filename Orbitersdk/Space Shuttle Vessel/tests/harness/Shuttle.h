@@ -21,6 +21,7 @@
 #include "../../OV/dps/IDP.h"
 #include "../../OV/dps/MasterTimingUnit.h"
 #include "../../OV/dps/SimpleGPCSystem.h"
+#include "../../OV/dps/GPCHardware.h"
 #include "../../OV/dps/SimpleShuttleBus.h"
 #include "../../OV/mission/Mission.h"
 #include "../../OV/WSB.h"
@@ -184,8 +185,31 @@ namespace fake
 			eps::PRSD* prsd( void ) const { return wiring.prsd; }
 			CabinLighting* cabinLighting( void ) const { return wiring.cabinLighting; }
 
-			/** Realize of all the subsystems (the bundles are made and connected). */
-			void Realize( void ) { director->RealizeAll(); }
+			/** Realize of all the subsystems (the bundles are made and connected). The panel O6 of the computers is as in flight: the five GPCs powered, with the mode RUN (the switches of the scenarios). */
+			void Realize( void )
+			{
+				director->RealizeAll();
+				NominalPanels();
+			}
+
+			/** The switches that the scenarios of the game have: the five GPCs on, in RUN; the essential buses on their fuel cells (ESS BUS SOURCE FC 1, 2, 3). */
+			void NominalPanels( void ) const;
+
+			/** The positions of the switch MODE of a GPC (panel O6). */
+			enum {GPC_MODE_HALT = 0, GPC_MODE_STBY = 1, GPC_MODE_RUN = 2};
+
+			/** Sets the switches GPC POWER and GPC MODE (GPC_MODE_HALT, GPC_MODE_STBY, GPC_MODE_RUN) of a GPC 1 to 5 on the panel O6. */
+			void GpcSwitches( int gpcNo, bool power, int mode ) const
+			{
+				char name[16];
+				sprintf_s( name, sizeof( name ), "O6_GPC%d", gpcNo );
+				Set( name, 0, power );
+				Set( name, 4, mode == GPC_MODE_HALT );
+				Set( name, 5, mode == GPC_MODE_RUN );
+			}
+
+			/** The hardware of the GPCs. */
+			dps::GPCHardware* gpcHardware( void ) const { return dynamic_cast<dps::GPCHardware*>(director->GetSubsystemByName( "GPCHardware" )); }
 
 			/** One step of the simulation. */
 			void Step( double dt, StepProfiler* profile = nullptr )

@@ -1,0 +1,112 @@
+/****************************************************************************
+  This file is part of Space Shuttle Vessel
+
+  Hardware of the five general purpose computers (GPC): power, mode, initial program load
+
+  Space Shuttle Vessel is free software; you can redistribute it and/or
+  modify it under the terms of the GNU General Public License as published by
+  the Free Software Foundation; either version 2 of the License, or
+  (at your option) any later version.
+
+  See https://www.gnu.org/licenses/old-licenses/gpl-2.0.en.html or
+  file SSV-LICENSE.txt for more details.
+
+  **************************************************************************/
+#ifndef _GPCHARDWARE_H_
+#define _GPCHARDWARE_H_
+
+
+#include "../AtlantisSubsystem.h"
+#include <discsignals.h>
+
+
+using namespace discsignals;
+
+
+namespace dps
+{
+	/**
+	 * The five GPCs as hardware (DPS Workbook USA005350, sections 2.1 and 3.1; Shuttle Flight Operations Manual JSC-12770 vol 5, IPL). Each unit has:
+	 * - power: the switch GPC POWER (panel O6) and the RPCs from the main buses under the control of the essential buses (GPCPower.h). The memory of a GPC is volatile: it is lost with the power.
+	 * - mode: the switch MODE (HALT, STBY, RUN). HALT is the hardware control (the firmware reads the switches; only an IPL can be done), STBY and RUN are the software control; a unit moded to RUN
+	 *   starts the processing in OPS 0 (also after STBY or HALT).
+	 * - initial program load (IPL): in HALT with an MMU selected on IPL SOURCE the IPL pushbutton starts the microcode that loads the bootstrap loader (talkback IPL, then barberpole); the
+	 *   mode switch to STBY loads the system software (OPS 0) from the MMU; the talkback goes to RUN when the load is complete. A load that cannot start (no MMU selected or the MMU has no
+	 *   power) keeps the talkback in IPL until the power switch is cycled (JSC-12770, IPL microcode locks down the GPC).
+	 * - sleep mode: a GPC in HALT for 4.5 minutes draws 56 W instead of 560 W.
+	 * The units 1 and 2 host the software of the simulation (the GNC and the SM computer, SimpleGPCSystem); the units 3 to 5 have the same hardware but run no software.
+	 */
+	class GPCHardware : public AtlantisSubsystem
+	{
+		public:
+			static constexpr int UNIT_COUNT = 5;
+			static constexpr double IPL_BOOTSTRAP_S = 6.0;// [s] [E] the microcode loads the bootstrap loader (the limit of the tape MMUs of the procedures is 2 minutes)
+			static constexpr double IPL_SYSTEM_LOAD_S = 25.0;// [s] [E] the load of the system software (OPS 0) from the MMU, after the mode switch to STBY
+			static constexpr double SLEEP_DELAY_S = 270.0;// [s] a GPC in HALT goes to sleep mode after 4.5 minutes (DPS Workbook, 2.1.1)
+
+			/** What the memory of a unit holds. */
+			enum class Memory {EMPTY = 0, LOADER = 1, SYSTEM = 2};
+			/** Who controls the unit. */
+			enum class Phase {HARDWARE = 0, IPL_BOOT = 1, IPL_LOCKED = 2, LOADING = 3, SOFTWARE = 4};
+
+			explicit GPCHardware( AtlantisSubsystemDirector* _director );
+
+			void Realize( void ) override;
+			void OnPreStep( double simt, double simdt, double mjd ) override;
+			bool OnParseLine( const char* line ) override;
+			bool SingleParamParseLine( void ) const override { return true; }
+			void OnSaveState( FILEHANDLE scn ) const override;
+
+			/** @param unit 1 to 5 */
+			bool Powered( int unit ) const;
+			/** @return true if the unit processes software: powered, under software control and with the switch MODE in RUN */
+			bool Running( int unit ) const;
+			/** @return true if the unit can output to the flight-critical buses: running, and the switch OUTPUT in NORMAL (not TERMINATE, not BACKUP) */
+			bool OutputEnabled( int unit ) const;
+			bool Sleeping( int unit ) const;
+			Phase GetPhase( int unit ) const;
+			Memory GetMemory( int unit ) const;
+			/** @return how many times the unit has started the processing in OPS 0 (IPL and mode RUN, or STBY or HALT and mode RUN again); the first start of a scenario does not count */
+			unsigned int RestartCount( int unit ) const;
+			/** @return how many times the unit has left its set without the orderly STBY (power lost, or RUN directly to HALT): the GPCs that remain vote it out */
+			unsigned int FailCount( int unit ) const;
+			/** @param mmu 1 or 2 @return true if the MMU has its power (the main bus A for MMU 1, B for MMU 2) */
+			bool MMUReady( int mmu ) const;
+			/** @param mmu 1 or 2 @return true if the switch IPL SOURCE (panel O6) selects the MMU: it is reserved for an IPL */
+			bool IPLSourceSelects( int mmu ) const;
+
+		private:
+			enum class Mode {HALT, STBY, RUN};
+
+			struct Unit
+			{
+				DiscInPort sw, halt, run, terminate, backup, iplPb;
+				DiscOutPort outputTb, runTb, iplTb, sleepOut;
+				bool powered = true;
+				Memory memory = Memory::SYSTEM;
+				Phase phase = Phase::SOFTWARE;
+				double timer = 0.0;// [s] left in the bootstrap load or the system load
+				double haltTime = 0.0;// [s] in HALT
+				bool handover = true;// the software has the unit (talkback RUN), also in STBY after HALT
+				bool processing = true;// the last step: software control and mode RUN
+				bool iplPrev = false;
+				unsigned int restarts = 0;
+				unsigned int fails = 0;
+			};
+
+			Unit unit[UNIT_COUNT];
+			DiscInPort lost[6];// EPS_MAIN_LOST: main buses A, B, C and essential buses 1BC, 2CA, 3AB
+			DiscInPort iplSource[2];// IPL SOURCE: MMU 1, MMU 2
+			bool initialized = false;
+			bool restored[UNIT_COUNT] = {false, false, false, false, false};
+
+			Mode ModeOf( const Unit& u ) const;
+			bool HasPower( const Unit& u ) const;
+			void StartIPL( Unit& u );
+			void StepUnit( Unit& u, double dt );
+			void Publish( Unit& u );
+	};
+}
+
+
+#endif// _GPCHARDWARE_H_

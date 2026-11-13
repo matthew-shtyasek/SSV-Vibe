@@ -199,8 +199,26 @@ namespace dps
 		constexpr int FIRST_PORT_ITEM = 15;
 		constexpr int LAST_PORT_ITEM = 24;
 		constexpr int ITEMS_PER_UNIT = 2;// primary, secondary
+		constexpr int LAST_MMU_ITEM = 8;// 1 to 8: the MMU of the GNC, SM, PL and OPS 0 functions
+		constexpr int FIRST_SOURCE_ITEM = 9, LAST_SOURCE_ITEM = 11;// the source of the overlays
+		constexpr int IPL_MASK_ITEM = 38;
+		if ((Data != NULL) && (Data[0] != '\0')) return false;// the items of this page that are simulated take no data
+		if ((item >= 1) && (item <= LAST_MMU_ITEM))
+		{
+			GetGPC()->SetMMUAssignment( static_cast<unsigned int>(item - 1) / 2, static_cast<unsigned short>(((item - 1) % 2) + 1) );
+			return true;
+		}
+		if ((item >= FIRST_SOURCE_ITEM) && (item <= LAST_SOURCE_ITEM))
+		{
+			GetGPC()->SetOverlaySource( static_cast<unsigned short>(item) );
+			return true;
+		}
+		if (item == IPL_MASK_ITEM)
+		{
+			GetGPC()->ToggleIPLSourceMask();
+			return true;
+		}
 		if ((item < FIRST_PORT_ITEM) || (item > LAST_PORT_ITEM)) return false;
-		if ((Data != NULL) && (Data[0] != '\0')) return false;// the items of the ports take no data
 
 		const unsigned int unit = ((item - FIRST_PORT_ITEM) / ITEMS_PER_UNIT) + 1;
 		const bool secondary = (((item - FIRST_PORT_ITEM) % ITEMS_PER_UNIT) == 1);
@@ -595,19 +613,29 @@ namespace dps
 		PrintCommonHeader( "  DPS UTILITY", pMDU );
 
 		// static parts (labels); the mass memories, the downlist, the uplink and the ground checkout are shown as in the initial state
+		// the MMU assignment (items 1 to 8: the asterisk is next to the MMU that the major function uses), the status of the MMUs, the source of the overlays (9 to 11)
+		auto star = []( bool on ) { return on ? '*' : ' '; };
+		char mmuText[32];
 		pMDU->mvprint( 1, 3, "MMU ASSIGN" );
 		pMDU->mvprint( 12, 4, "1  2" );
-		pMDU->mvprint( 3, 5, "GNC  1*  2" );
-		pMDU->mvprint( 5, 6, "SM  3*  4" );
-		pMDU->mvprint( 5, 7, "PL  5*  6" );
-		pMDU->mvprint( 3, 8, "OPS 0  7*  8" );
+		sprintf_s( mmuText, sizeof( mmuText ), "GNC  1%c  2%c", star( GetGPC()->GetMMUAssignment( SimpleGPCSystem::MMU_FUNCTION_GNC ) == 1 ), star( GetGPC()->GetMMUAssignment( SimpleGPCSystem::MMU_FUNCTION_GNC ) == 2 ) );
+		pMDU->mvprint( 3, 5, mmuText );
+		sprintf_s( mmuText, sizeof( mmuText ), "SM  3%c  4%c", star( GetGPC()->GetMMUAssignment( SimpleGPCSystem::MMU_FUNCTION_SM ) == 1 ), star( GetGPC()->GetMMUAssignment( SimpleGPCSystem::MMU_FUNCTION_SM ) == 2 ) );
+		pMDU->mvprint( 5, 6, mmuText );
+		sprintf_s( mmuText, sizeof( mmuText ), "PL  5%c  6%c", star( GetGPC()->GetMMUAssignment( SimpleGPCSystem::MMU_FUNCTION_PL ) == 1 ), star( GetGPC()->GetMMUAssignment( SimpleGPCSystem::MMU_FUNCTION_PL ) == 2 ) );
+		pMDU->mvprint( 5, 7, mmuText );
+		sprintf_s( mmuText, sizeof( mmuText ), "OPS 0  7%c  8%c", star( GetGPC()->GetMMUAssignment( SimpleGPCSystem::MMU_FUNCTION_OPS0 ) == 1 ), star( GetGPC()->GetMMUAssignment( SimpleGPCSystem::MMU_FUNCTION_OPS0 ) == 2 ) );
+		pMDU->mvprint( 3, 8, mmuText );
 		pMDU->mvprint( 1, 10, "MMU STATUS" );
-		pMDU->mvprint( 12, 11, "1  RDY" );
-		pMDU->mvprint( 12, 12, "2  RDY" );
+		pMDU->mvprint( 12, 11, GetGPC()->MMUAvailable( 1 ) ? "1  RDY" : "1  BSY" );
+		pMDU->mvprint( 12, 12, GetGPC()->MMUAvailable( 2 ) ? "2  RDY" : "2  BSY" );
 		pMDU->mvprint( 1, 14, "MMU SOURCE/BUS" );
-		pMDU->mvprint( 3, 15, "GPC/MMU  9*" );
-		pMDU->mvprint( 3, 16, "MMU/MMU 10" );
-		pMDU->mvprint( 3, 17, "GPC/LDB 11" );
+		sprintf_s( mmuText, sizeof( mmuText ), "GPC/MMU  9%c", star( GetGPC()->GetOverlaySource() == 9 ) );
+		pMDU->mvprint( 3, 15, mmuText );
+		sprintf_s( mmuText, sizeof( mmuText ), "MMU/MMU 10%c", star( GetGPC()->GetOverlaySource() == 10 ) );
+		pMDU->mvprint( 3, 16, mmuText );
+		sprintf_s( mmuText, sizeof( mmuText ), "GPC/LDB 11%c", star( GetGPC()->GetOverlaySource() == 11 ) );
+		pMDU->mvprint( 3, 17, mmuText );
 		pMDU->mvprint( 1, 19, "CKPT RETRV" );
 		pMDU->mvprint( 7, 20, "ENA 12" );
 		pMDU->mvprint( 1, 22, "RTC" );
@@ -638,7 +666,7 @@ namespace dps
 		pMDU->mvprint( 40, 6, " INH" );
 		pMDU->mvprint( 49, 6, "37" );
 		pMDU->mvprint( 40, 8, "IPL SOURCE SW" );
-		pMDU->mvprint( 49, 9, "38" );
+		pMDU->mvprint( 49, 9, GetGPC()->IsIPLSourceMasked() ? "38*" : "38" );
 		pMDU->mvprint( 40, 11, "G3 ARCHIVE" );
 		pMDU->mvprint( 42, 12, "LOAD" );
 		pMDU->mvprint( 49, 12, "48" );

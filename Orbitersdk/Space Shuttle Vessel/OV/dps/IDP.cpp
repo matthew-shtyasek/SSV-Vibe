@@ -592,6 +592,19 @@ namespace dps {
 
 	bool IDP::OnPaint( vc::MDU* pMDU )
 	{
+		if (!GetGPC()->Alive())
+		{
+			// the computer that drives the CRT does not process software (no power, HALT, no software): the CRT shows the big X (DPS Workbook, 3.2.3)
+			constexpr int SCREEN_COLUMNS = 51;
+			constexpr int SCREEN_ROWS = 26;
+			for (int row = 0; row < SCREEN_ROWS; row++)
+			{
+				const int column = (row * (SCREEN_COLUMNS - 1)) / (SCREEN_ROWS - 1);
+				pMDU->mvprint( column, row, "X", dps::DEUATT_OVERBRIGHT );
+				pMDU->mvprint( (SCREEN_COLUMNS - 1) - column, row, "X", dps::DEUATT_OVERBRIGHT );
+			}
+			return true;
+		}
 		if (GetDisp() != dps::MODE_UNDEFINED)
 			return GetGPC()->OnPaint( GetDisp(), pMDU );
 		else
@@ -855,7 +868,7 @@ namespace dps {
 		bool flash = false;
 		char cFaultMessageLine[64];
 		memset( cFaultMessageLine, 0, 64 );
-		GetGPC()->GetFaultMsg( cFaultMessageLine, flash, usIDPID );
+		if (GetGPC()->Alive()) GetGPC()->GetFaultMsg( cFaultMessageLine, flash, usIDPID );
 
 		if (cFaultMessageLine[0]) pMDU->mvprint( 0, 24, cFaultMessageLine, flash ? dps::DEUATT_FLASHING : dps::DEUATT_NORMAL );
 		return;

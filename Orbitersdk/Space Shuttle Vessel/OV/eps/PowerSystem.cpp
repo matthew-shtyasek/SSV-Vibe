@@ -9,6 +9,7 @@
 #include "../RCSFeed.h"
 #include "../RMS.h"
 #include "../EPSItems.h"
+#include "../GPCPower.h"
 #include "../dps/SimpleMDM.h"
 #include <OrbiterAPI.h>
 #include <algorithm>
@@ -49,6 +50,7 @@ namespace eps
 		inline constexpr double GPC_RUN_W = 313.0 + 340.0;
 		inline constexpr double GPC_STBY_W = 308.0 + 313.0;
 		inline constexpr double GPC_HALT_W = 246.0 + 313.0;
+		inline constexpr double GPC_SLEEP_W = 56.0;// sleep mode: 56 W instead of 560 W (DPS Workbook USA005350, 2.1.1)
 		inline constexpr int GPC_COUNT = 5;// each is on when its switch GPC POWER (panel O6) is ON; the 338 kWh of the table are 3.6 on average over the mission
 		inline constexpr double TWO_CELL_LIMIT_W = 18000.0;// with a fuel cell lost the crew brings the load of the vehicle under this (the 18 kW rule of the powerdown, PLAN 16.1)
 		inline constexpr double TWO_CELL_HOLD_S = 60.0;// [s] over the limit before the event of the log
@@ -275,6 +277,7 @@ namespace eps
 			gpcPower[g].Connect( pg, 0 );
 			gpcHalt[g].Connect( pg, 4 );
 			gpcRun[g].Connect( pg, 5 );
+			gpcSleep[g].Connect( pg, 9 );
 		}
 		discsignals::DiscreteBundle* pCw = BundleManager()->CreateBundle( "EPS_CW", 16 );
 		for (int l = 0; l < 15; l++) cwOut[l].Connect( pCw, l );
@@ -293,6 +296,7 @@ namespace eps
 		for (int l = 0; l < 3; l++) cwStack[l].Connect( pCw, 3 + l );
 		pCw = BundleManager()->CreateBundle( "EPS_MAIN_LOST", 16 );
 		for (int l = 0; l < 3; l++) mainLost[l].Connect( pCw, l );
+		for (int l = 0; l < 3; l++) essLost[l].Connect( pCw, gpcpower::ESS_LOST_FIRST_LINE + l );
 		discsignals::DiscreteBundle* pFlood = BundleManager()->CreateBundle( "PLB_LIGHTS", 16 );
 		for (int l = 0; l < 10; l++) floodLine[l].Connect( pFlood, l );
 		discsignals::DiscreteBundle* pPrsd = BundleManager()->CreateBundle( "PRSD_ValvePositions", 16 );
@@ -651,8 +655,14 @@ namespace eps
 								bv = model.volt[best];
 							}
 					l.node = best;
-					l.on = gpcPower[c.unit].IsSet();
-					l.power = gpcRun[c.unit].IsSet() ? loads::GPC_RUN_W : (gpcHalt[c.unit].IsSet() ? loads::GPC_HALT_W : loads::GPC_STBY_W);
+					bool essOut[gpcpower::RPC_COUNT], mainOut[gpcpower::RPC_COUNT];
+					for (int k = 0; k < gpcpower::RPC_COUNT; k++)
+					{
+						essOut[k] = essSupply[k].lost;
+						mainOut[k] = supply[k].lost;
+					}
+					l.on = gpcpower::HasPower( gpcPower[c.unit].IsSet(), essOut, mainOut );
+					l.power = gpcSleep[c.unit].IsSet() ? loads::GPC_SLEEP_W : (gpcRun[c.unit].IsSet() ? loads::GPC_RUN_W : (gpcHalt[c.unit].IsSet() ? loads::GPC_HALT_W : loads::GPC_STBY_W));
 					break;
 				}
 				case LK_PHASE:
@@ -876,6 +886,15 @@ namespace eps
 			if (supply[k].lost) mainLost[k].SetLine();
 			else mainLost[k].ResetLine();
 			if (supply[k].lost != was) Event( simt, "MAIN BUS %s electronics supply %s (%.2f V)", NAMES[k], supply[k].lost ? "LOST" : "RESTORED", model.volt[epsmodel::N_MNA + k] );
+		}
+		static const char* const ESS_NAMES[3] = {"1BC", "2CA", "3AB"};
+		for (int k = 0; k < 3; k++)
+		{
+			const bool was = essSupply[k].lost;
+			epsmodel::SupplyStep( essSupply[k], model.volt[epsmodel::N_ESS1BC + k], simdt );
+			if (essSupply[k].lost) essLost[k].SetLine();
+			else essLost[k].ResetLine();
+			if (essSupply[k].lost != was) Event( simt, "ESSENTIAL BUS %s electronics supply %s (%.2f V)", ESS_NAMES[k], essSupply[k].lost ? "LOST" : "RESTORED", model.volt[epsmodel::N_ESS1BC + k] );
 		}
 	}
 

@@ -58,6 +58,8 @@ Date         Developer
 ********************************************/
 #include <cassert>
 #include "SimpleGPCSystem.h"
+#include "GPCHardware.h"
+#include "../AtlantisSubsystemDirector.h"
 #include "Software/SimpleGPCSoftware.h"
 #include "SimpleShuttleBus.h"
 #include "Software/SM/SimpleFCOS_IO_SM.h"
@@ -300,8 +302,17 @@ SimpleGPCSystem::~SimpleGPCSystem()
 		delete vSoftware[i];
 }
 
+bool SimpleGPCSystem::Alive( void ) const
+{
+	return (pHW == NULL) || pHW->Running( GetPhysicalID() );
+}
+
 void SimpleGPCSystem::busCommand( const SIMPLEBUS_COMMAND_WORD& cw, SIMPLEBUS_COMMANDDATA_WORD* cdw )
 {
+	if (!Alive()) return;
+	// the OUTPUT switch (TERMINATE or BACKUP) is a hardware override: the computer cannot transmit commands on the flight-critical buses (DPS Workbook, 2.1.4)
+	const bool flightCritical = ((cw.MIAaddr >= MDM_FA1_Address) && (cw.MIAaddr <= MDM_FA4_Address)) || ((cw.MIAaddr >= MDM_FF1_Address) && (cw.MIAaddr <= MDM_FF4_Address));
+	if ((cdw != NULL) && flightCritical && (pHW != NULL) && !pHW->OutputEnabled( GetPhysicalID() )) return;
 	GetBus()->SendCommand( cw, cdw );
 	return;
 }
@@ -309,12 +320,14 @@ void SimpleGPCSystem::busCommand( const SIMPLEBUS_COMMAND_WORD& cw, SIMPLEBUS_CO
 void SimpleGPCSystem::busRead( const SIMPLEBUS_COMMAND_WORD& cw, SIMPLEBUS_COMMANDDATA_WORD* cdw )
 {
 	if (cdw == NULL) return;
+	if (!Alive()) return;
 	pFCOS_IO->busRead( cdw );
 	return;
 }
 
 unsigned short SimpleGPCSystem::SetSPECDISP( unsigned short spec, unsigned short crt )
 {
+	if (!Alive()) return 0;
 	if (IsValidSPEC( spec ))
 	{
 		return 1;
@@ -334,7 +347,9 @@ unsigned short SimpleGPCSystem::SetSPECDISP( unsigned short spec, unsigned short
 
 bool SimpleGPCSystem::SetMajorModeKB( unsigned short newMM, unsigned short crt )
 {
-	if (!IsValidMajorModeTransition( newMM ))
+	if (!Alive()) return false;
+	// the item 11 of SPEC 1 (GPC over the launch data bus) needs another GPC that has the overlay: there is none, the request is rejected (DPS Dictionary, SPEC 1 (4))
+	if (!IsValidMajorModeTransition( newMM ) || (NeedsOverlay( newMM ) && (overlaySource == 11)))
 	{
 		// set illegal entry
 		unsigned int illegalentryfault = ReadCOMPOOL_IS( SCP_ILLEGAL_ENTRY_FAULT );
@@ -343,8 +358,59 @@ bool SimpleGPCSystem::SetMajorModeKB( unsigned short newMM, unsigned short crt )
 		return false;
 	}
 
+	// the overlay comes from the MMU; if no MMU answers the computer does not process it and is forced to OPS 0 (DPS Workbook, 3.2.14)
+	if (NeedsOverlay( newMM ) && !LoadOverlayFromMMU())
+	{
+		WriteCOMPOOL_IS( SCP_NEW_MM, 0 );
+		return true;
+	}
+
 	WriteCOMPOOL_IS( SCP_NEW_MM, newMM );
 	return true;
+}
+
+bool SimpleGPCSystem::NeedsOverlay( unsigned short newMM ) const
+{
+	constexpr unsigned short GNC_OPS3 = 3;
+	if (newMM == 0) return false;
+	const unsigned short newOPS = newMM / 100;
+	if (GNC && (newOPS == GNC_OPS3)) return false;
+	return newOPS != (ReadCOMPOOL_IS( SCP_MM ) / 100);
+}
+
+bool SimpleGPCSystem::MMUAvailable( int mmu ) const
+{
+	if (pHW == NULL) return true;
+	return pHW->MMUReady( mmu ) && (iplSourceMasked || !pHW->IPLSourceSelects( mmu ));
+}
+
+bool SimpleGPCSystem::LoadOverlayFromMMU( void )
+{
+	const unsigned int function = GNC ? MMU_FUNCTION_GNC : MMU_FUNCTION_SM;
+	const unsigned short assigned = mmuAssign[function];
+	if (MMUAvailable( assigned )) return true;
+	char msg[32];
+	sprintf_s( msg, sizeof( msg ), "    OFF/BSY MMU%d", assigned );
+	PostFault( msg, 3 );
+	const unsigned short other = (assigned == 1) ? 2 : 1;
+	if (!MMUAvailable( other ))
+	{
+		sprintf_s( msg, sizeof( msg ), "    OFF/BSY MMU%d", other );
+		PostFault( msg, 3 );
+		return false;
+	}
+	mmuAssign[function] = other;// reassigned automatically, the display of the items 1 to 8 shows it
+	return true;
+}
+
+void SimpleGPCSystem::SetMMUAssignment( unsigned int function, unsigned short mmu )
+{
+	if ((function < MMU_FUNCTION_COUNT) && ((mmu == 1) || (mmu == 2))) mmuAssign[function] = mmu;
+}
+
+void SimpleGPCSystem::SetOverlaySource( unsigned short item )
+{
+	if ((item >= 9) && (item <= 11)) overlaySource = item;
 }
 
 void SimpleGPCSystem::SetMajorMode( unsigned short newMM )
@@ -720,6 +786,7 @@ bool SimpleGPCSystem::IsValidDISP_SM( unsigned short disp ) const
 
 void SimpleGPCSystem::Realize()
 {
+	pHW = dynamic_cast<GPCHardware*>(STS()->SubsystemDirector()->GetSubsystemByName( "GPCHardware" ));
 	for(unsigned int i=0;i<vSoftware.size();i++)
 		vSoftware[i]->Realize();
 }
@@ -733,6 +800,20 @@ void SimpleGPCSystem::OnPreStep(double simt, double simdt, double mjd)
 		scnBusPending = false;
 	}
 
+	if (pHW != NULL)
+	{
+		const int other = GNC ? 2 : 1;
+		if (!hwSynced)
+		{
+			hwRestarts = pHW->RestartCount( GetPhysicalID() );
+			partnerFails = pHW->FailCount( other );
+			hwSynced = true;
+		}
+		if (pHW->RestartCount( GetPhysicalID() ) != hwRestarts) RestartInOPS0();
+	}
+	if (!Alive()) return;// no power, HALT, STBY or no software: nothing is processed, nothing is output (the discrete outputs and the MDMs keep what they had)
+	VoteOnPartner();
+
 	// if major mode changed sometime in the last timestep, update major mode
 	if (ReadCOMPOOL_IS( SCP_NEW_MM ) != static_cast<unsigned short>(-1))
 	{
@@ -742,6 +823,9 @@ void SimpleGPCSystem::OnPreStep(double simt, double simdt, double mjd)
 			if (vSoftware[i]->OnMajorModeChange( ReadCOMPOOL_IS( SCP_NEW_MM ) ))
 				vActiveSoftware.push_back( vSoftware[i] );
 		}
+
+		// the initialization of GNC OPS 1 sets the mask of the IPL source discretes (DPS Dictionary, SPEC 1 (10))
+		if (GNC && ((ReadCOMPOOL_IS( SCP_NEW_MM ) / 100) == 1)) iplSourceMasked = true;
 
 		// reset commfault indications and counters on OPS change
 		if (((ReadCOMPOOL_IS( SCP_NEW_MM ) / 100) != (ReadCOMPOOL_IS( SCP_MM ) / 100)) && (ReadCOMPOOL_IS( SCP_MM ) != 0)) IORESET();
@@ -759,6 +843,7 @@ void SimpleGPCSystem::OnPreStep(double simt, double simdt, double mjd)
 
 void SimpleGPCSystem::OnPostStep(double simt, double simdt, double mjd)
 {
+	if (!Alive()) return;
 	for(unsigned int i=0;i<vActiveSoftware.size();i++)
 		vActiveSoftware[i]->OnPostStep(simt, simdt, mjd);
 
@@ -772,6 +857,7 @@ void SimpleGPCSystem::OnPostStep(double simt, double simdt, double mjd)
 
 void SimpleGPCSystem::OnPropagate(double simt, double simdt, double mjd)
 {
+	if (!Alive()) return;
 	for(unsigned int i=0;i<vActiveSoftware.size();i++)
 		vActiveSoftware[i]->OnPropagate(simt, simdt, mjd);
 }
@@ -1235,6 +1321,24 @@ bool SimpleGPCSystem::OnReadState(FILEHANDLE scn)
 						sscanf_s( line, "%u", &tmp );
 						WriteCOMPOOL_ID( SCP_CSBB_MANUAL_MODE_FLAG, tmp );
 					}
+					else if (!_strnicmp( pszKey, "UTIL_MMU_ASSIGN", 16 ))
+					{
+						unsigned int a[MMU_FUNCTION_COUNT] = {1, 1, 1, 1};
+						if (sscanf_s( line, "%u %u %u %u", &a[0], &a[1], &a[2], &a[3] ) == MMU_FUNCTION_COUNT)
+							for (unsigned int f = 0; f < MMU_FUNCTION_COUNT; f++) SetMMUAssignment( f, static_cast<unsigned short>(a[f]) );
+					}
+					else if (!_strnicmp( pszKey, "UTIL_OVERLAY_SOURCE", 20 ))
+					{
+						unsigned int tmp = 0;
+						sscanf_s( line, "%u", &tmp );
+						SetOverlaySource( static_cast<unsigned short>(tmp) );
+					}
+					else if (!_strnicmp( pszKey, "UTIL_IPL_MASK", 14 ))
+					{
+						unsigned int tmp = 1;
+						sscanf_s( line, "%u", &tmp );
+						iplSourceMasked = (tmp != 0);
+					}
 					else if (!_strnicmp( pszKey, "DATA_BUS_FAILED", 16 ))
 					{
 						sscanf_s( line, "%u", &scnFailedMask );
@@ -1519,6 +1623,18 @@ void SimpleGPCSystem::OnSaveState(FILEHANDLE scn) const
 	}
 
 	{
+		// DPS UTILITY (only when it is not the initial state)
+		if ((mmuAssign[0] != 1) || (mmuAssign[1] != 1) || (mmuAssign[2] != 1) || (mmuAssign[3] != 1))
+		{
+			char cbuf[32];
+			sprintf_s( cbuf, sizeof( cbuf ), "%u %u %u %u", mmuAssign[0], mmuAssign[1], mmuAssign[2], mmuAssign[3] );
+			oapiWriteScenario_string( scn, "UTIL_MMU_ASSIGN", cbuf );
+		}
+		if (overlaySource != 9) oapiWriteScenario_int( scn, "UTIL_OVERLAY_SOURCE", overlaySource );
+		if (!iplSourceMasked) oapiWriteScenario_int( scn, "UTIL_IPL_MASK", 0 );
+	}
+
+	{
 		// the states of the data buses (only when they are not the nominal ones: the scenarios stay as they are); before the first step the ones that the scenario had
 		const unsigned int failed = scnBusPending ? scnFailedMask : GetBus()->GetFailedMask();
 		const unsigned int portModed = scnBusPending ? scnPortModeMask : GetBus()->GetPortModeMask();
@@ -1571,6 +1687,7 @@ void SimpleGPCSystem::OnSaveState(FILEHANDLE scn) const
 
 bool SimpleGPCSystem::ItemInput( int spec, int item, const char* Data, unsigned short crt )
 {
+	if (!Alive()) return;
 	bool illegalentry = false;
 
 	// check spec isn't a disp
@@ -1610,8 +1727,43 @@ void SimpleGPCSystem::ResetPortFaults( unsigned int unit )
 	}
 }
 
+void SimpleGPCSystem::RestartInOPS0( void )
+{
+	// the unit has started the processing again (DPS Workbook, 3.1.9: moded to RUN after an IPL, or after STBY or HALT, it is in OPS 0; the memory configuration that it holds is not processed until it is called)
+	hwRestarts = pHW->RestartCount( GetPhysicalID() );
+	partnerFails = pHW->FailCount( GNC ? 2 : 1 );// a computer that starts has no votes on the other
+	WriteCOMPOOL_IS( SCP_NEW_MM, 0 );
+	IORESET();
+	// DPS UTILITY is initialized: all the major functions on MMU 1, overlays from the GPC or the MMU, the IPL source discretes not masked (until GNC OPS 1)
+	for (unsigned short& mmu : mmuAssign) mmu = 1;
+	overlaySource = 9;
+	iplSourceMasked = false;
+	// the port assignments are initialized to primary after an IPL (DPS Dictionary, SPEC 1 (7)): the strings that this computer commands
+	if (GetBus() == NULL) return;
+	if (GNC)
+	{
+		for (unsigned int unit = 1; unit <= dps::SimpleShuttleBus::STRING_COUNT; unit++) GetBus()->SetPortMode( unit, false );
+	}
+	else GetBus()->SetPortMode( dps::SimpleShuttleBus::PL_PORT_UNIT, false );
+}
+
+void SimpleGPCSystem::VoteOnPartner( void )
+{
+	if (pHW == NULL) return;
+	const int other = GNC ? 2 : 1;
+	const unsigned int fails = pHW->FailCount( other );
+	if (fails == partnerFails) return;
+	partnerFails = fails;
+	// the fault message of a computer that is not in the set with the one that commands the CRT (DPS Workbook, 3.2.4: "GPC 2 * 1 3 4", the failed one, the class 2 mark, the computers that voted:
+	// the annunciation adds the mark and the number of this computer)
+	char msg[32];
+	sprintf_s( msg, sizeof( msg ), "    GPC %d", other );
+	PostFault( msg, 2 );
+}
+
 void SimpleGPCSystem::IORESET( void )
 {
+	if (!Alive()) return;
 	// reset all commfault words
 	WriteCOMPOOL_ID( SCP_COMMFAULT_WORD_0, 0 );
 	WriteCOMPOOL_ID( SCP_COMMFAULT_WORD_1, 0 );
@@ -1640,6 +1792,7 @@ void SimpleGPCSystem::IORESET( void )
 
 bool SimpleGPCSystem::ExecPressed(int spec)
 {
+	if (!Alive()) return false;
 	for(unsigned int i=0;i<vActiveSoftware.size();i++) {
 		if(vActiveSoftware[i]->ExecPressed(spec))
 			return true;
@@ -1649,12 +1802,14 @@ bool SimpleGPCSystem::ExecPressed(int spec)
 
 void SimpleGPCSystem::AckPressed( void )
 {
+	if (!Alive()) return;
 	WriteCOMPOOL_IS( SCP_ACK_KEY, 1 );
 	return;
 }
 
 void SimpleGPCSystem::MsgResetPressed( unsigned short crt )
 {
+	if (!Alive()) return;
 	WriteCOMPOOL_IS( SCP_MSGRESET_KEY, 1 );
 	// reset illegal entry
 	unsigned int illegalentryfault = ReadCOMPOOL_IS( SCP_ILLEGAL_ENTRY_FAULT );

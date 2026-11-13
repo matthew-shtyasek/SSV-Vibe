@@ -50,6 +50,7 @@
 #include "../../OV/comm/ElectronicsAssembly2.h"
 #include "../../OV/comm/GCIL.h"
 #include "../../OV/dps/ADC.h"
+#include "../../OV/dps/GPCHardware.h"
 #include "../../OV/dps/IDP.h"
 #include "../../OV/dps/MasterTimingUnit.h"
 #include "../../OV/dps/SimpleBTU.h"
@@ -141,6 +142,7 @@ namespace fake
 		director->AddSubsystem( new dps::ADC( director, "ADC2A" ) );
 		director->AddSubsystem( new dps::ADC( director, "ADC2B" ) );
 
+		director->AddSubsystem( new dps::GPCHardware( director ) );// before the computers: their units are stepped first
 		director->AddSubsystem( gncGpc = new dps::SimpleGPCSystem( director, "SimpleGPC1", true ) );
 		director->AddSubsystem( smGpc = new dps::SimpleGPCSystem( director, "SimpleGPC2", false ) );
 
