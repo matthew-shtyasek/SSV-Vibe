@@ -114,6 +114,8 @@ public:
 
 	void ResetMET();
 	void StartMET();
+	/** @return true if the mission elapsed time runs (it starts at the ignition of the boosters; before that the clocks of the displays show the GMT) */
+	bool IsMETCounting() const { return bMETCounting[0]; }
 
 	short GetGMTMilli(MTU_ACCU_INDEX accu_index) const;
 	short GetGMTSec(MTU_ACCU_INDEX accu_index) const;

@@ -25,18 +25,14 @@ Date         Developer
 #include "../LC39/LC39.h"
 #include "../SLC6/SLC6.h"
 #include "../LCCPadInterface.h"
+#include "../OV/LaunchRecord.h"
 #include <fstream>
 
 
 // The launch time of the countdown is written to a file for other add-ons (Shuttle FDO MFD takes the day and time of liftoff from it)
 static void WriteLaunchTimeFile( double launch_mjd )
 {
-	if (launch_mjd <= 0.0) return;
-	std::ofstream file( "./Config/SSV/LaunchTime.txt" );
-	if (!file.is_open()) return;
-	char cbuf[64];
-	sprintf_s( cbuf, 64, "LAUNCH_MJD %.10f", launch_mjd );
-	file << cbuf << std::endl;
+	launchrecord::WriteLaunchTimeFile( launchrecord::LAUNCH_TIME_FILE, launch_mjd );
 }
 
 

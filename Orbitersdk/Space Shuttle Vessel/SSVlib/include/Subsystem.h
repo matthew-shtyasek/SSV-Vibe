@@ -263,7 +263,17 @@ Subsystem<TVessel>::Subsystem(SubsystemDirector<TVessel>* _director, const strin
 template <class TVessel>
 Subsystem<TVessel>::~Subsystem()
 {
-	for (auto& x : vpAnimations) delete x;
+	// MGROUP_TRANSFORM has no virtual destructor: each transformation is deleted as the class that was created (deleting a rotation through the base class is undefined)
+	for (MGROUP_TRANSFORM* x : vpAnimations)
+	{
+		switch (x->Type())
+		{
+			case MGROUP_TRANSFORM::ROTATE: delete static_cast<MGROUP_ROTATE*>(x); break;
+			case MGROUP_TRANSFORM::TRANSLATE: delete static_cast<MGROUP_TRANSLATE*>(x); break;
+			case MGROUP_TRANSFORM::SCALE: delete static_cast<MGROUP_SCALE*>(x); break;
+			default: delete x; break;
+		}
+	}
 	return;
 }
 

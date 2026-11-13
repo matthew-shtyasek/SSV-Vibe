@@ -488,6 +488,8 @@ class Atlantis: public VESSEL4
 		disp::Noise rcsNoise;
 		uint64_t rcsFailed;// jets that do not work (bits)
 		bool rcsNoseOn[3], rcsAftOn[3];// jets of the forward module and of the pods that the DAP may use for each rotation axis
+		bool rcsEntry;// the entry DAP (MM 304 and 305) commands the jets: only the Y and Z jets of the aft pods (rcsjets::EntryExcludedMask)
+		double rcsDiagLogTime;// last line of the diagnostics of the RCS with time acceleration [s of the simulation]
 		bool rcsTolApplied;
 		bool rcsTolOn;
 		double rcsTolScale;
@@ -587,7 +589,9 @@ class Atlantis: public VESSEL4
 
 		bool launchTimeFileWritten = false;
 		bool rmsFineKey = false;
-	uint64_t toleranceSeed = 0;// seed of the tolerances of this vehicle (0: from the name)// Ctrl held: the deflection of the hand controllers is reduced for the RMS (fine adjustment)
+	mutable uint64_t runId = 0;// identifier of the run of the mission (0: the scenario had none and a new one is not made yet)
+	mutable bool runIsNew = false;// the identifier was made by this load (the scenario had none): the record of the logs begins here
+	uint64_t toleranceSeed = 0;// seed of the tolerances of this vehicle (0: from the identifier of the run)// Ctrl held: the deflection of the hand controllers is reduced for the RMS (fine adjustment)
 		double LeftBrake_Input;
 		double RightBrake_Input;
 
@@ -720,6 +724,9 @@ class Atlantis: public VESSEL4
 		HandControllers* pHC = NULL;
 		bool hcButtonPrev[5] = {false, false, false, false, false};
 		double HCAxis( int input, double fallback ) const;
+		/** Value of a stick axis of the game controllers. @return false if the axis is not connected or the stick is in its center (the DEADZONE of the connection in the configuration file decides), so the keys stay in use */
+		bool HCStick( int input, double& value ) const;
+		static constexpr double HC_THC_DIGITAL = 0.25;// deflection of the THC of the orbiter (digital) that counts as out of detent
 		void UpdateHCButtons( void );
 		bool PerformPanelAction( const std::string& panel, const std::string& component, int action, bool press );
 		void UpdateHCView( void );
@@ -868,6 +875,12 @@ class Atlantis: public VESSEL4
 		mission::Mission* GetMissionData() const;
 		SSVOptions* GetOptions( void ) const;
 
+		/** @return identifier of the run of the mission (FlightLog.h): the one of the scenario, or, for a scenario that has none (a mission started from the menu, an old or a hand made one), a new one */
+		uint64_t GetRunId( void ) const;
+		/** Writes the line BEGIN (the run, the MET, the major mode and the stage of this load of the scenario) that begins the part of a log that this load of the scenario writes */
+		void LogSegment( flightlog::Writer& log, bool resumed ) const;
+		/** Writes the line END that closes the part of a log (the time where this load of the scenario ended: a later load of an earlier state is a rollback of the run) */
+		void LogEnd( flightlog::Writer& log ) const;
 		/** @return seed of the tolerances of this vehicle: the saved one, or one from the name of the vehicle (the same vehicle has the same parts) */
 		uint64_t GetToleranceSeed( void ) const;
 		/** @return the dispersions (tolerances, noise, scale) of the hydraulics */
@@ -884,6 +897,10 @@ class Atlantis: public VESSEL4
 		virtual double GetETLOXUllagePressure( void ) const;
 		virtual double GetETLH2UllagePressure( void ) const;
 		virtual unsigned short GetGPCMET(unsigned short usGPCID, unsigned short &usDay, unsigned short &usHour, unsigned short& usMin, unsigned short &usSec);
+		/** The clock of the displays and of the messages of the GPC: the GMT until the boosters are ignited, the MET after (the MTU counts the MET from the ignition). */
+		virtual unsigned short GetGPCClock(unsigned short usGPCID, unsigned short &usDay, unsigned short &usHour, unsigned short& usMin, unsigned short &usSec);
+		/** Records the time of liftoff for the other add-ons (Config\SSV\LaunchTime.txt and the file of the Shuttle FDO MFD of the mission, with the name of the vessel); called at the ignition of the boosters (T-0). */
+		virtual void RecordLaunch( double launchMjd );
 		virtual double GetMET() const;
 		virtual dps::IDP* GetIDP(unsigned short usIDPNumber) const;
 		virtual vc::MDU* GetMDU(unsigned short usMDUID) const;
@@ -965,6 +982,8 @@ class Atlantis: public VESSEL4
 		//Thruster Control; called from OrbitDAP class
 		/** Selects the jets that the DAP may use for a rotation axis (0 = pitch, 1 = yaw, 2 = roll): the ones of the forward module and the ones of the pods. */
 		void SetRotationJets( int axis, bool nose, bool aft );
+		/** The entry DAP (MM 304 and 305) commands the jets: only the Y and Z primary jets of the aft pods are used (see rcsjets::EntryExcludedMask). */
+		void SetEntryJets( bool on );
 		/** Use of the RCS jets since the start (for the data log of the DAP): time with the valves open [s of the simulation] and firings, of the primary and the vernier jets. */
 		struct RCSUse
 		{
@@ -978,14 +997,44 @@ class Atlantis: public VESSEL4
 		flightlog::Writer* RotLog( void );
 		/** @return file of the log of the electrical power system (buses, fuel cells, AC, loads, events), NULL if the option FlightDataLog is off */
 		flightlog::Writer* EpsLog( void );
+		/** @return file of the log of the flight (NAV: position, speed, attitude, loads; MM: major modes; MSG, CW: the fault messages and the alarms; TOUCHDOWN, STOP), NULL if the option FlightDataLog is off */
+		flightlog::Writer* NavLog( void );
+		/** @return file of the log of the propellant of the RCS and of the OMS (a line every minute of simulated time), NULL if the option FlightDataLog is off */
+		flightlog::Writer* RcsLog( void );
+		/** Writes a fault message of the software (class 2 or 3) and a caution and warning alarm (kind: "PRI", "BU", "SM") in the log of the flight */
+		void LogFaultMessage( unsigned int cwclass, const char* text );
+		void LogAlarm( const char* kind );
+		/** Writes a payload operation (a latch system takes a payload in or lets it go: the arm, the latches of the bay, a docking mechanism) in the log of the flight */
+		void LogPayload( const char* latch, const char* payload, double mass, bool attached );
+		/** Writes an event of a docking port (ring-out, ring-in, capture, hard-mate, unlatch, undock) and the name of the target in the log of the flight */
+		void LogDocking( const char* event, const char* target );
+		/** Writes the angles of the joints of the arm [deg] (shoulder yaw and pitch, elbow pitch, wrist pitch, yaw, roll) and the payload that it holds, in the log of the flight */
+		void LogArm( const double joints[6], const char* payload );
+		/** Called by the landing gear at every step with the weight on the wheels of the three gears: writes the touchdown and the end of the rollout in the log of the flight */
+		void LogLanding( bool nlg, bool lmg, bool rmg );
 	private:
 		flightlog::Writer hydLogFile;
 		flightlog::Writer rotLogFile;
 		flightlog::Writer epsLogFile;
+		flightlog::Writer navLogFile;
+		flightlog::Writer rcsLogFile;
+		double navLogTime = -1.0e9;// [s] simulated time of the last NAV line
+		double rcsLogTime = -1.0e9;
+		unsigned int navLogMM = 0xFFFFFFFFu;// major mode of the last line MM
+		double lastSinkRate = 0.0, lastGroundSpeed = 0.0, lastAirspeed = 0.0;// of the step before (the contact of the wheels takes them away)
+		bool touchedDown = false, rolloutEnded = false;
+		double lastWheelsOnTime = -1.0e9;// [s] simulation time of the last step with a wheel on the ground
+		static constexpr double GO_AROUND_AIR_TIME = 10.0;// [s] in the air after a touchdown: a go-around, not a bounce
+		void LogFlightData( double simt );
+		/** The runway that the entry software flies to: its name (blanks replaced by '_') and the position of the vehicle in the runway coordinates [ft] (x along the runway, y to the right, z down); only the entry, the approach and the landing set them */
+		void RunwayPosition( char* name, size_t size, double& x, double& y, double& z ) const;
+		void RunReportOnExit( void );
 		double rotLogTime = -1.0e9;// [s] simulated time of the last ROT line
 		VECTOR3 rotLogRates = {0.0, 0.0, 0.0};// [rad/s] angular rate of the last ROT line
 		int rcsFeed[rcsjets::COUNT];// source of the propellant of every jet (rcsvalves::Source), set by the valves of the panels O7 and O8
 		uint64_t rcsUnfed = 0;// jets without propellant (their valves are closed): they do not work
+		uint64_t rcsDry = 0;// jets whose tank is empty: they do not work, and the jets are selected again without them (the deselection of the jets)
+		double rcsCmdTime[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};// [s] time that the DAP commanded the rotation (pitch, yaw, roll) and the translation (x, y, z), total
 		double omsRcsUsed[2] = {0.0, 0.0};// [kg] taken from the left and right OMS pods by the jets
 		bool omsRcsAlarm[2] = {false, false};
 		void ApplyRCSFeed( int jet );// the thruster draws from its source
@@ -1015,6 +1064,8 @@ class Atlantis: public VESSEL4
 		/** Jet that does not work (it is not selected) or that works again. */
 		void SetJetFailed( int jet, bool failed );
 		bool IsJetFailed( int jet ) const { return (rcsFailed & rcsjets::Bit( jet )) != 0; }
+		/** Time [s] that the rotation (pitch, yaw, roll) and the translation (x, y, z) were commanded (total, for the log of the DAP). */
+		void RCSCommandTimes( double t[6] ) const { for (int i = 0; i < 6; i++) t[i] = rcsCmdTime[i]; }
 
 		/**
 		 * Wrapper for AddAnimationComponent

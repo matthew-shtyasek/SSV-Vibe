@@ -1269,6 +1269,7 @@ namespace dps
 		oapiWriteLog( "RSLS: SRM IGNITION FIRE 2" );
 		SetMajorMode( 102 );// here?
 		STS()->MTU()->StartMET();
+		STS()->RecordLaunch( oapiGetSimMJD() );// the real time of liftoff (T-0) for the Shuttle FDO MFD
 		WriteCOMPOOL_IS(SCP_STORE_MET_REF, 1); //Cause time of liftoff to be stored in the GPC
 		return;
 

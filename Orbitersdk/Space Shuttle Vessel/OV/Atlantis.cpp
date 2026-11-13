@@ -208,6 +208,7 @@ Date         Developer
 #include "AerodynamicData.h"
 #include "../CommonDefs.h"
 #include "SSVOptions.h"
+#include "LaunchRecord.h"
 #include "RCSMath.h"
 #include "Atlantis_vc_defs.h"
 #include "../SSVSound.h"
@@ -241,6 +242,7 @@ Date         Developer
 #include "dps/Software/GNC/SSME_SOP.h"
 #include "dps/Software/GNC/MPS_ATVC_CMD_SOP.h"
 #include "dps/Software/GNC/RSLS.h"
+#include "dps/Software/COMPOOL.h"
 #include "eva_docking/ODS.h"
 #include "eva_docking/TunnelAdapterAssembly.h"
 #include "eva_docking/IntAirlock.h"
@@ -409,35 +411,6 @@ inline void EndLoggingAnims(void)
 #if _DEBUG
 	animlog.close();
 #endif// _DEBUG
-}
-
-VECTOR3 CalcOMSThrustDir( unsigned int side, double pitch, double yaw )
-{
-	VECTOR3 dir;
-	VECTOR3 axisP;
-	VECTOR3 axisY;
-
-	if (side == 0)
-	{
-		dir = L_OMS_DIR;
-		axisP = L_OMS_AXIS_PITCH;
-		axisY = L_OMS_AXIS_YAW;
-	}
-	else
-	{
-		dir = R_OMS_DIR;
-		axisP = R_OMS_AXIS_PITCH;
-		axisY = R_OMS_AXIS_YAW;
-	}
-
-	MATRIX3 mrot = rotm( axisP, pitch * RAD );
-	dir = mul( mrot, dir );
-	axisY = mul( mrot, axisY );
-
-	mrot = rotm( axisY, yaw * RAD );
-	dir = mul( mrot, dir );
-
-	return dir;
 }
 
 
@@ -726,6 +699,8 @@ pActiveLatches( 5, NULL ), pXRSound(NULL)
 	rcsFailed = 0;
 	for (int j = 0; j < rcsjets::COUNT; j++) rcsFeed[j] = -2;// not known yet: the valves tell
 	for (int ax = 0; ax < 3; ax++) rcsNoseOn[ax] = rcsAftOn[ax] = true;
+	rcsEntry = false;
+	rcsDiagLogTime = -100.0;
 	rcsTolApplied = false;
 	rcsTolOn = false;
 	rcsTolScale = 1.0;
@@ -931,10 +906,24 @@ pActiveLatches( 5, NULL ), pXRSound(NULL)
 // --------------------------------------------------------------
 Atlantis::~Atlantis()
 {
+	// the part of the logs that this load wrote ends here (the DAP closes its own log)
+	LogEnd( hydLogFile );
+	LogEnd( rotLogFile );
+	LogEnd( epsLogFile );
+	LogEnd( navLogFile );
+	LogEnd( rcsLogFile );
 	if (hcNote) oapiDelAnnotation( hcNote );
 	delete pHC;
 
 	delete psubsystems;
+
+	// all the logs are written: the report of the run is made by another program
+	hydLogFile.Close();
+	rotLogFile.Close();
+	epsLogFile.Close();
+	navLogFile.Close();
+	rcsLogFile.Close();
+	RunReportOnExit();
 
 	delete pgForward;
 	delete pgLeft;
@@ -986,9 +975,233 @@ void Atlantis::clbkSetClassCaps( FILEHANDLE cfg )
 	}
 }
 
+uint64_t Atlantis::GetRunId( void ) const
+{
+	if (runId == 0)
+	{
+		// a scenario without the identifier is the beginning of a run: a mission started from the menu, or an old or a hand made scenario
+		runId = flightlog::NewRunId();
+		runIsNew = true;
+		char digits[flightlog::RUN_ID_DIGITS + 4];
+		flightlog::FormatRunId( digits, sizeof( digits ), runId );
+		oapiWriteLogV( "(SSV_OV) [INFO] New run %s of %s (the scenario had no RUN_ID)", digits, GetName() );
+	}
+	return runId;
+}
+
+void Atlantis::LogSegment( flightlog::Writer& log, bool resumed ) const
+{
+	// the part of the log of this load: where it begins in the time of the simulation, of the date and of the mission (the time of the simulation begins again at every load)
+	char digits[flightlog::RUN_ID_DIGITS + 4];
+	flightlog::FormatRunId( digits, sizeof( digits ), GetRunId() );
+	char mission[96] = "none";
+	if (pMission && !pMission->GetMissionFileName().empty())
+	{
+		strncpy_s( mission, sizeof( mission ), pMission->GetMissionFileName().c_str(), _TRUNCATE );
+		for (char* c = mission; *c != '\0'; c++) if ((*c == ' ') || (*c == '=')) *c = '_';
+	}
+	const unsigned int mm = pSimpleGPC ? pSimpleGPC->GetMajorMode() : 0;
+	const time_t now = time( NULL );
+	tm t;
+	localtime_s( &t, &now );
+	log.Line( "BEGIN run=%s vessel=%s mission=%s new=%d simt=%.2f mjd=%.7f met=%.1f mm=%u stage=%s mass=%.0f alt_m=%.0f acc=%.1f resumed=%d real=%04d-%02d-%02dT%02d:%02d:%02d build=%s_%s",
+		digits, GetName(), mission, runIsNew ? 1 : 0, oapiGetSimTime(), oapiGetSimMJD(), GetMET(), mm, flightlog::StageName( mm ), GetMass(), GetAltitude(), oapiGetTimeAcceleration(), resumed ? 1 : 0,
+		t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec, __DATE__, __TIME__ );
+}
+
+void Atlantis::RunReportOnExit( void )
+{
+	// the debrief of the run, made by the program of the report in its own process (the game does not wait for it): html and pdf in the folder of the run
+	if ((options == NULL) || !options->FlightDataLog() || !options->FlightReportOnExit() || (runId == 0)) return;
+	char digits[flightlog::RUN_ID_DIGITS + 4];
+	flightlog::FormatRunId( digits, sizeof( digits ), runId );
+	char folder[96];
+	flightlog::RunFolder( folder, sizeof( folder ), runId );
+	if (GetFileAttributesA( folder ) == INVALID_FILE_ATTRIBUTES) return;// nothing was written
+	char exe[MAX_PATH], logs[MAX_PATH];
+	if ((GetFullPathNameA( flightlog::REPORT_EXE, MAX_PATH, exe, NULL ) == 0) || (GetFullPathNameA( flightlog::FOLDER, MAX_PATH, logs, NULL ) == 0)) return;
+	if (GetFileAttributesA( exe ) == INVALID_FILE_ATTRIBUTES)
+	{
+		oapiWriteLogV( "(SSV_OV) [INFO] The program of the report of the flight (%s) is not installed: no report of the run %s", flightlog::REPORT_EXE, digits );
+		return;
+	}
+	char cmd[1024];
+	_snprintf_s( cmd, sizeof( cmd ), _TRUNCATE, "\"%s\" --logs \"%s\" --session %s --vessel \"%s\" --pdf --quiet", exe, logs, digits, GetName() );
+	STARTUPINFOA si = {};
+	si.cb = sizeof( si );
+	si.dwFlags = STARTF_USESHOWWINDOW;
+	si.wShowWindow = SW_HIDE;
+	PROCESS_INFORMATION pi = {};
+	if (CreateProcessA( NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW | DETACHED_PROCESS | BELOW_NORMAL_PRIORITY_CLASS, NULL, NULL, &si, &pi ))
+	{
+		CloseHandle( pi.hThread );
+		CloseHandle( pi.hProcess );
+		oapiWriteLogV( "(SSV_OV) [INFO] The report of the run %s of %s is being made", digits, GetName() );
+	}
+	else oapiWriteLogV( "(SSV_OV) [WARNING] The program of the report could not be started (error %lu)", GetLastError() );
+}
+
+void Atlantis::LogFaultMessage( unsigned int cwclass, const char* text )
+{
+	if (flightlog::Writer* w = NavLog()) w->Line( "MSG simt=%.2f met=%.1f class=%u text=\"%s\"", oapiGetSimTime(), GetMET(), cwclass, text );
+}
+
+void Atlantis::LogPayload( const char* latch, const char* payload, double mass, bool attached )
+{
+	if (flightlog::Writer* w = NavLog()) w->Line( "PAYLOAD simt=%.2f met=%.1f op=%s latch=%s name=%s mass=%.0f", oapiGetSimTime(), GetMET(), attached ? "attach" : "release", flightlog::Word( latch ).c_str(), flightlog::Word( payload ).c_str(), mass );
+}
+
+void Atlantis::LogDocking( const char* event, const char* target )
+{
+	if (flightlog::Writer* w = NavLog()) w->Line( "DOCK simt=%.2f met=%.1f event=%s target=%s", oapiGetSimTime(), GetMET(), event, flightlog::Word( target ).c_str() );
+}
+
+void Atlantis::LogArm( const double joints[6], const char* payload )
+{
+	if (flightlog::Writer* w = NavLog()) w->Line( "ARM simt=%.2f met=%.1f sy=%.1f sp=%.1f ep=%.1f wp=%.1f wy=%.1f wr=%.1f payload=%s", oapiGetSimTime(), GetMET(), joints[0], joints[1], joints[2], joints[3], joints[4], joints[5], flightlog::Word( payload ).c_str() );
+}
+
+void Atlantis::LogAlarm( const char* kind )
+{
+	if (flightlog::Writer* w = NavLog()) w->Line( "CW simt=%.2f met=%.1f kind=%s", oapiGetSimTime(), GetMET(), kind );
+}
+
+void Atlantis::LogLanding( bool nlg, bool lmg, bool rmg )
+{
+	const bool wow = nlg || lmg || rmg;
+	const double simt = oapiGetSimTime();
+	if (!wow)
+	{
+		// in the air again for a time (a go-around; a bounce of the touchdown is not): a new touchdown is a new landing
+		if ((simt - lastWheelsOnTime) > GO_AROUND_AIR_TIME)
+		{
+			touchedDown = false;
+			rolloutEnded = false;
+		}
+		return;
+	}
+	lastWheelsOnTime = simt;
+	flightlog::Writer* w = NavLog();
+	if (w == NULL) return;
+	double lng, lat, rad;
+	GetEquPos( lng, lat, rad );
+	double heading = 0.0;
+	oapiGetHeading( GetHandle(), &heading );
+	if (!touchedDown)
+	{
+		touchedDown = true;
+		// the speeds are those of the step before the contact: the contact takes them away
+		char rwy[8];
+		double rx, ry, rz;
+		RunwayPosition( rwy, sizeof( rwy ), rx, ry, rz );
+		w->Line( "TOUCHDOWN simt=%.2f met=%.1f lat=%.5f lon=%.5f heading=%.2f pitch=%.2f bank=%.2f gs=%.2f tas=%.2f sink=%.2f mass=%.0f wow=%d%d%d rwy=%s x_ft=%.0f y_ft=%.0f",
+			oapiGetSimTime(), GetMET(), lat * DEG, lng * DEG, heading * DEG, GetPitch() * DEG, GetBank() * DEG, lastGroundSpeed, lastAirspeed, lastSinkRate, GetMass(), nlg ? 1 : 0, lmg ? 1 : 0, rmg ? 1 : 0,
+			rwy, rx, ry );
+	}
+	else if (!rolloutEnded && (GetGroundspeed() < 0.5))
+	{
+		rolloutEnded = true;
+		char rwy[8];
+		double rx, ry, rz;
+		RunwayPosition( rwy, sizeof( rwy ), rx, ry, rz );
+		w->Line( "STOP simt=%.2f met=%.1f lat=%.5f lon=%.5f heading=%.2f mass=%.0f x_ft=%.0f y_ft=%.0f", oapiGetSimTime(), GetMET(), lat * DEG, lng * DEG, heading * DEG, GetMass(), rx, ry );
+	}
+}
+
+void Atlantis::RunwayPosition( char* name, size_t size, double& x, double& y, double& z ) const
+{
+	name[0] = '\0';
+	x = y = z = 0.0;
+	if (pSimpleGPC == NULL) return;
+	char id[6] = {0};
+	pSimpleGPC->ReadCOMPOOL_C( (pSimpleGPC->ReadCOMPOOL_IS( SCP_RWID ) == 2) ? SCP_SEC_ID : SCP_PRI_ID, id, 5 );
+	size_t n = 0;
+	for (; (n < 5) && (id[n] != '\0') && (n + 1 < size); n++) name[n] = (id[n] == ' ') ? '_' : id[n];
+	name[n] = '\0';
+	x = pSimpleGPC->ReadCOMPOOL_SS( SCP_X );
+	y = pSimpleGPC->ReadCOMPOOL_SS( SCP_Y );
+	z = pSimpleGPC->ReadCOMPOOL_SS( SCP_Z );
+}
+
+void Atlantis::LogFlightData( double simt )
+{
+	flightlog::Writer* nav = NavLog();
+	if (nav == NULL) return;
+	const double acc = oapiGetTimeAcceleration();
+	const unsigned int mm = pSimpleGPC ? pSimpleGPC->GetMajorMode() : 0;
+	if (mm != navLogMM)
+	{
+		nav->Line( "MM simt=%.2f met=%.1f acc=%.1f from=%u to=%u stage=%s", simt, GetMET(), acc, (navLogMM == 0xFFFFFFFFu) ? 0u : navLogMM, mm, flightlog::StageName( mm ) );
+		navLogMM = mm;
+	}
+	VECTOR3 hv;
+	GetHorizonAirspeedVector( hv );// x east, y up, z north
+	lastSinkRate = -hv.y;
+	lastGroundSpeed = GetGroundspeed();
+	lastAirspeed = GetAirspeed();
+	const double alt = GetAltitude();
+	const double q = GetDynPressure();
+	if ((simt - navLogTime) >= flightlog::NavInterval( alt, q ))
+	{
+		navLogTime = simt;
+		double lng, lat, rad;
+		GetEquPos( lng, lat, rad );
+		double heading = 0.0;
+		oapiGetHeading( GetHandle(), &heading );
+		VECTOR3 force;
+		GetForceVector( force );
+		VECTOR3 weight;
+		GetWeightVector( weight );
+		force = force - weight;// the force of Orbiter has the gravity in it (0.83 g in orbit): an accelerometer does not feel it
+		const double mass = GetMass();
+		const double gamma = atan2( hv.y, sqrt( (hv.x * hv.x) + (hv.z * hv.z) ) );
+		// the orbit: apoapsis and periapsis altitudes (only a closed orbit has them)
+		double apo = 0.0, per = 0.0;
+		ELEMENTS el;
+		ORBITPARAM prm;
+		OBJHANDLE ref = GetSurfaceRef();
+		if ((alt > 80000.0) && (ref != NULL) && GetElements( ref, el, &prm, 0, FRAME_ECL ) && (el.e < 1.0))
+		{
+			const double r = oapiGetSize( ref );
+			apo = prm.ApD - r;
+			per = prm.PeD - r;
+		}
+		nav->Line( "NAV simt=%.2f met=%.1f acc=%.1f mm=%u lat=%.5f lon=%.5f alt=%.1f vrel=%.2f vgnd=%.2f mach=%.3f q=%.1f alpha=%.2f slip=%.2f bank=%.2f pitch=%.2f heading=%.2f gamma=%.3f vz=%.2f load=%.3f mass=%.0f apo=%.0f per=%.0f",
+			simt, GetMET(), acc, mm, lat * DEG, lng * DEG, alt, GetAirspeed(), GetGroundspeed(), GetMachNumber(), q, GetAOA() * DEG, GetSlipAngle() * DEG, GetBank() * DEG, GetPitch() * DEG,
+			heading * DEG, gamma * DEG, hv.y, flightlog::LoadFactor( length( force ), mass ), mass, apo, per );
+		// the entry guidance: what it commands and what it computes (the degrees and the nautical miles of the display)
+		if (pSimpleGPC && (((mm / 100) == 3) || ((mm / 100) == 6)))
+		{
+			char rwy[8];
+			double rx, ry, rz;
+			RunwayPosition( rwy, sizeof( rwy ), rx, ry, rz );
+			nav->Line( "GUID simt=%.2f met=%.1f alpcmd=%.2f rollcmd=%.2f nz=%.3f nzcmd=%.3f eow=%.0f trang=%.2f delaz=%.2f hdot=%.1f rwy=%s x_ft=%.0f y_ft=%.0f z_ft=%.0f keas=%.1f",
+				simt, GetMET(), pSimpleGPC->ReadCOMPOOL_SS( SCP_ALPCMD ), pSimpleGPC->ReadCOMPOOL_SS( SCP_ROLLCMD ), pSimpleGPC->ReadCOMPOOL_SS( SCP_NZ ), pSimpleGPC->ReadCOMPOOL_SS( SCP_NZ_CMD ),
+				pSimpleGPC->ReadCOMPOOL_SS( SCP_EOW ), pSimpleGPC->ReadCOMPOOL_SS( SCP_TRANG ), pSimpleGPC->ReadCOMPOOL_SS( SCP_DELAZ ) * DEG, pSimpleGPC->ReadCOMPOOL_SS( SCP_HDOT ),
+				rwy, rx, ry, rz, pSimpleGPC->ReadCOMPOOL_SS( SCP_KEAS ) );
+		}
+	}
+	if (flightlog::Writer* rcs = RcsLog())
+	{
+		if ((simt - rcsLogTime) >= flightlog::RCS_INTERVAL_S)
+		{
+			rcsLogTime = simt;
+			rcs->Line( "RCS simt=%.1f met=%.1f acc=%.1f frcs=%.2f lrcs=%.2f rrcs=%.2f loms=%.1f roms=%.1f n_p=%u n_v=%u on_p=%.2f on_v=%.2f omsrcs_l=%.2f omsrcs_r=%.2f",
+				simt, GetMET(), acc, GetPropellantMass( ph_frcs ), GetPropellantMass( ph_lrcs ), GetPropellantMass( ph_rrcs ), GetPropellantMass( ph_loms ), GetPropellantMass( ph_roms ),
+				rcsUse.pulsesPrimary, rcsUse.pulsesVernier, rcsUse.onTimePrimary, rcsUse.onTimeVernier, omsRcsUsed[0], omsRcsUsed[1] );
+		}
+	}
+}
+
+void Atlantis::LogEnd( flightlog::Writer& log ) const
+{
+	if (log.IsOpen()) log.Line( "END simt=%.2f mjd=%.7f met=%.1f", oapiGetSimTime(), oapiGetSimMJD(), GetMET() );
+}
+
 uint64_t Atlantis::GetToleranceSeed( void ) const
 {
-	return (toleranceSeed != 0) ? toleranceSeed : disp::SeedFromText( GetName() );
+	// the tolerances are the ones of the vehicle that came out of the factory: made again for every run, kept in the quicksaves of the run
+	return (toleranceSeed != 0) ? toleranceSeed : flightlog::SeedFromRunId( GetRunId() );
 }
 
 disp::Mode Atlantis::GetHydraulicDispersion( void ) const
@@ -1041,6 +1254,9 @@ void Atlantis::clbkSaveState( FILEHANDLE scn )
 			char seed[32];
 			sprintf_s( seed, sizeof( seed ), "%llu", static_cast<unsigned long long>(GetToleranceSeed()) );
 			oapiWriteScenario_string( scn, "TOLERANCE_SEED", seed );
+			char run[flightlog::RUN_ID_DIGITS + 4];
+			flightlog::FormatRunId( run, sizeof( run ), GetRunId() );
+			oapiWriteScenario_string( scn, "RUN_ID", run );
 		}
 		if (rcsFailed != 0)
 		{
@@ -1128,6 +1344,11 @@ void Atlantis::clbkLoadStateEx( FILEHANDLE scn, void* status )
 					const int jet = rcsjets::Find( tok );
 					if (jet >= 0) rcsFailed |= rcsjets::Bit( jet );
 				}
+			}
+			else if (!_strnicmp(line, "RUN_ID", 6))
+			{
+				uint64_t id = 0;
+				if (flightlog::ParseRunId( line + 6, id )) runId = id;
 			}
 			else if (!_strnicmp(line, "TOLERANCE_SEED", 14))
 			{
@@ -1422,18 +1643,8 @@ void Atlantis::clbkPreStep( double simt, double simdt, double mjd )
 			met = pMTU->GetMETDay(0)*86400.0 + pMTU->GetMETHour(0)*3600.0 + pMTU->GetMETMin(0)*60.0 + pMTU->GetMETSec(0) + pMTU->GetMETMilli(0) / 1000.0;
 		}
 
-		// scenarios after liftoff have no countdown of the LCC: the time of liftoff for other add-ons (Shuttle FDO MFD) is the current time minus the MET
-		if (!launchTimeFileWritten && (status != STATE_PRELAUNCH))
-		{
-			launchTimeFileWritten = true;
-			std::ofstream file( "./Config/SSV/LaunchTime.txt" );
-			if (file.is_open())
-			{
-				char cbuf[64];
-				sprintf_s( cbuf, 64, "LAUNCH_MJD %.10f", oapiGetSimMJD() - (met / 86400.0) );
-				file << cbuf << std::endl;
-			}
-		}
+		// scenarios after liftoff have no ignition of the boosters (RecordLaunch of the RSLS): the time of liftoff for other add-ons (Shuttle FDO MFD) is the current time minus the MET
+		if (!launchTimeFileWritten && (status != STATE_PRELAUNCH)) RecordLaunch( oapiGetSimMJD() - (met / 86400.0) );
 
 		UpdateControllers( simdt );
 
@@ -1541,6 +1752,7 @@ void Atlantis::clbkPostStep( double simt, double simdt, double mjd )
 		}
 		//stSub.Start();
 		psubsystems->PostStep(simt, simdt, mjd);
+		LogFlightData( simt );
 		//double subTime = stSub.Stop();
 
 		if (!___PostStep_flag)
@@ -3084,7 +3296,10 @@ flightlog::Writer* Atlantis::HydLog( void )
 	{
 		char tag[64];
 		sprintf_s( tag, sizeof( tag ), "%s_hyd", GetName() );
-		if (!hydLogFile.Open( tag )) return NULL;
+		bool resumed = false;
+		if (!hydLogFile.Open( GetRunId(), tag, &resumed )) return NULL;
+		LogSegment( hydLogFile, resumed );
+		if (resumed) return &hydLogFile;// the description is at the beginning of the file
 		hydLogFile.Line( "# SSV flight data log of the hydraulics, built %s %s", __DATE__, __TIME__ );
 		hydLogFile.Line( "# APU: state of an APU (when the switches or the state change, and every 10 s of simulated time while it works or is hot); temperatures in F, pressures in psi, speed in %%" );
 		hydLogFile.Line( "# SURF: aerosurfaces once a second in the air: q [Pa], pressures of the 3 systems, system and number of elevons that feed each elevon (LOB,LIB,RIB,ROB), commands and positions [deg]," );
@@ -3106,12 +3321,66 @@ flightlog::Writer* Atlantis::RotLog( void )
 	{
 		char tag[64];
 		sprintf_s( tag, sizeof( tag ), "%s_rot", GetName() );
-		if (!rotLogFile.Open( tag )) return NULL;
+		bool resumed = false;
+		if (!rotLogFile.Open( GetRunId(), tag, &resumed )) return NULL;
+		LogSegment( rotLogFile, resumed );
+		if (resumed) return &rotLogFile;// the description is at the beginning of the file
 		rotLogFile.Line( "# SSV flight data log of the rotation, built %s %s", __DATE__, __TIME__ );
 		rotLogFile.Line( "# ROT: angular rate w (deg/s, axes of Orbiter: x pitch, y yaw, z roll) once a second of simulated time while it changes or every 10 s; acc = time acceleration, mass in kg, pmi in m^2, cog in m" );
 		rotLogFile.Line( "# PMI, COG: a change of the moments of inertia or of the c.g. (the arm and its payload move): angular rate (w0 before, w1 after the call), velocity of the vessel (v0, v1, m/s), old and new values" );
 	}
 	return &rotLogFile;
+}
+
+flightlog::Writer* Atlantis::NavLog( void )
+{
+	if (!GetOptions()->FlightDataLog())
+	{
+		navLogFile.Close();
+		return NULL;
+	}
+	if (!navLogFile.IsOpen())
+	{
+		char tag[64];
+		sprintf_s( tag, sizeof( tag ), "%s_nav", GetName() );
+		bool resumed = false;
+		if (!navLogFile.Open( GetRunId(), tag, &resumed )) return NULL;
+		LogSegment( navLogFile, resumed );
+		if (resumed) return &navLogFile;// the description is at the beginning of the file
+		navLogFile.Line( "# SSV flight data log of the flight, built %s %s", __DATE__, __TIME__ );
+		navLogFile.Line( "# NAV: once a second in the air (altitude under 140 km or a dynamic pressure), every 30 s in orbit: position [deg], altitude [m], speed relative to the ground (vrel: airspeed, vgnd) [m/s], Mach," );
+		navLogFile.Line( "#      q [Pa], angle of attack, sideslip, bank, pitch, heading, flight path angle [deg], vz = vertical speed [m/s, up is positive], load = the load factor of the force without the gravity [g]," );
+		navLogFile.Line( "#      mass [kg], apo/per = the altitudes of the apoapsis and the periapsis [m] (orbit only)" );
+		navLogFile.Line( "# GUID: entry guidance (major modes 3xx and 6xx): commanded angle of attack and bank [deg], normal load factor and its command [g], energy over weight [ft], range to go [nmi], azimuth error [deg], altitude rate [ft/s]," );
+		navLogFile.Line( "#       rwy = the runway of the guidance, x_ft/y_ft/z_ft = the position in the runway coordinates [ft] (x along the runway, y to the right of the axis, z down), keas = the equivalent airspeed [kt]" );
+		navLogFile.Line( "# MM: change of the major mode; MSG: fault message of the software (class 2: C/W alarm, class 3: SM ALERT); CW: rising edge of the master alarm (PRI), of the back up (BU) or of the SM tone (SM)" );
+		navLogFile.Line( "# PAYLOAD: a latch system takes a payload in (op=attach) or lets it go (op=release): latch = the arm (RMS), the latches of the bay, mass of the payload [kg]; ARM: the joints of the arm [deg] every 10 s while it moves" );
+		navLogFile.Line( "# DOCK: an event of the docking port: ring-out / ring-in (the ring of the mechanism), capture (soft dock), hard-mate (latches and hooks closed), unlatch, undock; target = the name of the other vessel" );
+		navLogFile.Line( "# TOUCHDOWN: first weight on the wheels (gs, tas, sink: the speeds of the step before the contact); STOP: the end of the rollout (the ground speed under 0.5 m/s)" );
+	}
+	return &navLogFile;
+}
+
+flightlog::Writer* Atlantis::RcsLog( void )
+{
+	if (!GetOptions()->FlightDataLog())
+	{
+		rcsLogFile.Close();
+		return NULL;
+	}
+	if (!rcsLogFile.IsOpen())
+	{
+		char tag[64];
+		sprintf_s( tag, sizeof( tag ), "%s_rcs", GetName() );
+		bool resumed = false;
+		if (!rcsLogFile.Open( GetRunId(), tag, &resumed )) return NULL;
+		LogSegment( rcsLogFile, resumed );
+		if (resumed) return &rcsLogFile;// the description is at the beginning of the file
+		rcsLogFile.Line( "# SSV flight data log of the propellant of the RCS, built %s %s", __DATE__, __TIME__ );
+		rcsLogFile.Line( "# RCS: every minute of simulated time: propellant in the tanks of the forward, left and right RCS and of the left and right OMS [kg]; n_p/n_v: firings of the primary/vernier jets and on_p/on_v: time" );
+		rcsLogFile.Line( "#      that their valves were open [s], both counted from the load of the scenario; omsrcs_l/r: propellant taken from the OMS pods by the jets [kg]" );
+	}
+	return &rcsLogFile;
 }
 
 flightlog::Writer* Atlantis::EpsLog( void )
@@ -3125,7 +3394,10 @@ flightlog::Writer* Atlantis::EpsLog( void )
 	{
 		char tag[64];
 		sprintf_s( tag, sizeof( tag ), "%s_eps", GetName() );
-		if (!epsLogFile.Open( tag )) return NULL;
+		bool resumed = false;
+		if (!epsLogFile.Open( GetRunId(), tag, &resumed )) return NULL;
+		LogSegment( epsLogFile, resumed );
+		if (resumed) return &epsLogFile;// the description is at the beginning of the file
 		epsLogFile.Line( "# SSV flight data log of the electrical power system, built %s %s", __DATE__, __TIME__ );
 		epsLogFile.Line( "# EVT: events (switches of the panel R1, devices that trip, loads that drop out or come back, inverters tripped by the sensors, cells started, stopped or lost, alarms)" );
 		epsLogFile.Line( "# BUS: every 10 s of simulated time: voltages [V] of the main buses MNA, MNB, MNC and of the essential buses, power of the cells (gen) and of the loads [kW], losses in the cables [W], conv = the iteration converged" );
@@ -4000,6 +4272,13 @@ void Atlantis::SetRotationJets( int axis, bool nose, bool aft )
 	rcsAftOn[axis] = aft;
 }
 
+void Atlantis::SetEntryJets( bool on )
+{
+	if (on == rcsEntry) return;
+	rcsEntry = on;
+	oapiWriteLogV( "(SSV_OV) [INFO] RCS: %s", on ? "the entry DAP commands the jets: only the Y and Z jets of the aft pods" : "the jets are selected by the orbit DAP" );
+}
+
 void Atlantis::SetJetFailed( int jet, bool failed )
 {
 	if ((jet < 0) || (jet >= rcsjets::COUNT)) return;
@@ -4037,24 +4316,36 @@ void Atlantis::ApplyRCSTolerances( void )
 
 uint64_t Atlantis::RCSRotationSet( int axis, int sign, int k, bool vernier )
 {
-	uint64_t excluded = rcsFailed | rcsUnfed;
-	if (!rcsNoseOn[axis]) excluded |= rcsjets::RegionMask( true );
-	if (!rcsAftOn[axis]) excluded |= rcsjets::RegionMask( false );
+	uint64_t excluded = rcsFailed | rcsUnfed | rcsDry;
+	if (rcsEntry)
+	{
+		// the entry DAP: the primary Y and Z jets of the aft pods only (the choice of the orbit DAP of the nose or tail jets does not apply)
+		excluded |= rcsjets::EntryExcludedMask();
+		vernier = false;
+	}
+	else
+	{
+		if (!rcsNoseOn[axis]) excluded |= rcsjets::RegionMask( true );
+		if (!rcsAftOn[axis]) excluded |= rcsjets::RegionMask( false );
+	}
 	const std::tuple<int, int, int, int, uint64_t> key( axis, sign, k, vernier ? 1 : 0, excluded );
 	const auto it = rcsSelections.find( key );
 	if (it != rcsSelections.end()) return it->second;
 	const uint64_t set = rcsjets::SelectRotation( axis, sign, k, vernier, excluded, _V( 0.0, 0.0, 0.0 ) );
 	rcsSelections[key] = set;
+	// no set of the jets that are left turns the vehicle this way: the command is ignored (as in the real software, which warns); once for each set of jets that are left
+	if (set == 0) oapiWriteLogV( "(SSV_OV) [WARNING] RCS: the %s %s%s command is ignored, the jets that are left cannot do it", (axis == 0) ? "pitch" : ((axis == 1) ? "yaw" : "roll"), (sign > 0) ? "+" : "-", vernier ? " vernier" : "" );
 	return set;
 }
 
 uint64_t Atlantis::RCSTranslationSet( int axis, int sign )
 {
-	const std::tuple<int, int, int, int, uint64_t> key( axis + 10, sign, 0, 0, rcsFailed | rcsUnfed );
+	const std::tuple<int, int, int, int, uint64_t> key( axis + 10, sign, 0, 0, rcsFailed | rcsUnfed | rcsDry );
 	const auto it = rcsSelections.find( key );
 	if (it != rcsSelections.end()) return it->second;
-	const uint64_t set = rcsjets::SelectTranslation( axis, sign, rcsFailed | rcsUnfed, _V( 0.0, 0.0, 0.0 ) );
+	const uint64_t set = rcsjets::SelectTranslation( axis, sign, rcsFailed | rcsUnfed | rcsDry, _V( 0.0, 0.0, 0.0 ) );
 	rcsSelections[key] = set;
+	if (set == 0) oapiWriteLogV( "(SSV_OV) [WARNING] RCS: the %s %s translation command is ignored, the jets that are left cannot do it", (axis == 0) ? "X" : ((axis == 1) ? "Y" : "Z"), (sign > 0) ? "+" : "-" );
 	return set;
 }
 
@@ -4071,19 +4362,34 @@ void Atlantis::UpdateRCSJets( double simt, double simdt )
 
 	// diagnostics of the RCS with time acceleration: the hand controller is deflected and no jet is commanded
 	{
-		static double lastRCSLog = -100.0;
 		const double acc = oapiGetTimeAcceleration();
 		const double defl = fabs( LeftRHC[0] ) + fabs( LeftRHC[1] ) + fabs( LeftRHC[2] ) + fabs( RightRHC[0] ) + fabs( RightRHC[1] ) + fabs( RightRHC[2] ) + fabs( AftRHC[0] ) + fabs( AftRHC[1] ) + fabs( AftRHC[2] );
 		const double cmd = fabs( RotThrusterCommands[PITCH].GetVoltage() ) + fabs( RotThrusterCommands[YAW].GetVoltage() ) + fabs( RotThrusterCommands[ROLL].GetVoltage() );
-		if ((acc > 1.0) && (defl > 0.3) && (cmd < 0.0001) && ((simt - lastRCSLog) > 10.0))
+		if ((acc > 1.0) && (defl > 0.3) && (cmd < 0.0001) && ((simt - rcsDiagLogTime) > 10.0))
 		{
-			lastRCSLog = simt;
+			rcsDiagLogTime = simt;
 			oapiWriteLogV( "(SSV_OV) [INFO] RCS: time acceleration x%.1f, hand controller deflected (L %.2f %.2f %.2f, R %.2f %.2f %.2f, A %.2f %.2f %.2f) and no rotation jet commanded (ControlRMS %d)", acc,
 				LeftRHC[0], LeftRHC[1], LeftRHC[2], RightRHC[0], RightRHC[1], RightRHC[2], AftRHC[0], AftRHC[1], AftRHC[2], ControlRMS ? 1 : 0 );
 		}
 	}
 
 	ApplyRCSTolerances();
+
+	// the jets whose tank is empty do not work: they are deselected (as the failed ones), so that the DAP selects the jets that still have propellant
+	if (bRCSDefined)
+	{
+		uint64_t dry = 0;
+		for (int j = 0; j < COUNT; j++)
+		{
+			PROPELLANT_HANDLE ph = GetThrusterResource( th_rcs[j] );
+			if ((ph == NULL) || (GetPropellantMass( ph ) < ((rcsDry & Bit( j )) ? JET_REFILLED_KG : JET_DRY_KG))) dry |= Bit( j );
+		}
+		if (dry != rcsDry)
+		{
+			oapiWriteLogV( "(SSV_OV) [WARNING] RCS: the jets without propellant are deselected (%d of %d)", Count( dry ), COUNT );
+			rcsDry = dry;
+		}
+	}
 
 	// rotation
 	const int rotAxis[3] = {PITCH, YAW, ROLL};
@@ -4093,14 +4399,16 @@ void Atlantis::UpdateRCSJets( double simt, double simdt )
 		if (fabs( cmd ) > 0.0001)
 		{
 			const int sign = (cmd > 0.0) ? 1 : -1;
+			rcsCmdTime[i] += simdt;
 			const double mag = fabs( cmd ) * red;// level of the DAP without the reduction with time acceleration
 			bool vernier;
 			const int k = RotationJetCount( i, mag, vernier );
-			on |= RCSRotationSet( i, sign, k, vernier );
+			const uint64_t set = RCSRotationSet( i, sign, k, vernier );
+			on |= set;
 			if (lastRotCommand[rotAxis[i]] != sign)
 			{
 				lastRotCommand[rotAxis[i]] = sign;
-				SoundPlay( pXRSound, vernier ? VRCS_SOUND : PRCS_SOUND );
+				if (set != 0) SoundPlay( pXRSound, vernier ? VRCS_SOUND : PRCS_SOUND );
 			}
 		}
 		else lastRotCommand[rotAxis[i]] = 0;
@@ -4125,11 +4433,13 @@ void Atlantis::UpdateRCSJets( double simt, double simdt )
 		if (fabs( cmd ) > 0.0001)
 		{
 			const int sign = (cmd > 0.0) ? 1 : -1;
-			on |= RCSTranslationSet( i, (i == 2) ? -sign : sign );
+			rcsCmdTime[3 + i] += simdt;
+			const uint64_t set = RCSTranslationSet( i, (i == 2) ? -sign : sign );
+			on |= set;
 			if (lastTransCommand[i] != sign)
 			{
 				lastTransCommand[i] = sign;
-				SoundPlay( pXRSound, PRCS_SOUND );
+				if (set != 0) SoundPlay( pXRSound, PRCS_SOUND );
 			}
 		}
 		else lastTransCommand[i] = 0;
@@ -4140,7 +4450,7 @@ void Atlantis::UpdateRCSJets( double simt, double simdt )
 	const disp::Mode dm = GetRCSDispersion();
 	for (int j = 0; j < COUNT; j++)
 	{
-		const bool command = ((on & Bit( j )) != 0) && (((rcsFailed | rcsUnfed) & Bit( j )) == 0);
+		const bool command = ((on & Bit( j )) != 0) && (((rcsFailed | rcsUnfed | rcsDry) & Bit( j )) == 0);
 		if (command && !rcsValve[j].requested)
 		{
 			// a new firing: the noise of this firing
@@ -4178,6 +4488,8 @@ void Atlantis::UpdateRCSJets( double simt, double simdt )
 		{
 			omsRcsAlarm[pod] = true;
 			oapiWriteLogV( "(SSV_OV) [WARNING] Class 3 alarm: more than %.0f lb used from the %s OMS pod through the interconnect", OMSRCS_ALARM_LB, pod ? "right" : "left" );
+			// in the cabin: SM ALERT, the tone and the message on the CRT (until ACK)
+			pSimpleGPC->PostFault( OMSRCS_ALARM_MSG, 3 );
 		}
 	}
 }
@@ -4187,10 +4499,19 @@ double Atlantis::GetPropellantLevel(PROPELLANT_HANDLE ph) const
 	return 100.0*(GetPropellantMass(ph) / GetPropellantMaxMass(ph));
 }
 
+bool Atlantis::HCStick( int input, double& value ) const
+{
+	// the dead zone of each connection (DEADZONE in the file of the controller) already gives 0 at the center
+	if (!pHC || !pHC->HasInput( input )) return false;
+	value = pHC->GetAxis( input );
+	return (value != 0.0);
+}
+
 double Atlantis::HCAxis( int input, double fallback ) const
 {
-	if (pHC && pHC->HasInput( input )) return pHC->GetAxis( input );
-	return fallback;
+	// the keys keep working with a game controller: a stick that is out of its center is the command, a stick at its center leaves the keys
+	double v;
+	return HCStick( input, v ) ? v : fallback;
 }
 
 void Atlantis::ApplyHCRotation( double& pitch, double& roll, double& yaw ) const
@@ -4203,22 +4524,11 @@ void Atlantis::ApplyHCRotation( double& pitch, double& roll, double& yaw ) const
 
 void Atlantis::ApplyHCTranslation( short& x, short& y, short& z ) const
 {
-	// the THC of the orbiter is out of detent or not (the axis values are not used), the limit is 25% of the full deflection
-	if (pHC && pHC->HasInput( HandControllers::THC_X ))
-	{
-		double v = pHC->GetAxis( HandControllers::THC_X );
-		x = (v > 0.25) ? 1 : ((v < -0.25) ? -1 : 0);
-	}
-	if (pHC && pHC->HasInput( HandControllers::THC_Y ))
-	{
-		double v = pHC->GetAxis( HandControllers::THC_Y );
-		y = (v > 0.25) ? 1 : ((v < -0.25) ? -1 : 0);
-	}
-	if (pHC && pHC->HasInput( HandControllers::THC_Z ))
-	{
-		double v = pHC->GetAxis( HandControllers::THC_Z );
-		z = (v > 0.25) ? 1 : ((v < -0.25) ? -1 : 0);
-	}
+	// the THC of the orbiter is out of detent or not (the axis values are not used); a THC in detent leaves the keys
+	double v;
+	if (HCStick( HandControllers::THC_X, v ) && (fabs( v ) > HC_THC_DIGITAL)) x = (v > 0) ? 1 : -1;
+	if (HCStick( HandControllers::THC_Y, v ) && (fabs( v ) > HC_THC_DIGITAL)) y = (v > 0) ? 1 : -1;
+	if (HCStick( HandControllers::THC_Z, v ) && (fabs( v ) > HC_THC_DIGITAL)) z = (v > 0) ? 1 : -1;
 	return;
 }
 
@@ -4414,17 +4724,20 @@ void Atlantis::UpdateControllers( double dt )
 			RMS_THCInput[2].SetLine( 5.0f * fine * static_cast<float>(THC_AltInput.z)) ;
 		}
 		else {
-			RMS_THCInput[0].SetLine( 5.0f * fine * static_cast<float>(keyLevel( THGROUP_ATT_BACK, THGROUP_ATT_FORWARD )) );
+			// the RMS software takes +X forward (to the tail in the orbiter modes), +Y right (to port) and +Z down, like the arrow keys above:
+			// the THC pulled back or up gives a negative X or Z (PDRS Overview Workbook, figures 2-22 and 2-23)
+			RMS_THCInput[0].SetLine( 5.0f * fine * static_cast<float>(keyLevel( THGROUP_ATT_FORWARD, THGROUP_ATT_BACK )) );
 			RMS_THCInput[1].SetLine( 5.0f * fine * static_cast<float>(keyLevel( THGROUP_ATT_RIGHT, THGROUP_ATT_LEFT )) );
-			RMS_THCInput[2].SetLine( 5.0f * fine * static_cast<float>(keyLevel( THGROUP_ATT_UP, THGROUP_ATT_DOWN )) );
+			RMS_THCInput[2].SetLine( 5.0f * fine * static_cast<float>(keyLevel( THGROUP_ATT_DOWN, THGROUP_ATT_UP )) );
 		}
 
 		// THC axes of the game controllers
-		if (pHC)
+		// (a stick in its center leaves the keys; X and Z are inverted: the sign of the RMS software)
 		{
-			if (pHC->HasInput( HandControllers::THC_X )) RMS_THCInput[0].SetLine( 5.0f * static_cast<float>(pHC->GetAxis( HandControllers::THC_X )) );
-			if (pHC->HasInput( HandControllers::THC_Y )) RMS_THCInput[1].SetLine( 5.0f * static_cast<float>(pHC->GetAxis( HandControllers::THC_Y )) );
-			if (pHC->HasInput( HandControllers::THC_Z )) RMS_THCInput[2].SetLine( 5.0f * static_cast<float>(pHC->GetAxis( HandControllers::THC_Z )) );
+			double v;
+			if (HCStick( HandControllers::THC_X, v )) RMS_THCInput[0].SetLine( -5.0f * static_cast<float>(v) );
+			if (HCStick( HandControllers::THC_Y, v )) RMS_THCInput[1].SetLine( 5.0f * static_cast<float>(v) );
+			if (HCStick( HandControllers::THC_Z, v )) RMS_THCInput[2].SetLine( -5.0f * static_cast<float>(v) );
 		}
 
 		// the keys drive the single joint (SINGLE, DIRECT), the game controllers do not: a stick that does not center would move the joint
@@ -5019,6 +5332,28 @@ unsigned short Atlantis::GetGPCMET(unsigned short usGPCID, unsigned short &usDay
 	usHour = pMTU->GetMETHour(0);
 	usMin = pMTU->GetMETMin(0);
 	usSec = pMTU->GetMETSec(0);
+	return 0;
+}
+
+void Atlantis::RecordLaunch( double launchMjd )
+{
+	launchTimeFileWritten = true;
+	launchrecord::WriteLaunchTimeFile( launchrecord::LAUNCH_TIME_FILE, launchMjd );
+	const std::string mission = pMission ? pMission->GetMissionFileName() : std::string();
+	const std::string path = launchrecord::FdoFileName( mission );
+	if (launchrecord::WriteFdoFile( path, launchMjd, GetName() ))
+		oapiWriteLogV( "(SSV_OV) [INFO] Time of liftoff (MJD %.7f) written for the Shuttle FDO MFD: %s", launchMjd, path.c_str() );
+	else
+		oapiWriteLogV( "(SSV_OV) [INFO] Time of liftoff not written for the Shuttle FDO MFD (%s not writable: the add-on is not installed)", path.c_str() );
+}
+
+unsigned short Atlantis::GetGPCClock(unsigned short usGPCID, unsigned short &usDay, unsigned short &usHour, unsigned short &usMin, unsigned short &usSec)
+{
+	if (pMTU->IsMETCounting()) return GetGPCMET( usGPCID, usDay, usHour, usMin, usSec );
+	usDay = pMTU->GetGMTDay(0);
+	usHour = pMTU->GetGMTHour(0);
+	usMin = pMTU->GetGMTMin(0);
+	usSec = pMTU->GetGMTSec(0);
 	return 0;
 }
 

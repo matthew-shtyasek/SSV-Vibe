@@ -217,7 +217,7 @@ namespace dps
 		char cbuf[64];
 		unsigned short j = ReadCOMPOOL_IS( SCP_FAULT_DISPBUF_CNT );
 		unsigned short usDay, usHour, usMinute, usSecond;
-		STS()->GetGPCMET( 1, usDay, usHour, usMinute, usSecond );// TODO get MET the right way
+		STS()->GetGPCClock( 1, usDay, usHour, usMinute, usSecond );// TODO get MET the right way
 
 		memset( fault, 0, 32 );
 		ReadCOMPOOL_AC( SCP_FAULT_IN_MSG, idx, fault, 5, 19 );
@@ -240,6 +240,7 @@ namespace dps
 		}
 		lastmsgtime = msgtime;
 		oapiWriteLogV( "(SSV_OV) [INFO] CW msg: %s", msg );
+		STS()->LogFaultMessage( cwclass, msg );
 
 		// shift existing msgs
 		for (unsigned int i = min(j, 14); i != 0; i--)
