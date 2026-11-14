@@ -31,10 +31,10 @@ namespace vc
 {
 	enum class AftWallPanel
 	{
-		A11,// starboard side wall: cryo tank 4/5 heaters, MS COMM and DC utility power connectors
+		A11,// starboard strip of the wall: cryo tank 4/5 heaters, MS COMM and DC utility power connectors
 		A12,// APU, hydraulic and tank/fuel line heaters, hydraulic circulation pumps
 		A13,// GPS, orbiter-to-shuttle audio
-		A15// port side wall (OV-104): pallet cryo tank heaters, circuit breakers, PS COMM and utility power connectors
+		A15// port strip of the wall (OV-104): pallet cryo tank heaters, circuit breakers, PS COMM and utility power connectors
 	};
 
 

@@ -8,13 +8,13 @@ side, the highest x). The three panels fill the block of the wall that the wall 
 in the middle of the texture and the margins are the face of the panel. A14 gets its six levers (the PYRO PORT RMS row) on the positions of the toggles of the diagram; they are copied from
 the mesh of the levers of the first version.
 
-A11 and A15: in the cabin they are on the side walls, so the diagram is a flat sheet on the plane of the side wall (VC.msh, group 081_cockpit: the wall leans inward, the plane goes through
-the slanted edge of the aft wall and runs forward along z), starting at the aft corner and keeping the proportions of the diagram (no squeezing and no shear). The strip of the aft wall between
-the block of the panels and the edge, where the wall texture has painted bits of a panel, is covered by a plain face (one texel of the face is used for it), the same height as the panels of the row.
+A11 and A15: the strips of the aft wall between the block of the panels and the slanted edge of the wall (the trapezoid of the wall mesh), where the wall texture has painted bits of a panel. In the
+real cabin they are the flanks of the aft wall (figure 2.2-3 of JSC-12770 vol. 12 draws them foreshortened, with a slanted top). The diagram lies in the plane of the wall next to the block, squeezed in the x
+direction by one factor for all rows (the vertical lines stay vertical, there is no shear), and the slanted edge of the wall cuts its upper corner away; the rest of the strip is a plain face.
 
 Usage: python -I tools\\gen-aft-panels.py [path to pdftoppm.exe]
 The numbers that the code needs (the place of the panels and of the levers) are printed at the end."""
-import subprocess, sys, os, tempfile, math
+import subprocess, sys, os, tempfile
 import numpy as np
 from PIL import Image, ImageDraw
 
@@ -48,12 +48,13 @@ PANEL_Z = WALL_Z + 0.002
 EDGE_STBD = ((1.584, 1.36), (2.109, 1.046))
 EDGE_PORT = ((1.584, -1.365), (2.109, -1.051))
 STRIP_Y = (1.59, ROW_Y + PANEL_H)  # [m] the lower edge of the strips (the wall is from 1.584) and the upper edge: the same as the top of the row of the panels
-PANEL_LIFT = PANEL_Z - WALL_Z  # [m] the distance of the panels from the surface they are on (the aft wall, the side wall)
+STRIP_INSET = 0.01  # [m] the edge of the strip stays inside the edge of the wall
+STRIP_DIAGRAM_W = 0.21  # [m] the width of the diagram (the whole diagram, 0.49 m high, is squeezed to this width; the slanted edge of the wall cuts the upper corner)
 FACE_UV = (0.02, 0.005)  # a texel of the textures of the strips that is the face (outside of the polygon of the diagram)
 STRIPS = {
     # name: (page, box at 130 dpi, side, the inside of the outline of the diagram as a polygon, in the pixels of a copy of the crop that is 700 x 867 (A11) and 678 x 900 (A15) pixels big)
     # The diagrams are drawn with the outline of the real panel, with the lines of the breaks (zigzags, steps, tabs) and with the sloped edge: the strips have their own edge (the edge of the wall), so only
-    # the inside of the outline is used and the outline and the marks of the breaks are not drawn (the panel is a rectangle on the side wall).
+    # the inside of the outline is used and the outline and the marks of the breaks are not drawn (the outline would make wavy lines on the squeezed diagram).
     "A11": (1071, (400, 622, 752, 1058), "stbd", (700, 867), [(88, 14), (668, 14), (668, 848), (475, 848), (475, 826), (435, 826), (435, 848), (17, 848), (17, 528), (45, 528), (45, 478), (17, 478), (17, 118), (30, 118)]),
     "A15": (1075, (160, 128, 975, 1210), "port", (678, 900), [(40, 14), (430, 14), (642, 370), (642, 415), (628, 415), (628, 462), (642, 462), (642, 688), (333, 874), (40, 874)]),
 }
@@ -126,50 +127,44 @@ def plane_group(w, h):
             "%s %s 0 0 0 1 0 0\n0 %s 0 0 0 1 1 0\n%s 0 0 0 0 1 0 1\n0 0 0 0 0 1 1 1\n0 1 2\n1 3 2\n" % (fmt(w), fmt(h), fmt(h), fmt(w)))
 
 
-def strip_group(side, diagram_aspect):
-    """A11 / A15: the face on the strip of the aft wall (the plane z = 0 of the mesh) and the diagram on the side wall (the plane through the edge of the aft wall and the z axis).
-    diagram_aspect = width / height of the diagram. The vertices are relative to the offset (0, 0, PANEL_Z)."""
+def strip_group(side):
+    """A11 / A15 on the strip of the aft wall (the plane z = 0 of the mesh): the diagram next to the block of the panels and a plain face (one texel of the face) between the diagram and the edge of the wall"""
     (y0, x0), (y1, x1) = EDGE_STBD if side == "stbd" else EDGE_PORT
     sign = 1.0 if side == "stbd" else -1.0
     slope = (x1 - x0) / (y1 - y0)  # dx/dy of the edge
-    # the normal of the side wall, to the inside of the cabin
-    norm = math.hypot(1.0, slope)
-    n = (-sign / norm, -abs(slope) / norm)
-
-    def edge_point(y):
-        """the edge of the wall at the height y, lifted from the side wall"""
-        return (x0 + slope * (y - y0) + PANEL_LIFT * n[0], y + PANEL_LIFT * n[1])
-
     ya, yb = STRIP_Y
-    height = (yb - ya) * norm  # the height of the diagram along the slope of the side wall
-    width = height * diagram_aspect
-    verts = []  # x, y, z, nx, ny, nz, u, v
     inner = sign * BLOCK_HALF_WIDTH
+    outer = sign * (BLOCK_HALF_WIDTH + STRIP_DIAGRAM_W)  # the outer side of the diagram
+
+    def edge_x(y):
+        return x0 + slope * (y - y0) - sign * STRIP_INSET
+
+    y_cut = y0 + (outer + sign * STRIP_INSET - x0) / slope  # the height where the edge of the wall crosses the outer side of the diagram
+    y_cut = min(max(y_cut, ya), yb)
+
+    def uv(x, y):
+        # starboard: the left of the diagram (u = 0) is the highest x; port: the left is the inner side
+        u = (outer - x) / (outer - inner) if side == "stbd" else (x - inner) / (outer - inner)
+        return (u, (yb - y) / (yb - ya))
+
+    verts = []  # x, y, u, v
+    for (x, y) in ((inner, ya), (outer, ya), (outer, y_cut), (edge_x(yb), yb), (inner, yb)):  # the diagram: the part of its rectangle that is inside the edge of the wall
+        verts.append((x, y) + uv(x, y))
     fu, fv = FACE_UV
-    for y in (yb, ya):  # the aft wall: the upper row, then the lower row (the edge, the inner side)
-        ex, ey = edge_point(y)
-        verts.append((ex, ey, 0.0, 0.0, 0.0, 1.0, fu, fv))
-        verts.append((inner, ey, 0.0, 0.0, 0.0, 1.0, fu, fv))
-    for y, v in ((yb, 0.0), (ya, 1.0)):  # the side wall: the aft side, the forward side
-        ex, ey = edge_point(y)
-        u_aft, u_fwd = (1.0, 0.0) if side == "stbd" else (0.0, 1.0)  # facing the wall, the aft corner is on the right for the starboard wall and on the left for the port wall
-        verts.append((ex, ey, 0.0, n[0], n[1], 0.0, u_aft, v))
-        verts.append((ex, ey, width, n[0], n[1], 0.0, u_fwd, v))
-    tris = [(0, 1, 2), (1, 3, 2), (4, 5, 6), (5, 7, 6)]
+    for (x, y) in ((outer, ya), (edge_x(ya), ya), (outer, y_cut)):  # the face between the diagram and the edge
+        verts.append((x, y, fu, fv))
+    tris = [(0, 1, 2), (0, 2, 3), (0, 3, 4), (5, 6, 7)]
     fixed = []
     for (i, j, k) in tris:
-        p, q, r = [verts[m] for m in (i, j, k)]
-        e1 = (q[0] - p[0], q[1] - p[1], q[2] - p[2])
-        e2 = (r[0] - p[0], r[1] - p[1], r[2] - p[2])
-        c = (e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0])
-        facing = c[0] * p[3] + c[1] * p[4] + c[2] * p[5]  # the geometric normal against the normal of the vertex
-        fixed.append((i, j, k) if facing > 0 else (i, k, j))
+        p, q, r = verts[i], verts[j], verts[k]
+        n = (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+        fixed.append((i, j, k) if n > 0 else (i, k, j))  # the winding that faces forward (+z)
     text = "LABEL panel\nMATERIAL 1\nTEXTURE 1\nGEOM %d %d\n" % (len(verts), len(fixed))
-    for v in verts:
-        text += " ".join(fmt(c) for c in v) + "\n"
+    for (x, y, u, v) in verts:
+        text += "%s %s 0 0 0 1 %s %s\n" % (fmt(x), fmt(y), fmt(u), fmt(v))
     for (i, j, k) in fixed:
         text += "%d %d %d\n" % (i, j, k)
-    return text, width, height
+    return text
 
 
 def split_lever_groups(text):
@@ -245,10 +240,10 @@ def main():
         h = int(round(STRIP_TEX_W * crop.size[1] / crop.size[0]))
         bgra, _ = tone(crop, STRIP_TEX_W, h)
         write_dds(os.path.join(tex_dir, "panel%s.dds" % name), bgra)
-        group, width, height = strip_group(side, crop.size[0] / float(crop.size[1]))
+        group = strip_group(side)
         body = "MSHX1\nGROUPS 1\n" + group + mats + "TEXTURES 1\nSSV\\OV\\panel%s.dds\n" % name
         write_mesh(os.path.join(mesh_dir, "panel%s.msh" % name), body)
-        print("%s   %s side: the face on the aft wall and the diagram %.3f x %.3f m on the side wall (the vertices are on the wall coordinates, offset 0, 0, %.3f)" % (name, side, width, height, PANEL_Z))
+        print("%s   strip on the %s side, the vertices are on the wall coordinates (offset 0, 0, %.3f)" % (name, side, PANEL_Z))
 
 
 if __name__ == "__main__":
