@@ -56,7 +56,7 @@ STRIPS = {
     # The diagrams are drawn with the outline of the real panel, with the lines of the breaks (zigzags, steps, tabs) and with the sloped edge: the strips have their own edge (the edge of the wall), so only
     # the inside of the outline is used and the outline and the marks of the breaks are not drawn (the outline would make wavy lines on the squeezed diagram).
     "A11": (1071, (400, 622, 752, 1058), "stbd", (700, 867), [(88, 14), (668, 14), (668, 848), (475, 848), (475, 826), (435, 826), (435, 848), (17, 848), (17, 528), (45, 528), (45, 478), (17, 478), (17, 118), (30, 118)]),
-    "A15": (1075, (160, 128, 975, 1210), "port", (678, 900), [(40, 14), (430, 14), (642, 370), (642, 415), (628, 415), (628, 462), (642, 462), (642, 688), (333, 874), (40, 874)]),
+    "A15": (1075, (160, 128, 975, 1210), "port", (678, 900), [(40, 6), (425, 6), (642, 370), (642, 415), (628, 415), (628, 462), (642, 462), (642, 688), (333, 874), (40, 874)]),
 }
 STRIP_TEX_W = 768
 
