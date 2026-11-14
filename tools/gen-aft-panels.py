@@ -56,7 +56,7 @@ STRIPS = {
     # The diagrams are drawn with the outline of the real panel, with the lines of the breaks (zigzags, steps, tabs) and with the sloped edge: the strips have their own edge (the edge of the wall), so only
     # the inside of the outline is used and the outline and the marks of the breaks are not drawn (the outline would make wavy lines on the squeezed diagram).
     "A11": (1071, (400, 622, 752, 1058), "stbd", (700, 867), [(83, 14), (676, 14), (676, 848), (475, 848), (475, 826), (435, 826), (435, 848), (17, 848), (17, 528), (45, 528), (45, 478), (17, 478), (17, 118), (25, 118)]),
-    "A15": (1075, (160, 128, 975, 1210), "port", (678, 900), [(40, 6), (425, 6), (642, 370), (642, 415), (628, 415), (628, 462), (642, 462), (642, 688), (333, 874), (40, 874)]),
+    "A15": (1075, (160, 128, 975, 1210), "port", (678, 900), [(40, 6), (425, 6), (642, 370), (642, 415), (628, 415), (628, 462), (634, 462), (634, 575), (646, 575), (646, 693), (517, 745), (333, 874), (40, 874)]),
 }
 STRIP_TEX_W = 768
 # The lettering of the label A11 is drawn in the PDF as an outline font (two lines per stroke), at the resolution of the page it falls apart into blotches. The rectangle (in the pixels of the crop at DPI) is
