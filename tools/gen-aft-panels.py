@@ -17,7 +17,7 @@ Usage: python -I tools\\gen-aft-panels.py [path to pdftoppm.exe]
 The numbers that the code needs (the place of the panels and of the levers) are printed at the end."""
 import subprocess, sys, os, tempfile
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter
 
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 pdf = r"H:\!SSV\docs\apu\COM.pdf"
@@ -55,10 +55,15 @@ STRIPS = {
     # name: (page, box at 130 dpi, side, the inside of the outline of the diagram as a polygon, in the pixels of a copy of the crop that is 700 x 867 (A11) and 678 x 900 (A15) pixels big)
     # The diagrams are drawn with the outline of the real panel, with the lines of the breaks (zigzags, steps, tabs) and with the sloped edge: the strips have their own edge (the edge of the wall), so only
     # the inside of the outline is used and the outline and the marks of the breaks are not drawn (the outline would make wavy lines on the squeezed diagram).
-    "A11": (1071, (400, 622, 752, 1058), "stbd", (700, 867), [(88, 14), (668, 14), (668, 848), (475, 848), (475, 826), (435, 826), (435, 848), (17, 848), (17, 528), (45, 528), (45, 478), (17, 478), (17, 118), (30, 118)]),
+    "A11": (1071, (400, 622, 752, 1058), "stbd", (700, 867), [(83, 14), (676, 14), (676, 848), (475, 848), (475, 826), (435, 826), (435, 848), (17, 848), (17, 528), (45, 528), (45, 478), (17, 478), (17, 118), (25, 118)]),
     "A15": (1075, (160, 128, 975, 1210), "port", (678, 900), [(40, 6), (425, 6), (642, 370), (642, 415), (628, 415), (628, 462), (642, 462), (642, 688), (333, 874), (40, 874)]),
 }
 STRIP_TEX_W = 768
+# The lettering of the label A11 is drawn in the PDF as an outline font (two lines per stroke), at the resolution of the page it falls apart into blotches. The rectangle (in the pixels of the crop at DPI) is
+# rendered at HIRES times the resolution, the outlines are filled (the dark grows by HIRES_FILL pixels) and the result is scaled down into the crop.
+STRIP_LABELS = {"A11": (585, 8, 665, 44)}
+HIRES = 3
+HIRES_FILL = 5  # [pixels of the high resolution, odd] the size of the filter that fills the space between the two lines of a stroke
 
 # the toggles of the row PORT RMS on the diagram A14, in the fractions of the width (from the left, the starboard side) and of the height (from the top) of the diagram
 A14_LEVERS_FX = [0.510, 0.572, 0.633, 0.698, 0.761, 0.842]
@@ -71,6 +76,20 @@ def render(page):
     subprocess.run([pdftoppm, "-f", str(page), "-l", str(page), "-r", str(DPI), "-png", pdf, os.path.join(d, "p")], check=True, stderr=subprocess.DEVNULL)
     f = [x for x in os.listdir(d) if x.endswith(".png")][0]
     return Image.open(os.path.join(d, f)).convert("L")
+
+
+def solid_label(crop, page, box, rect):
+    """the rectangle `rect` of the crop of the page (the crop was cut at `box` at 130 dpi) with the lettering rendered at HIRES times the resolution and filled"""
+    ox, oy = int(box[0] * K), int(box[1] * K)
+    x0, y0, x1, y1 = rect
+    d = tempfile.mkdtemp()
+    subprocess.run([pdftoppm, "-f", str(page), "-l", str(page), "-r", str(DPI * HIRES), "-x", str((ox + x0) * HIRES), "-y", str((oy + y0) * HIRES), "-W", str((x1 - x0) * HIRES), "-H", str((y1 - y0) * HIRES),
+                    "-png", pdf, os.path.join(d, "p")], check=True, stderr=subprocess.DEVNULL)
+    f = [x for x in os.listdir(d) if x.endswith(".png")][0]
+    big = Image.open(os.path.join(d, f)).convert("L").filter(ImageFilter.MinFilter(HIRES_FILL))
+    crop = crop.copy()
+    crop.paste(big.resize((x1 - x0, y1 - y0), Image.LANCZOS), (x0, y0))
+    return crop
 
 
 def inside_only(diagram, size, polygon):
@@ -240,7 +259,10 @@ def main():
         print("%s   %.4f   %.3f   %.3f" % (name, px, ROW_Y, PANEL_Z))
 
     for name, (page, box, side, thumb, polygon) in STRIPS.items():
-        crop = inside_only(page_crop(page, box), thumb, polygon)
+        crop = page_crop(page, box)
+        if name in STRIP_LABELS:
+            crop = solid_label(crop, page, box, STRIP_LABELS[name])
+        crop = inside_only(crop, thumb, polygon)
         h = int(round(STRIP_TEX_W * crop.size[1] / crop.size[0]))
         bgra, _ = tone(crop, STRIP_TEX_W, h)
         write_dds(os.path.join(tex_dir, "panel%s.dds" % name), bgra)
