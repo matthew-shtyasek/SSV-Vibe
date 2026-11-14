@@ -38,7 +38,7 @@ namespace freemove
 	inline constexpr double SPEED = 0.35;// [m/s] speed of the head
 	inline constexpr double RADIUS_HORIZONTAL = 0.7;// [m] distance from the position of the station on the horizontal plane
 	inline constexpr double RADIUS_UP = 0.35;// [m] up
-	inline constexpr double RADIUS_DOWN = 0.7;// [m] down
+	inline constexpr double RADIUS_DOWN = 1.2;// [m] down (from the aft work station, y = 2.95, the eye can go down to the panels A12 to A14 of the lower aft wall, y = 1.78 to 2.07, and look at them nearly straight)
 	inline constexpr double MAX_STEP = 0.1;// [s] longest time step used
 
 	/**
