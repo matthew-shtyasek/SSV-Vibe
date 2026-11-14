@@ -37,9 +37,9 @@ namespace vc
 	// flight deck" shows three panels in a row there, A12, A13 and A14, with A11 on the starboard wall and A15 on the port wall. Facing aft the left is the starboard side, so A14 is the port one of the three.
 	// The pyro section is in the right half of the panel (COM, appendix A, the layout of A14: the toggles to the left, the PYRO PORT RMS section to the right, facing the panel), which is the port edge.
 	// The wall texture (stsvc02.dds, the wall of the group 081_cockpit: u = 0.4430 - 0.1835 x, v = 0.593 + 0.1829 (2.109 - y) for the vertical wall at z = 12.476, from y = 1.584 to 2.109) already carries two big
-	// panels with a black cover: the port one has its cover at x from -0.88 to -0.62 and y from 1.80 to 1.98, and this panel (0.262 x 0.178 m) is laid over the cover. It stands 14 mm in front of the wall.
+	// panels with a black cover: the port one has its cover at x from -0.88 to -0.62 and y from 1.80 to 1.98, and this panel (0.262 x 0.178 m) is laid over the cover. It stands 2 mm in front of the wall (the wall is at z = 12.476).
 	// The mesh lies in the plane z = 0 (facing forward); its origin is the corner with the lowest x (the texture starts at the highest x, at the left of a crew member who faces aft).
-	constexpr VECTOR3 OFFSET_PANEL = {-0.88, 1.80, 12.49};
+	constexpr VECTOR3 OFFSET_PANEL = {-0.88, 1.80, 12.478};
 	constexpr double PANEL_W = 0.2618, PANEL_H = 0.1783;// [m]
 	constexpr double LEVER_Y = 0.0921, LEVER_Z = 0.0035;// [m] the axis of the levers: over the plane of the panel
 	constexpr double LEVER_X[6] = {0.2310, 0.1887, 0.1463, 0.1040, 0.0616, 0.0193};

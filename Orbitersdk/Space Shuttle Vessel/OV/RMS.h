@@ -133,6 +133,12 @@ public:
 	bool Movable() const;
 
 	/**
+	 * True if the arm is out of the way of the payload bay doors: rolled in by the MPM and in the stowed position of the joints (or gone with the jettison).
+	 * PDRS Overview Workbook, section 3: "Prior to closing the payload bay doors, the manipulator arm must be repositioned to its stowed position, or else it interferes with the closing of the payload bay doors".
+	 */
+	bool ClearOfPayloadBayDoors() const;
+
+	/**
 	 * The software of the GPC that runs the computer supported modes registers its logic here. The arm sends the data of the MCIU
 	 * to the software and gets the commands of rate of the joints through the mailbox (the bus).
 	 */

@@ -84,6 +84,7 @@ Date         Developer
 ********************************************/
 #include "PayloadBay.h"
 #include "Atlantis.h"
+#include "RMS.h"
 #include "ExternalLight.h"
 #include "Atlantis_vc_defs.h"
 #include "ParameterValues.h"
@@ -310,12 +311,14 @@ constexpr double PLBD_BULKHEAD_LATCH_OPERATING_SPEED = 1.0 / (60.0 - 1.0);// Ope
 
 // What is in the way of a closing door: both radiators out ("PBD's cannot be closed with both radiators deployed, but can be closed with one radiator stowed (one deployed) if payload does not interfere
 // with radiators", JSC-12770 vol. 10C 5.3; USA006021 5.4: the radiators must be stowed and latched before the doors are closed), the Ku-band antenna that is not stowed (Ku-band Workbook 9.2: the antenna
-// interferes with closing the doors). The door has no interlock: it meets the part and the torque limiter of the drive slips (the drive has 1070 in-lb, 648 are needed) and the sequence stops.
+// interferes with closing the doors), the arm of the manipulator that is not rolled in and stowed (PDRS Overview Workbook 3: "Prior to closing the payload bay doors, the manipulator arm must be repositioned
+// to its stowed position, or else it interferes with the closing of the payload bay doors"). The door has no interlock: it meets the part and the torque limiter of the drive slips (the drive has 1070 in-lb, 648 are needed) and the sequence stops.
 // The positions of the contact (the door position: 0 closed, 1 open) are estimated from the geometry [E]: the forward radiators stand 35.5 deg from the open door, the antenna is over the starboard sill.
 constexpr double RAD_STOWED_POS = 0.03;// a radiator below this position is stowed (the latches move it only to 0.02)
 constexpr double DOOR_RADIATOR_CONTACT_POS = 0.5;// [E]
 constexpr double KU_STOWED_POS = 0.03;
 constexpr double DOOR_KU_CONTACT_POS = 0.35;// [E]
+constexpr double DOOR_ARM_CONTACT_POS = 0.5;// [E] the arm in its working position stands over the bay and meets the door on the way (the position is not in the documents)
 constexpr double RAD_OPERATING_SPEED = 1.0 / 100.0;// Deployment/stowing speed of radiators (single motor) [1/s]
 constexpr double RADLATCH_OPERATING_SPEED = 1.0 / 60.0;// Release/engaging speed of radiator latches (single motor) [1/s]
 
@@ -1159,6 +1162,9 @@ void PayloadBay::OnPostStep( double simt, double simdt, double mjd )
 	posplbd_latch_blkd_stbd_fwd = range( 0.0, posplbd_latch_blkd_stbd_fwd + (simdt * PLBD_BULKHEAD_LATCH_OPERATING_SPEED * (BULKHEAD_ACTUATOR_STBD_FORWARD_MOTOR_1_PWR.GetVoltage() + BULKHEAD_ACTUATOR_STBD_FORWARD_MOTOR_2_PWR.GetVoltage())), 1.0 );
 	posplbd_latch_blkd_stbd_aft = range( 0.0, posplbd_latch_blkd_stbd_aft + (simdt * PLBD_BULKHEAD_LATCH_OPERATING_SPEED * (BULKHEAD_ACTUATOR_STBD_AFT_MOTOR_1_PWR.GetVoltage() + BULKHEAD_ACTUATOR_STBD_AFT_MOTOR_2_PWR.GetVoltage())), 1.0 );
 
+	const RMS* pArm = STS()->GetRMS();
+	const bool armInTheWay = (pArm != NULL) && !pArm->ClearOfPayloadBayDoors();
+
 	if ((posplbd_port != 0.0) || ((posplbd_latch_blkd_port_fwd > 0.5) && (posplbd_latch_blkd_port_aft > 0.5) && (posplbd_latch_cl_1_4 > 0.5) && (posplbd_latch_cl_5_8 > 0.5) && (posplbd_latch_cl_9_12 > 0.5) && (posplbd_latch_cl_13_16 > 0.5)))// only run if free or latches open enough
 	{
 		double range_min = 0.0;
@@ -1179,6 +1185,7 @@ void PayloadBay::OnPostStep( double simt, double simdt, double mjd )
 
 		// both radiators out stop the closing door (a door that is already past the contact stays where it is)
 		if ((posradiator_port > RAD_STOWED_POS) && (posradiator_stbd > RAD_STOWED_POS)) range_min = max( range_min, min( posplbd_port, DOOR_RADIATOR_CONTACT_POS ) );
+		if (armInTheWay) range_min = max( range_min, min( posplbd_port, DOOR_ARM_CONTACT_POS ) );
 		posplbd_port = range( range_min, posplbd_port + (simdt * PLBD_OPERATING_SPEED * (PORT_DOOR_POWER_DRIVE_UNIT_MOTOR_1_PWR.GetVoltage() + PORT_DOOR_POWER_DRIVE_UNIT_MOTOR_2_PWR.GetVoltage()) * gravity_lock), range_max );
 		SetPayloadBayDoorPosition( 0, posplbd_port );
 	}
@@ -1193,6 +1200,7 @@ void PayloadBay::OnPostStep( double simt, double simdt, double mjd )
 		// both radiators out or the antenna out stop the closing door
 		if ((posradiator_port > RAD_STOWED_POS) && (posradiator_stbd > RAD_STOWED_POS)) range_min = max( range_min, min( posplbd_stbd, DOOR_RADIATOR_CONTACT_POS ) );
 		if (poskuband > KU_STOWED_POS) range_min = max( range_min, min( posplbd_stbd, DOOR_KU_CONTACT_POS ) );
+		if (armInTheWay) range_min = max( range_min, min( posplbd_stbd, DOOR_ARM_CONTACT_POS ) );
 		posplbd_stbd = range( range_min, posplbd_stbd + (simdt * PLBD_OPERATING_SPEED * (STARBOARD_DOOR_POWER_DRIVE_UNIT_MOTOR_1_PWR.GetVoltage() + STARBOARD_DOOR_POWER_DRIVE_UNIT_MOTOR_2_PWR.GetVoltage()) * gravity_lock), 1.0 );
 		SetPayloadBayDoorPosition( 1, posplbd_stbd );
 	}

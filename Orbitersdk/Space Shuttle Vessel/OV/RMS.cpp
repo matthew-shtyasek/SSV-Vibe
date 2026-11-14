@@ -1745,6 +1745,11 @@ void RMS::OnDetach( void )
 	return;
 }
 
+bool RMS::ClearOfPayloadBayDoors( void ) const
+{
+	return jettisoned || ((Rollout == 0.0) && ArmStowed());
+}
+
 bool RMS::ArmStowed( void ) const
 {
 	if(!Eq(joint_angle[SHOULDER_YAW], 0.0, MRL_MAX_ANGLE_ERROR)) return false;
