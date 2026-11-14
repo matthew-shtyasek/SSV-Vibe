@@ -47,7 +47,7 @@ PANEL_Z = WALL_Z + 0.002
 # the side strips: the wall mesh (VC.msh, group 081_cockpit) is a trapezoid, the edge goes from x = 1.36 at y = 1.584 to x = 1.046 at y = 2.109 (starboard) and from -1.365 to -1.051 (port)
 EDGE_STBD = ((1.584, 1.36), (2.109, 1.046))
 EDGE_PORT = ((1.584, -1.365), (2.109, -1.051))
-STRIP_Y = (1.59, 2.095)  # [m] the lower and the upper edge of the strips (the wall is from 1.584 to 2.109)
+STRIP_Y = (1.59, ROW_Y + PANEL_H)  # [m] the lower edge of the strips (the wall is from 1.584) and the upper edge: the same as the top of the row of the panels
 STRIP_ROWS = 10
 STRIP_INSET = 0.01  # [m] the edge of the strip stays inside the edge of the wall
 STRIPS = {
