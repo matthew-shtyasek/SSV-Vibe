@@ -35,16 +35,16 @@ namespace vc
 {
 	const static char* MESHNAME_PANEL = "SSV\\OV\\panelA14";
 	// The place: the lower part of the aft wall of the flight deck, under the sloped desk of the panels A6 to A8. JSC-12770 vol. 12 (Crew Systems), figure 2.2-3 "equipment and location codes on the aft
-	// flight deck" shows three panels in a row there, A12, A13 and A14, directly under A6, A7 and A8 with the same width, and the numbering of the aft surface (left to right facing it) puts A14 on the port side.
-	// A6U, A7U and A8A2 of the cabin mesh are 0.52 m wide (A8 from x = -0.79 to -0.27), so A14 is 0.52 m wide from x = -0.79 to -0.27; its height is that of the diagram of the Crew Operations Manual (appendix A,
-	// A-52; 800 x 450 units), 0.2925 m, the lower edge at y = 1.78 where the lockers begin on the wall texture (stsvc02.dds, the wall of the group 081_cockpit: u = 0.4430 - 0.1835 x, v = 0.593 + 0.1829 (2.109 - y)
-	// for the vertical wall at z = 12.476, from y = 1.584 to 2.109). The panel stands 2 mm in front of the wall. On the diagram the PYRO section is in the lower right, the toggles of the heaters and of
-	// the RCS jets to the left, facing the panel.
+	// flight deck" shows three panels in a row there, A12, A13 and A14, and the numbering of the aft surface (left to right facing it) puts A14 on the port side. The wall texture (stsvc02.dds, the wall of the
+	// group 081_cockpit: u = 0.4430 - 0.1835 x, v = 0.593 + 0.1829 (2.109 - y) for the vertical wall at z = 12.476, from y = 1.584 to 2.109) has painted panels in the block between x = -0.90 and 0.90, so
+	// the three panels fill that block (see PanelAftStatic.cpp): A14 is 0.595 m wide from x = -0.9 to -0.305 and 0.30 m high, the lower edge at y = 1.78 where the lockers begin; the diagram of the Crew
+	// Operations Manual (appendix A, A-52) keeps its proportions in the middle of the texture. The panel stands 2 mm in front of the wall. On the diagram the PYRO section is in the lower right, the
+	// toggles of the heaters and of the RCS jets to the left, facing the panel.
 	// The mesh lies in the plane z = 0 (facing forward); its origin is the corner with the lowest x (the texture starts at the highest x, at the left of a crew member who faces aft).
-	constexpr VECTOR3 OFFSET_PANEL = {-0.79, 1.78, 12.478};
-	constexpr double PANEL_W = 0.52, PANEL_H = 0.2925;// [m]
-	constexpr double LEVER_Y = 0.0755, LEVER_Z = 0.0035;// [m] the axis of the levers (the row PORT RMS of the diagram): over the plane of the panel
-	constexpr double LEVER_X[6] = {0.2548, 0.2226, 0.1908, 0.1570, 0.1243, 0.0822};// the toggles of the row PORT RMS of the diagram
+	constexpr VECTOR3 OFFSET_PANEL = {-0.90, 1.78, 12.478};
+	constexpr double PANEL_W = 0.595, PANEL_H = 0.30;// [m]
+	constexpr double LEVER_Y = 0.0774, LEVER_Z = 0.0035;// [m] the axis of the levers (the row PORT RMS of the diagram): over the plane of the panel
+	constexpr double LEVER_X[6] = {0.2922, 0.2591, 0.2266, 0.1920, 0.1584, 0.1153};// the toggles of the row PORT RMS of the diagram
 
 
 	PanelA14::PanelA14( Atlantis* _sts ):AtlantisPanel( _sts, "A14" )

@@ -1,9 +1,16 @@
-"""Makes the meshes and the textures of the panels of the lower aft wall of the flight deck (A12, A13, A14) from the panel diagrams of the Crew Operations Manual
-(USA007587 Rev. A, appendix A, pages A-51 and A-52 = pages 1073 and 1074 of docs\\apu\\COM.pdf).
+"""Makes the meshes and the textures of the panels of the lower aft wall of the flight deck (A11, A12, A13, A14, A15) from the panel diagrams of the Crew Operations Manual
+(USA007587 Rev. A, appendix A: A11 on page A-49 = page 1071 of docs\\apu\\COM.pdf, A12 and A13 on A-51 = 1073, A14 on A-52 = 1074, A15 (OV-104) on A-53 = 1075).
 
 The texture of a panel is the diagram turned to the tones of the wall texture (stsvc02.dds): the face is the dark grey of the wall, the lines and the lettering the light grey of its paint.
-The mesh is a plane of the size of the panel, facing forward (z = 0), its origin the corner with the lowest x (the diagram is seen by a crew member who faces aft, so the left of the diagram
-is the starboard side, the highest x). A14 gets its six levers (the PYRO PORT RMS row) on the positions of the toggles of the diagram; they are copied from the mesh of the levers of the first version.
+
+A12, A13, A14: a plane facing forward (z = 0), the origin at the corner with the lowest x (the diagram is seen by a crew member who faces aft, so the left of the diagram is the starboard
+side, the highest x). The three panels fill the block of the wall that the wall texture has painted panels in (x from -0.90 to 0.90, y from 1.78 to 2.08); the diagram keeps its proportions
+in the middle of the texture and the margins are the face of the panel. A14 gets its six levers (the PYRO PORT RMS row) on the positions of the toggles of the diagram; they are copied from
+the mesh of the levers of the first version.
+
+A11 and A15: the side strips of the wall (between the block of the panels and the slanted edge of the wall, which is the trapezoid of the wall mesh), drawn in the plane of the wall with the
+vertices on the real coordinates. In the real cabin the panels are on the side walls and turn around the corner, so the diagram is made narrower toward the edge of the wall (the texture is
+squeezed in the x direction in the same way for every row), which is the foreshortening of a panel that goes around the corner.
 
 Usage: python -I tools\\gen-aft-panels.py [path to pdftoppm.exe]
 The numbers that the code needs (the place of the panels and of the levers) are printed at the end."""
@@ -17,20 +24,38 @@ pdftoppm = sys.argv[1] if len(sys.argv) > 1 else r"F:\Program Files\MiKTeX\mikte
 DPI = 300
 K = DPI / 130.0  # the boxes below were read on pages rendered at 130 dpi
 
-PANEL_W, PANEL_H = 0.52, 0.2925  # [m] the three panels have the same size on the diagrams (800 x 450 units); the width is that of A6U, A7U and A8A2 of the cabin mesh (0.52 m), under which they stand
-TEX_W, TEX_H = 1024, 576
+BLOCK_HALF_WIDTH = 0.90  # [m] the block of the wall that has the painted panels (the seams of the lockers are at +0.89 and -0.90)
+GAP = 0.0075  # [m] between the panels of the row
+PANEL_W = (2.0 * BLOCK_HALF_WIDTH - 2.0 * GAP) / 3.0  # [m]
+PANEL_H = 0.30  # [m]
+ROW_Y = 1.78  # [m] the lower edge: where the lockers (A16, A17) begin on the wall texture
+TEX_W = 1024
+TEX_H = int(round(TEX_W * PANEL_H / PANEL_W))
 FACE = np.array([77.0, 79.0, 80.0])  # B, G, R of the face (the wall texture: (80, 79, 77) at the cover of the pyro section)
 INK = np.array([196.0, 202.0, 204.0])  # B, G, R of the lines and the lettering
 INK_GAIN = 2.0  # the thin lines of the diagram lose strength when the diagram is made smaller
 
-PANELS = {
-    # name: (page, box on the page at 130 dpi: left, top, right, bottom, place: x of the lowest x corner and y of the lower edge on the wall, z in front of the wall z = 12.476)
-    "A12": (1073, (163, 130, 970, 578), (0.262, 1.78)),
-    "A13": (1073, (163, 672, 970, 1100), (-0.263, 1.78)),
-    "A14": (1074, (165, 133, 968, 585), (-0.790, 1.78)),
+ROW = {
+    # name: (page, box on the page at 130 dpi: left, top, right, bottom, x of the lowest x corner)
+    "A12": (1073, (163, 130, 970, 578), BLOCK_HALF_WIDTH - PANEL_W),
+    "A13": (1073, (163, 672, 970, 1100), -PANEL_W / 2.0),
+    "A14": (1074, (165, 133, 968, 585), -BLOCK_HALF_WIDTH),
 }
 WALL_Z = 12.476
 PANEL_Z = WALL_Z + 0.002
+
+# the side strips: the wall mesh (VC.msh, group 081_cockpit) is a trapezoid, the edge goes from x = 1.36 at y = 1.584 to x = 1.046 at y = 2.109 (starboard) and from -1.365 to -1.051 (port)
+EDGE_STBD = ((1.584, 1.36), (2.109, 1.046))
+EDGE_PORT = ((1.584, -1.365), (2.109, -1.051))
+STRIP_Y = (1.59, 2.095)  # [m] the lower and the upper edge of the strips (the wall is from 1.584 to 2.109)
+STRIP_ROWS = 10
+STRIP_INSET = 0.01  # [m] the edge of the strip stays inside the edge of the wall
+STRIPS = {
+    # name: (page, box at 130 dpi, side)
+    "A11": (1071, (400, 622, 752, 1058), "stbd"),
+    "A15": (1075, (160, 128, 975, 1210), "port"),
+}
+STRIP_TEX_W = 768
 
 # the toggles of the row PORT RMS on the diagram A14, in the fractions of the width (from the left, the starboard side) and of the height (from the top) of the diagram
 A14_LEVERS_FX = [0.510, 0.572, 0.633, 0.698, 0.761, 0.842]
@@ -45,14 +70,20 @@ def render(page):
     return Image.open(os.path.join(d, f)).convert("L")
 
 
-def tone(crop):
-    crop = crop.resize((TEX_W, TEX_H), Image.LANCZOS)
-    ink = 1.0 - np.asarray(crop, dtype=float) / 255.0
+def tone(diagram, w, h, margin_fill=True):
+    """the diagram in the tones of the wall; the texture is w x h, the diagram keeps its proportions in the middle (the margins are the face)"""
+    dw, dh = diagram.size
+    scale = min(w / dw, h / dh)
+    nw, nh = int(round(dw * scale)), int(round(dh * scale))
+    small = diagram.resize((nw, nh), Image.LANCZOS)
+    canvas = Image.new("L", (w, h), 255)
+    canvas.paste(small, ((w - nw) // 2, (h - nh) // 2))
+    ink = 1.0 - np.asarray(canvas, dtype=float) / 255.0
     t = np.clip(ink * INK_GAIN, 0.0, 1.0)
     out = FACE[None, None, :] + t[:, :, None] * (INK - FACE)[None, None, :]
-    out += np.random.default_rng(12).normal(0.0, 1.6, (TEX_H, TEX_W, 1))
+    out += np.random.default_rng(12).normal(0.0, 1.6, (h, w, 1))
     out = np.clip(out, 0, 255).astype(np.uint8)
-    return np.dstack([out, np.full((TEX_H, TEX_W, 1), 255, np.uint8)])  # BGRA
+    return np.dstack([out, np.full((h, w, 1), 255, np.uint8)]), ((w - nw) / 2.0 / w, nw / w)  # BGRA, (the left margin, the width of the diagram) as the fractions of the texture
 
 
 def write_dds(path, bgra):
@@ -60,7 +91,7 @@ def write_dds(path, bgra):
     hdr = bytearray(128)
     hdr[0:4] = b"DDS "
     hdr[4:8] = (124).to_bytes(4, "little")
-    hdr[8:12] = (0x1007 | 0x8).to_bytes(4, "little")  # caps, height, width, pixelformat, pitch
+    hdr[8:12] = (0x100F).to_bytes(4, "little")  # caps, height, width, pitch, pixelformat
     hdr[12:16] = h.to_bytes(4, "little")
     hdr[16:20] = w.to_bytes(4, "little")
     hdr[20:24] = (w * 4).to_bytes(4, "little")
@@ -79,16 +110,49 @@ def fmt(v):
     return ("%.6f" % v).rstrip("0").rstrip(".") if abs(v) > 1e-9 else "0"
 
 
-MATERIALS = None  # the text of the materials of the first version of the mesh of A14
-
-
 def plane_group(w, h):
     return ("LABEL panel\nMATERIAL 1\nTEXTURE 1\nGEOM 4 2\n"
             "%s %s 0 0 0 1 0 0\n0 %s 0 0 0 1 1 0\n%s 0 0 0 0 1 0 1\n0 0 0 0 0 1 1 1\n0 1 2\n1 3 2\n" % (fmt(w), fmt(h), fmt(h), fmt(w)))
 
 
+def strip_group(side):
+    """the strip between the block of the panels and the edge of the wall: rows of two vertices (the edge and the inner side) with the texture squeezed row by row"""
+    (y0, x0), (y1, x1) = EDGE_STBD if side == "stbd" else EDGE_PORT
+    sign = 1.0 if side == "stbd" else -1.0
+    verts = []
+    for k in range(STRIP_ROWS + 1):
+        y = STRIP_Y[0] + (STRIP_Y[1] - STRIP_Y[0]) * k / STRIP_ROWS
+        edge = x0 + (x1 - x0) * (y - y0) / (y1 - y0)
+        edge -= sign * STRIP_INSET
+        v = (STRIP_Y[1] - y) / (STRIP_Y[1] - STRIP_Y[0])
+        inner = sign * BLOCK_HALF_WIDTH
+        # starboard: the left of the diagram (u = 0) is the edge of the wall; port: the left is the inner side
+        if side == "stbd":
+            verts.append((edge, y, 0.0, v))
+            verts.append((inner, y, 1.0, v))
+        else:
+            verts.append((inner, y, 0.0, v))
+            verts.append((edge, y, 1.0, v))
+    tris = []
+    for k in range(STRIP_ROWS):
+        a, b, c, d = 2 * k, 2 * k + 1, 2 * k + 2, 2 * k + 3  # a, b the upper row (a at the lower x for port, the edge for starboard), c, d the lower row
+        tris += [(a, b, c), (b, d, c)]
+    # the winding that faces forward (the normal is +z): the same as of the planes
+    fixed = []
+    for (i, j, k) in tris:
+        p, q, r = verts[i], verts[j], verts[k]
+        n = (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+        fixed.append((i, j, k) if n > 0 else (i, k, j))
+    text = "LABEL panel\nMATERIAL 1\nTEXTURE 1\nGEOM %d %d\n" % (len(verts), len(fixed))
+    for (x, y, u, v) in verts:
+        text += "%s %s 0 0 0 1 %s %s\n" % (fmt(x), fmt(y), fmt(u), fmt(v))
+    for (i, j, k) in fixed:
+        text += "%d %d %d\n" % (i, j, k)
+    return text
+
+
 def split_lever_groups(text):
-    """the groups L1..L6 of the first version of the mesh of A14: label -> lines of the group"""
+    """the groups L1..L6 of the mesh of A14: label -> (head lines, vertex fields, triangle lines)"""
     lines = text.replace("\r\n", "\n").split("\n")
     groups, i = {}, 0
     while i < len(lines):
@@ -107,29 +171,41 @@ def split_lever_groups(text):
     return groups, mats
 
 
+def write_mesh(path, body):
+    open(path, "wb").write(body.replace("\n", "\r\n").encode("latin-1"))
+
+
 def main():
     mesh_dir = os.path.join(root, "Meshes", "SSV", "OV")
     tex_dir = os.path.join(root, "Textures", "SSV", "OV")
     old = open(os.path.join(mesh_dir, "panelA14.msh"), "rb").read().decode("latin-1")
     levers, mats = split_lever_groups(old)
     pages = {}
-    print("panel   x(lowest)   y(lower edge)   z")
-    for name, (page, box, (px, py)) in PANELS.items():
+
+    def page_crop(page, box):
         if page not in pages:
             pages[page] = render(page)
-        crop = pages[page].crop(tuple(int(v * K) for v in box))
-        write_dds(os.path.join(tex_dir, "panel%s.dds" % name), tone(crop))
+        return pages[page].crop(tuple(int(v * K) for v in box))
+
+    print("panel   x(lowest)   y(lower edge)   z")
+    for name, (page, box, px) in ROW.items():
+        bgra, (margin, dwidth) = tone(page_crop(page, box), TEX_W, TEX_H)
+        write_dds(os.path.join(tex_dir, "panel%s.dds" % name), bgra)
         body = "MSHX1\nGROUPS %d\n" % (7 if name == "A14" else 1)
         body += plane_group(PANEL_W, PANEL_H)
         textures = "TEXTURES 1\nSSV\\OV\\panel%s.dds\n" % name
         if name == "A14":
             textures = "TEXTURES 2\nSSV\\OV\\panelA14.dds\nSSV\\OV\\panelC3.dds\n"
             cy = PANEL_H * (1.0 - A14_LEVERS_FY)
+            xs_axis = []
             for i in range(6):
                 head, verts, tris = levers["L%d" % (i + 1)]
+                u = margin + A14_LEVERS_FX[i] * dwidth  # on the texture, from the left (the starboard side)
+                x_axis = PANEL_W * (1.0 - u)
+                xs_axis.append(round(x_axis, 4))
                 xs = [float(v[0]) for v in verts]
                 ys = [float(v[1]) for v in verts]
-                dx = PANEL_W * (1.0 - A14_LEVERS_FX[i]) - (min(xs) + max(xs)) / 2.0
+                dx = x_axis - (min(xs) + max(xs)) / 2.0
                 dy = cy - ((min(ys) + max(ys)) / 2.0 + LEVER_AXIS_ABOVE_CENTER)
                 body += "\n".join(head) + "\n"
                 for v in verts:
@@ -138,10 +214,19 @@ def main():
                     v[1] = fmt(float(v[1]) + dy)
                     body += " ".join(v) + "\n"
                 body += "\n".join(tris) + "\n"
-            print("A14 levers: x = %s, y = %s (from the lower edge of the panel), the axis z = 0.0035" % ([round(PANEL_W * (1.0 - fx), 4) for fx in A14_LEVERS_FX], round(cy, 4)))
+            print("A14 levers: x = %s, y = %s (from the lower edge of the panel), the axis z = 0.0035; the panel is %.4f x %.4f m" % (xs_axis, round(cy, 4), PANEL_W, PANEL_H))
         body += mats + textures
-        open(os.path.join(mesh_dir, "panel%s.msh" % name), "wb").write(body.replace("\n", "\r\n").encode("latin-1"))
-        print("%s   %.3f   %.3f   %.3f" % (name, px, py, PANEL_Z))
+        write_mesh(os.path.join(mesh_dir, "panel%s.msh" % name), body)
+        print("%s   %.4f   %.3f   %.3f" % (name, px, ROW_Y, PANEL_Z))
+
+    for name, (page, box, side) in STRIPS.items():
+        crop = page_crop(page, box)
+        h = int(round(STRIP_TEX_W * crop.size[1] / crop.size[0]))
+        bgra, _ = tone(crop, STRIP_TEX_W, h)
+        write_dds(os.path.join(tex_dir, "panel%s.dds" % name), bgra)
+        body = "MSHX1\nGROUPS 1\n" + strip_group(side) + mats + "TEXTURES 1\nSSV\\OV\\panel%s.dds\n" % name
+        write_mesh(os.path.join(mesh_dir, "panel%s.msh" % name), body)
+        print("%s   strip on the %s side, the vertices are on the wall coordinates (offset 0, 0, %.3f)" % (name, side, PANEL_Z))
 
 
 if __name__ == "__main__":

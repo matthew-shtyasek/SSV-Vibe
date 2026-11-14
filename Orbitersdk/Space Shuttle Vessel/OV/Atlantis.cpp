@@ -6994,10 +6994,12 @@ void Atlantis::CreatePanels( void )
 		pgAft->AddPanel( new vc::PanelA8A2( this ) );
 	}
 
-	// the lower aft wall: A12, A13, A14 (the jettison of the port RMS is operated, the others are only to be seen)
+	// the lower aft wall: A11 to A15 (the jettison of the port RMS on A14 is operated, the others are only to be seen)
+	pgAft->AddPanel( new vc::PanelAftStatic( this, vc::AftWallPanel::A11 ) );
 	pgAft->AddPanel( new vc::PanelAftStatic( this, vc::AftWallPanel::A12 ) );
 	pgAft->AddPanel( new vc::PanelAftStatic( this, vc::AftWallPanel::A13 ) );
 	pgAft->AddPanel( new vc::PanelA14( this ) );
+	pgAft->AddPanel( new vc::PanelAftStatic( this, vc::AftWallPanel::A15 ) );
 
 	//// Right
 	// R10

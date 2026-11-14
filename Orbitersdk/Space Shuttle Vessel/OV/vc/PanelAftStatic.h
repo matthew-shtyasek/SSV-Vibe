@@ -1,6 +1,6 @@
 /****************************************************************************
   This file is part of Space Shuttle Vessel
-  The panels of the lower aft wall of the flight deck that are only to be seen (A12 and A13): no controls, the switches of the diagram are not operated
+  The panels of the lower aft wall of the flight deck that are only to be seen (A11, A12, A13 and A15): no controls, the switches of the diagram are not operated
 
   Space Shuttle Vessel is free software; you can redistribute it and/or
   modify it under the terms of the GNU General Public License as published by
@@ -31,8 +31,10 @@ namespace vc
 {
 	enum class AftWallPanel
 	{
+		A11,// starboard strip of the wall: cryo tank 4/5 heaters, MS COMM and DC utility power connectors
 		A12,// APU, hydraulic and tank/fuel line heaters, hydraulic circulation pumps
-		A13// GPS, orbiter-to-shuttle audio
+		A13,// GPS, orbiter-to-shuttle audio
+		A15// port strip of the wall (OV-104): pallet cryo tank heaters, circuit breakers, PS COMM and utility power connectors
 	};
 
 

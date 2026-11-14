@@ -1,6 +1,6 @@
 /****************************************************************************
   This file is part of Space Shuttle Vessel
-  The panels of the lower aft wall that are only to be seen (A12 and A13), see PanelAftStatic.h
+  The panels of the lower aft wall that are only to be seen (A11, A12, A13 and A15), see PanelAftStatic.h
 
   Space Shuttle Vessel is free software; you can redistribute it and/or
   modify it under the terms of the GNU General Public License as published by
@@ -25,10 +25,12 @@
 
 namespace vc
 {
-	// The row of the panels under the sloped desk of A6 to A8: A12, A13 and A14 from the starboard side to the port side. Figure 2.2-3 of JSC-12770 vol. 12 (the aft flight deck with the location codes) shows them
-	// directly under A6, A7 and A8 with the same width (and the numbering of the aft surface, left to right facing it, gives the order), so they have the width and the place of those panels in the cabin mesh:
-	// 0.52 m, A12 from x = 0.262 to 0.79, A13 from -0.263 to 0.256, A14 from -0.79 to -0.27 (see PanelA14.cpp). The height is that of the diagrams of the Crew Operations Manual, appendix A (A-51, A-52), which
-	// are 800 x 450 units: 0.2925 m. The lower edge is at y = 1.78, where the lockers (A16, A17) begin on the wall texture. The wall is at z = 12.476, the panels stand 2 mm in front of it.
+	// The row of the panels under the sloped desk of A6 to A8: A12, A13 and A14 from the starboard side to the port side (the numbering of the aft surface, left to right facing it, and figure 2.2-3 of
+	// JSC-12770 vol. 12, the aft flight deck with the location codes). The wall texture (stsvc02.dds) has painted panels in the block between x = -0.90 and 0.90 (the seams of the lockers), so the three
+	// panels fill that block, each 0.595 m wide (the diagram keeps its proportions in the middle of the texture, the margins are the face) and 0.30 m high, the lower edge at y = 1.78 where the lockers
+	// (A16, A17) begin: A12 from x = 0.305 to 0.9, A13 from -0.2975 to 0.2975, A14 from -0.9 to -0.305 (see PanelA14.cpp), the gaps 7.5 mm. The wall is at z = 12.476, the panels stand 2 mm in front of it.
+	// A11 (starboard) and A15 (port) are the strips of the wall between that block and the slanted edge of the wall; in the cabin they are on the side walls and turn around the corner, so their
+	// meshes are polygons in the plane of the wall (with the vertices on the coordinates of the wall, the offset is only the distance from the wall) and the diagram is squeezed toward the edge.
 	// The meshes are made by tools\gen-aft-panels.py.
 	struct AftWallPanelData
 	{
@@ -38,8 +40,10 @@ namespace vc
 	};
 
 	constexpr AftWallPanelData AFT_WALL_PANELS[] = {
-		{"A12", "SSV\\OV\\panelA12", {0.262, 1.78, 12.478}},
-		{"A13", "SSV\\OV\\panelA13", {-0.263, 1.78, 12.478}}
+		{"A11", "SSV\\OV\\panelA11", {0.0, 0.0, 12.478}},
+		{"A12", "SSV\\OV\\panelA12", {0.305, 1.78, 12.478}},
+		{"A13", "SSV\\OV\\panelA13", {-0.2975, 1.78, 12.478}},
+		{"A15", "SSV\\OV\\panelA15", {0.0, 0.0, 12.478}}
 	};
 
 
