@@ -29,8 +29,9 @@ namespace vc
 	// JSC-12770 vol. 12, the aft flight deck with the location codes). The wall texture (stsvc02.dds) has painted panels in the block between x = -0.90 and 0.90 (the seams of the lockers), so the three
 	// panels fill that block, each 0.595 m wide (the diagram keeps its proportions in the middle of the texture, the margins are the face) and 0.30 m high, the lower edge at y = 1.78 where the lockers
 	// (A16, A17) begin: A12 from x = 0.305 to 0.9, A13 from -0.2975 to 0.2975, A14 from -0.9 to -0.305 (see PanelA14.cpp), the gaps 7.5 mm. The wall is at z = 12.476, the panels stand 2 mm in front of it.
-	// A11 (starboard) and A15 (port) are the strips of the wall between that block and the slanted edge of the wall; in the cabin they are on the side walls and turn around the corner, so their
-	// meshes are polygons in the plane of the wall (with the vertices on the coordinates of the wall, the offset is only the distance from the wall) and the diagram is squeezed toward the edge.
+	// A11 (starboard) and A15 (port) are on the side walls of the cabin. The wall mesh leans inward, its slanted edge (x 1.36 at y 1.584 to 1.046 at y 2.109, and the same on the port side) is the corner
+	// to the side wall, which goes forward from it along z. The diagram is a flat sheet on that plane, with its proportions, from the aft corner forward; the strip of the aft wall between the block and the
+	// corner is covered by a plain face (the wall texture has painted bits of a panel there). The vertices are on the coordinates of the wall, the offset is only the distance from the wall.
 	// The meshes are made by tools\gen-aft-panels.py.
 	struct AftWallPanelData
 	{
