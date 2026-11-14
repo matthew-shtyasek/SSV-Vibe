@@ -16,7 +16,7 @@ Usage: python -I tools\\gen-aft-panels.py [path to pdftoppm.exe]
 The numbers that the code needs (the place of the panels and of the levers) are printed at the end."""
 import subprocess, sys, os, tempfile
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw
 
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 pdf = r"H:\!SSV\docs\apu\COM.pdf"
@@ -51,9 +51,11 @@ STRIP_Y = (1.59, ROW_Y + PANEL_H)  # [m] the lower edge of the strips (the wall 
 STRIP_ROWS = 10
 STRIP_INSET = 0.01  # [m] the edge of the strip stays inside the edge of the wall
 STRIPS = {
-    # name: (page, box at 130 dpi, side)
-    "A11": (1071, (400, 622, 752, 1058), "stbd"),
-    "A15": (1075, (160, 128, 975, 1210), "port"),
+    # name: (page, box at 130 dpi, side, the inside of the outline of the diagram as a polygon, in the pixels of a copy of the crop that is 700 x 867 (A11) and 678 x 900 (A15) pixels big)
+    # The diagrams are drawn with the outline of the real panel, with the lines of the breaks (zigzags, steps, tabs) and with the sloped edge: the strips have their own edge (the edge of the wall), so only
+    # the inside of the outline is used and the outline and the marks of the breaks are not drawn (they would make wavy lines on the squeezed texture).
+    "A11": (1071, (400, 622, 752, 1058), "stbd", (700, 867), [(88, 14), (668, 14), (668, 848), (475, 848), (475, 826), (435, 826), (435, 848), (17, 848), (17, 528), (45, 528), (45, 478), (17, 478), (17, 118), (30, 118)]),
+    "A15": (1075, (160, 128, 975, 1210), "port", (678, 900), [(40, 14), (430, 14), (642, 370), (642, 415), (628, 415), (628, 462), (642, 462), (642, 688), (333, 874), (40, 874)]),
 }
 STRIP_TEX_W = 768
 
@@ -68,6 +70,15 @@ def render(page):
     subprocess.run([pdftoppm, "-f", str(page), "-l", str(page), "-r", str(DPI), "-png", pdf, os.path.join(d, "p")], check=True, stderr=subprocess.DEVNULL)
     f = [x for x in os.listdir(d) if x.endswith(".png")][0]
     return Image.open(os.path.join(d, f)).convert("L")
+
+
+def inside_only(diagram, size, polygon):
+    """white outside of the polygon (the polygon is given in the pixels of a copy of the diagram of the size `size`)"""
+    w, h = diagram.size
+    mask = Image.new("L", (w, h), 0)
+    ImageDraw.Draw(mask).polygon([(x * w / size[0], y * h / size[1]) for (x, y) in polygon], fill=255)
+    white = Image.new("L", (w, h), 255)
+    return Image.composite(diagram, white, mask)
 
 
 def tone(diagram, w, h, margin_fill=True):
@@ -219,8 +230,8 @@ def main():
         write_mesh(os.path.join(mesh_dir, "panel%s.msh" % name), body)
         print("%s   %.4f   %.3f   %.3f" % (name, px, ROW_Y, PANEL_Z))
 
-    for name, (page, box, side) in STRIPS.items():
-        crop = page_crop(page, box)
+    for name, (page, box, side, thumb, polygon) in STRIPS.items():
+        crop = inside_only(page_crop(page, box), thumb, polygon)
         h = int(round(STRIP_TEX_W * crop.size[1] / crop.size[0]))
         bgra, _ = tone(crop, STRIP_TEX_W, h)
         write_dds(os.path.join(tex_dir, "panel%s.dds" % name), bgra)
