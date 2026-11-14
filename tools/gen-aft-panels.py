@@ -9,8 +9,9 @@ in the middle of the texture and the margins are the face of the panel. A14 gets
 the mesh of the levers of the first version.
 
 A11 and A15: the strips of the aft wall between the block of the panels and the slanted edge of the wall (the trapezoid of the wall mesh), where the wall texture has painted bits of a panel. In the
-real cabin they are the flanks of the aft wall (figure 2.2-3 of JSC-12770 vol. 12 draws them foreshortened, with a slanted top). The diagram lies in the plane of the wall next to the block, squeezed in the x
-direction by one factor for all rows (the vertical lines stay vertical, there is no shear), and the slanted edge of the wall cuts its upper corner away; the rest of the strip is a plain face.
+real cabin they are the flanks of the aft wall (figure 2.2-3 of JSC-12770 vol. 12 draws them foreshortened). The diagram lies in the plane of the wall next to the block with its own proportions (no
+squeezing and no shear, the switches have the shape and almost the size of those of A12): it is as big as it can be with the lower edge at the bottom of the strip and the upper outer corner on the
+slanted edge of the wall. The rest of the strip is a plain face.
 
 Usage: python -I tools\\gen-aft-panels.py [path to pdftoppm.exe]
 The numbers that the code needs (the place of the panels and of the levers) are printed at the end."""
@@ -49,7 +50,6 @@ EDGE_STBD = ((1.584, 1.36), (2.109, 1.046))
 EDGE_PORT = ((1.584, -1.365), (2.109, -1.051))
 STRIP_Y = (1.59, ROW_Y + PANEL_H)  # [m] the lower edge of the strips (the wall is from 1.584) and the upper edge: the same as the top of the row of the panels
 STRIP_INSET = 0.01  # [m] the edge of the strip stays inside the edge of the wall
-STRIP_DIAGRAM_W = 0.21  # [m] the width of the diagram (the whole diagram, 0.49 m high, is squeezed to this width; the slanted edge of the wall cuts the upper corner)
 FACE_UV = (0.02, 0.005)  # a texel of the textures of the strips that is the face (outside of the polygon of the diagram)
 STRIPS = {
     # name: (page, box at 130 dpi, side, the inside of the outline of the diagram as a polygon, in the pixels of a copy of the crop that is 700 x 867 (A11) and 678 x 900 (A15) pixels big)
@@ -127,33 +127,37 @@ def plane_group(w, h):
             "%s %s 0 0 0 1 0 0\n0 %s 0 0 0 1 1 0\n%s 0 0 0 0 1 0 1\n0 0 0 0 0 1 1 1\n0 1 2\n1 3 2\n" % (fmt(w), fmt(h), fmt(h), fmt(w)))
 
 
-def strip_group(side):
-    """A11 / A15 on the strip of the aft wall (the plane z = 0 of the mesh): the diagram next to the block of the panels and a plain face (one texel of the face) between the diagram and the edge of the wall"""
+def strip_group(side, aspect):
+    """A11 / A15 on the strip of the aft wall (the plane z = 0 of the mesh): the diagram (aspect = height / width) next to the block of the panels, as big as the strip allows, and a plain face (one texel of the
+    face) on the rest of the strip. Returns the text of the group and the size of the diagram."""
     (y0, x0), (y1, x1) = EDGE_STBD if side == "stbd" else EDGE_PORT
     sign = 1.0 if side == "stbd" else -1.0
     slope = (x1 - x0) / (y1 - y0)  # dx/dy of the edge
     ya, yb = STRIP_Y
     inner = sign * BLOCK_HALF_WIDTH
-    outer = sign * (BLOCK_HALF_WIDTH + STRIP_DIAGRAM_W)  # the outer side of the diagram
 
     def edge_x(y):
         return x0 + slope * (y - y0) - sign * STRIP_INSET
 
-    y_cut = y0 + (outer + sign * STRIP_INSET - x0) / slope  # the height where the edge of the wall crosses the outer side of the diagram
-    y_cut = min(max(y_cut, ya), yb)
+    # the width w of the diagram: its outer upper corner (inner + sign w, ya + aspect w) is on the edge: edge_x(ya + aspect w) = inner + sign w
+    # edge_x(y) = edge_x(ya) + slope (y - ya), so sign (edge_x(ya) + slope aspect w - inner) = w  =>  w = sign (edge_x(ya) - inner) / (1 - sign slope aspect)
+    w = sign * (edge_x(ya) - inner) / (1.0 - sign * slope * aspect)
+    h = aspect * w
+    outer = inner + sign * w
+    ytop = ya + h
 
     def uv(x, y):
         # starboard: the left of the diagram (u = 0) is the highest x; port: the left is the inner side
         u = (outer - x) / (outer - inner) if side == "stbd" else (x - inner) / (outer - inner)
-        return (u, (yb - y) / (yb - ya))
+        return (u, (ytop - y) / h)
 
     verts = []  # x, y, u, v
-    for (x, y) in ((inner, ya), (outer, ya), (outer, y_cut), (edge_x(yb), yb), (inner, yb)):  # the diagram: the part of its rectangle that is inside the edge of the wall
+    for (x, y) in ((inner, ya), (outer, ya), (outer, ytop), (inner, ytop)):  # the diagram
         verts.append((x, y) + uv(x, y))
     fu, fv = FACE_UV
-    for (x, y) in ((outer, ya), (edge_x(ya), ya), (outer, y_cut)):  # the face between the diagram and the edge
+    for (x, y) in ((outer, ya), (edge_x(ya), ya), (outer, ytop), (inner, ytop), (outer, ytop), (edge_x(yb), yb), (inner, yb)):  # the face: the triangle beside the diagram and the quad over it
         verts.append((x, y, fu, fv))
-    tris = [(0, 1, 2), (0, 2, 3), (0, 3, 4), (5, 6, 7)]
+    tris = [(0, 1, 2), (0, 2, 3), (4, 5, 6), (7, 8, 9), (7, 9, 10)]
     fixed = []
     for (i, j, k) in tris:
         p, q, r = verts[i], verts[j], verts[k]
@@ -164,7 +168,7 @@ def strip_group(side):
         text += "%s %s 0 0 0 1 %s %s\n" % (fmt(x), fmt(y), fmt(u), fmt(v))
     for (i, j, k) in fixed:
         text += "%d %d %d\n" % (i, j, k)
-    return text
+    return text, w, h
 
 
 def split_lever_groups(text):
@@ -240,10 +244,10 @@ def main():
         h = int(round(STRIP_TEX_W * crop.size[1] / crop.size[0]))
         bgra, _ = tone(crop, STRIP_TEX_W, h)
         write_dds(os.path.join(tex_dir, "panel%s.dds" % name), bgra)
-        group = strip_group(side)
+        group, width, height = strip_group(side, crop.size[1] / float(crop.size[0]))
         body = "MSHX1\nGROUPS 1\n" + group + mats + "TEXTURES 1\nSSV\\OV\\panel%s.dds\n" % name
         write_mesh(os.path.join(mesh_dir, "panel%s.msh" % name), body)
-        print("%s   strip on the %s side, the vertices are on the wall coordinates (offset 0, 0, %.3f)" % (name, side, PANEL_Z))
+        print("%s   strip on the %s side, the diagram %.3f x %.3f m, the vertices are on the wall coordinates (offset 0, 0, %.3f)" % (name, side, width, height, PANEL_Z))
 
 
 if __name__ == "__main__":

@@ -31,7 +31,7 @@ namespace vc
 	// (A16, A17) begin: A12 from x = 0.305 to 0.9, A13 from -0.2975 to 0.2975, A14 from -0.9 to -0.305 (see PanelA14.cpp), the gaps 7.5 mm. The wall is at z = 12.476, the panels stand 2 mm in front of it.
 	// A11 (starboard) and A15 (port) are the strips of the wall between that block and the slanted edge of the wall (x 1.36 at y 1.584 to 1.046 at y 2.109, and the same on the port side), where the wall
 	// texture has painted bits of a panel. In the real cabin they are the flanks of the aft wall (figure 2.2-3 of JSC-12770 vol. 12 draws them foreshortened). The diagram lies in the plane of the wall next
-	// to the block, squeezed in x by one factor for all rows (no shear), the slanted edge cuts its upper corner, the rest of the strip is a plain face. The vertices are on the coordinates of the wall.
+	// to the block with its own proportions (no squeezing, no shear; 0.26 x 0.32 m, the scale of A12), its upper outer corner on the slanted edge, the rest of the strip is a plain face. The vertices are on the wall coordinates.
 	// The meshes are made by tools\gen-aft-panels.py.
 	struct AftWallPanelData
 	{
