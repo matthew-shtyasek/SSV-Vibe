@@ -17,7 +17,7 @@ pdftoppm = sys.argv[1] if len(sys.argv) > 1 else r"F:\Program Files\MiKTeX\mikte
 DPI = 300
 K = DPI / 130.0  # the boxes below were read on pages rendered at 130 dpi
 
-PANEL_W, PANEL_H = 0.445, 0.25  # [m] the three panels have the same size on the diagrams (800 x 450 units)
+PANEL_W, PANEL_H = 0.52, 0.2925  # [m] the three panels have the same size on the diagrams (800 x 450 units); the width is that of A6U, A7U and A8A2 of the cabin mesh (0.52 m), under which they stand
 TEX_W, TEX_H = 1024, 576
 FACE = np.array([77.0, 79.0, 80.0])  # B, G, R of the face (the wall texture: (80, 79, 77) at the cover of the pyro section)
 INK = np.array([196.0, 202.0, 204.0])  # B, G, R of the lines and the lettering
@@ -25,9 +25,9 @@ INK_GAIN = 2.0  # the thin lines of the diagram lose strength when the diagram i
 
 PANELS = {
     # name: (page, box on the page at 130 dpi: left, top, right, bottom, place: x of the lowest x corner and y of the lower edge on the wall, z in front of the wall z = 12.476)
-    "A12": (1073, (163, 130, 970, 578), (0.100, 1.80)),
-    "A13": (1073, (163, 672, 970, 1100), (-0.400, 1.80)),
-    "A14": (1074, (165, 133, 968, 585), (-0.900, 1.80)),
+    "A12": (1073, (163, 130, 970, 578), (0.262, 1.78)),
+    "A13": (1073, (163, 672, 970, 1100), (-0.263, 1.78)),
+    "A14": (1074, (165, 133, 968, 585), (-0.790, 1.78)),
 }
 WALL_Z = 12.476
 PANEL_Z = WALL_Z + 0.002

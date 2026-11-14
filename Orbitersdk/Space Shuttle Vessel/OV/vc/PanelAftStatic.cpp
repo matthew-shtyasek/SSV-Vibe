@@ -25,9 +25,11 @@
 
 namespace vc
 {
-	// The row of the panels under the sloped desk of A6 to A8: A12, A13 and A14 from the starboard side to the port side (JSC-12770 vol. 12, figure 2.2-3), each 0.445 x 0.25 m (the three diagrams of the Crew
-	// Operations Manual, appendix A, have the same size). A14 is the port one over the port big panel of the wall texture (see PanelA14.cpp), A13 and A12 follow it to the starboard side with the gaps of
-	// the painted panels of the wall (0.055 m). The wall is at z = 12.476, the panels stand 2 mm in front of it. The meshes are made by tools\gen-aft-panels.py.
+	// The row of the panels under the sloped desk of A6 to A8: A12, A13 and A14 from the starboard side to the port side. Figure 2.2-3 of JSC-12770 vol. 12 (the aft flight deck with the location codes) shows them
+	// directly under A6, A7 and A8 with the same width (and the numbering of the aft surface, left to right facing it, gives the order), so they have the width and the place of those panels in the cabin mesh:
+	// 0.52 m, A12 from x = 0.262 to 0.79, A13 from -0.263 to 0.256, A14 from -0.79 to -0.27 (see PanelA14.cpp). The height is that of the diagrams of the Crew Operations Manual, appendix A (A-51, A-52), which
+	// are 800 x 450 units: 0.2925 m. The lower edge is at y = 1.78, where the lockers (A16, A17) begin on the wall texture. The wall is at z = 12.476, the panels stand 2 mm in front of it.
+	// The meshes are made by tools\gen-aft-panels.py.
 	struct AftWallPanelData
 	{
 		const char* name;
@@ -36,8 +38,8 @@ namespace vc
 	};
 
 	constexpr AftWallPanelData AFT_WALL_PANELS[] = {
-		{"A12", "SSV\\OV\\panelA12", {0.100, 1.80, 12.478}},
-		{"A13", "SSV\\OV\\panelA13", {-0.400, 1.80, 12.478}}
+		{"A12", "SSV\\OV\\panelA12", {0.262, 1.78, 12.478}},
+		{"A13", "SSV\\OV\\panelA13", {-0.263, 1.78, 12.478}}
 	};
 
 
