@@ -16,8 +16,10 @@ namespace cabinlight
 	};
 
 	inline constexpr PanelLightingEntry PANEL_LIGHTING[] = {
+		{"panela12", PNL_OS, 0x1f},
 		{"panela12a1", PNL_OS, 0x1f},
 		{"panela12a2", PNL_OS, 0x1f},
+		{"panela13", PNL_OS, 0x1f},
 		{"panela134", PNL_OS, 0x1},
 		{"panela14", PNL_OS, 0x1f},
 		{"panela1l", PNL_OS, 0xf},

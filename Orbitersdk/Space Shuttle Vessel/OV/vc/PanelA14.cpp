@@ -1,8 +1,9 @@
 /****************************************************************************
   This file is part of Space Shuttle Vessel
-  Panel A14 definition: the jettison of the port RMS (PYRO PORT RMS ARM, SHLDR, RETENTION LATCHES, RMS LATCHES)
-  The panel is a part of the aft flight deck; its mesh and its texture are made for this project (the levers are the ones of the panel A6U).
-  The place is the port big panel of the lower aft wall, over its black cover of the pyro section (see the comment below).
+  Panel A14 definition: the whole panel as on the diagram of the Crew Operations Manual (RCS/OMS heaters, RCS jets, pyro of the Ku antenna and of the RMS); only the jettison of the port RMS
+  (PYRO PORT RMS ARM, SHLDR, RETENTION LATCHES, RMS LATCHES) is operated, the other switches of the diagram are to be seen only.
+  The panel is a part of the aft flight deck; its mesh and its texture are made for this project by tools\gen-aft-panels.py (the levers are the ones of the panel A6U).
+  The place is the port big panel of the lower aft wall (see the comment below).
 
   Space Shuttle Vessel is free software; you can redistribute it and/or
   modify it under the terms of the GNU General Public License as published by
@@ -35,14 +36,14 @@ namespace vc
 	const static char* MESHNAME_PANEL = "SSV\\OV\\panelA14";
 	// The place: the lower part of the aft wall of the flight deck, under the sloped desk of the panels A6 to A8. JSC-12770 vol. 12 (Crew Systems), figure 2.2-3 "equipment and location codes on the aft
 	// flight deck" shows three panels in a row there, A12, A13 and A14, with A11 on the starboard wall and A15 on the port wall. Facing aft the left is the starboard side, so A14 is the port one of the three.
-	// The pyro section is in the right half of the panel (COM, appendix A, the layout of A14: the toggles to the left, the PYRO PORT RMS section to the right, facing the panel), which is the port edge.
-	// The wall texture (stsvc02.dds, the wall of the group 081_cockpit: u = 0.4430 - 0.1835 x, v = 0.593 + 0.1829 (2.109 - y) for the vertical wall at z = 12.476, from y = 1.584 to 2.109) already carries two big
-	// panels with a black cover: the port one has its cover at x from -0.88 to -0.62 and y from 1.80 to 1.98, and this panel (0.262 x 0.178 m) is laid over the cover. It stands 2 mm in front of the wall (the wall is at z = 12.476).
+	// The wall texture (stsvc02.dds, the wall of the group 081_cockpit: u = 0.4430 - 0.1835 x, v = 0.593 + 0.1829 (2.109 - y) for the vertical wall at z = 12.476, from y = 1.584 to 2.109) carries painted
+	// panels, the port big one at x from -0.90 to -0.45 and y from 1.80 to 2.05; the panel is laid over it (0.445 x 0.25 m, the size of the diagram in the same scale as A12 and A13, see PanelAftStatic.cpp)
+	// and stands 2 mm in front of the wall. On the diagram (COM, appendix A, page A-52) the PYRO section is in the lower right, the toggles of the heaters and of the RCS jets to the left, facing the panel.
 	// The mesh lies in the plane z = 0 (facing forward); its origin is the corner with the lowest x (the texture starts at the highest x, at the left of a crew member who faces aft).
-	constexpr VECTOR3 OFFSET_PANEL = {-0.88, 1.80, 12.478};
-	constexpr double PANEL_W = 0.2618, PANEL_H = 0.1783;// [m]
-	constexpr double LEVER_Y = 0.0921, LEVER_Z = 0.0035;// [m] the axis of the levers: over the plane of the panel
-	constexpr double LEVER_X[6] = {0.2310, 0.1887, 0.1463, 0.1040, 0.0616, 0.0193};
+	constexpr VECTOR3 OFFSET_PANEL = {-0.90, 1.80, 12.478};
+	constexpr double PANEL_W = 0.445, PANEL_H = 0.25;// [m]
+	constexpr double LEVER_Y = 0.0645, LEVER_Z = 0.0035;// [m] the axis of the levers (the row PORT RMS of the diagram): over the plane of the panel
+	constexpr double LEVER_X[6] = {0.2180, 0.1905, 0.1633, 0.1344, 0.1064, 0.0703};// the toggles of the row PORT RMS of the diagram
 
 
 	PanelA14::PanelA14( Atlantis* _sts ):AtlantisPanel( _sts, "A14" )
@@ -82,7 +83,7 @@ namespace vc
 			pLever[i]->SetInitialAnimState( 0.5f );
 			pLever[i]->SetReference( _V( 0.0, LEVER_Y, LEVER_Z ), switch_rot );
 			pLever[i]->SetPullDirection( switch_pull );
-			pLever[i]->SetMouseRegion( AID_A14, u - 0.04f, v - 0.18f, u + 0.04f, v + 0.18f );
+			pLever[i]->SetMouseRegion( AID_A14, u - 0.03f, v - 0.12f, u + 0.03f, v + 0.12f );
 		}
 		return;
 	}

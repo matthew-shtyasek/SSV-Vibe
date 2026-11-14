@@ -312,6 +312,7 @@ Date         Developer
 #include "vc/PanelA6U.h"
 #include "vc/PanelA8A1.h"
 #include "vc/PanelA14.h"
+#include "vc/PanelAftStatic.h"
 #include "vc/PanelA8A2.h"
 #include "vc/PanelA7U.h"
 #include "vc/PanelR1.h"
@@ -6986,14 +6987,17 @@ void Atlantis::CreatePanels( void )
 	if (pMission->HasRMS( true ) || pMission->HasRMS( false ))
 	{
 		pgAft->AddPanel( new vc::PanelA8A1( this ) );
-		// A14: the jettison of the port RMS
-		pgAft->AddPanel( new vc::PanelA14( this ) );
 	}
 	// A8L
 	if (pMission->HasRMS( true ) || pMission->HasRMS( false ) || pMission->HasPayloadMPM( true ) || pMission->HasPayloadMPM( false ) || pMission->HasSPDS( true ) || pMission->HasSPDS( false ))
 	{
 		pgAft->AddPanel( new vc::PanelA8A2( this ) );
 	}
+
+	// the lower aft wall: A12, A13, A14 (the jettison of the port RMS is operated, the others are only to be seen)
+	pgAft->AddPanel( new vc::PanelAftStatic( this, vc::AftWallPanel::A12 ) );
+	pgAft->AddPanel( new vc::PanelAftStatic( this, vc::AftWallPanel::A13 ) );
+	pgAft->AddPanel( new vc::PanelA14( this ) );
 
 	//// Right
 	// R10
