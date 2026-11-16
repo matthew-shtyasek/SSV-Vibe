@@ -6050,6 +6050,57 @@ static void test_mdu_core( void )
 }
 
 
+static void test_eps_flickering_voltage_drops_the_supply( void )
+{
+	using namespace epsmodel;
+	// a voltage that is under the minimum at every other step (a loop of the simulation: the load pulls the bus down, the bus is good without the load) must not keep the supply
+	// for ever: the time under the minimum is paid back slower than it is counted (the capacitors charge slower than they discharge)
+	SupplyState st;
+	bool lost = false;
+	double tLost = 0.0;
+	for (int k = 0; (k < 1000) && !lost; k++)
+	{
+		SupplyStep( st, (k % 2 == 0) ? (BUS_MIN_V - 5.0) : (BUS_MIN_V + 8.0), 0.01 );
+		lost = st.lost;
+		tLost = (k + 1) * 0.01;
+	}
+	CHECK( lost );
+	CHECK( tLost < 1.0 );
+	// a short dip that is not repeated is still ridden through
+	SupplyState once;
+	SupplyStep( once, BUS_MIN_V - 5.0, LOAD_HOLD * 0.5 );
+	for (int k = 0; k < 100; k++) SupplyStep( once, BUS_MIN_V + 8.0, 0.01 );
+	CHECK( !once.lost );
+	CHECK_NEAR( once.underTime, 0.0, 1e-9 );
+}
+
+// a load that makes the bus sag every other step (the loop of the simulation that flashed the C/W every 0.01 s): the electronics that see the voltage under the minimum at every other step
+// drop out after a short time and stay out until the voltage is good and they are asked back, they do not ride through it for ever
+static void test_eps_bus_that_sags_at_every_other_step_drops_the_load( void )
+{
+	using namespace epsmodel;
+	Eps e;
+	const int victim = e.AddLoad( N_MNA, 300.0, 0.0, 28.0 );// electronics that need 28 V: the bus with the heavy load is at about 26 V
+	const int heavy = e.AddLoad( N_MNA, 19000.0, 0.0, 5.0 );// the disturbance does not drop out itself
+	e.br[BR_TIE_AB].closed = e.br[BR_TIE_BC].closed = e.br[BR_TIE_CA].closed = true;
+	e.StartNominal();
+	e.fc[1].on = e.fc[2].on = false;// one cell: it cannot carry the heavy load above the minimum voltage
+	e.load[heavy].on = false;
+	e.Settle( 10 );
+	CHECK( !e.load[victim].dropped );
+	double tDrop = -1.0;
+	for (int k = 1; k <= 300; k++)
+	{
+		e.load[heavy].on = (k % 2 == 0);
+		e.ResetLoad( heavy );// its protection device is not the subject
+		e.Step( 0.01 );
+		if ((tDrop < 0.0) && e.load[victim].dropped) tDrop = k * 0.01;
+	}
+	CHECK( tDrop > 0.0 );
+	CHECK( tDrop < 1.0 );
+}
+
+
 static const TestCase TESTS[] = {
 		{"plid_xo_is_checked", test_plid_xo_is_checked},
 		{"pdrs_scenario_lines", test_pdrs_scenario_lines},
@@ -6126,6 +6177,8 @@ static const TestCase TESTS[] = {
 		{"controller_examples", []() { test_controller_examples( g_root ); }},
 		{"keyboard_core", test_keyboard_core},
 		{"mdu_core", test_mdu_core},
+		{"eps_flickering_voltage_drops_the_supply", test_eps_flickering_voltage_drops_the_supply},
+		{"eps_bus_that_sags_at_every_other_step_drops_the_load", test_eps_bus_that_sags_at_every_other_step_drops_the_load},
 };
 
 int main( int argc, char** argv )

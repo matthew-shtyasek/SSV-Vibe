@@ -178,6 +178,7 @@ namespace epsmodel
 
 	// electronics at low voltage [E]
 	inline constexpr double LOAD_HOLD = 0.05;// [s] the capacitors keep the load for this time below the minimum voltage
+	inline constexpr double LOAD_HOLD_RECOVERY = 0.25;// the time under the minimum voltage is paid back at this rate when the voltage is good: the capacitors charge slower than they discharge, so a voltage that is under the minimum at every other step still drops the load [E]
 	inline constexpr double LOAD_RESTART_DELAY = 1.0;// [s] the load comes back after this time above the restart voltage
 	inline constexpr double LOAD_RESTART_MARGIN = 1.5;// [V] above the minimum voltage
 
@@ -204,7 +205,7 @@ namespace epsmodel
 					st.restartTime = 0.0;
 				}
 			}
-			else st.underTime = 0.0;
+			else st.underTime = fmax( 0.0, st.underTime - (LOAD_HOLD_RECOVERY * dt) );
 		}
 		else if (volt >= (BUS_MIN_V + LOAD_RESTART_MARGIN))
 		{
@@ -1224,6 +1225,7 @@ namespace epsmodel
 					load[idx[i]].dropped = false;
 					load[idx[i]].underTime = 0.0;
 				}
+				UpdateInverters();// the inverters that come back draw their power in the trial
 				const bool solved = Solve();
 				if (solved && LoadsHold( idx, tryN ))
 				{
@@ -1232,6 +1234,7 @@ namespace epsmodel
 				}
 				for (int i = 0; i < tryN; i++) load[idx[i]].dropped = true;
 				for (int i = 0; i < NODE_COUNT; i++) volt[i] = saved[i];
+				UpdateInverters();
 			}
 			for (int i = 0; i < n; i++) load[idx[i]].restartTime = 0.0;
 		}
@@ -1297,7 +1300,7 @@ namespace epsmodel
 						}
 						else
 						{
-							l.underTime = 0.0;
+							l.underTime = fmax( 0.0, l.underTime - (LOAD_HOLD_RECOVERY * dt) );
 						}
 					}
 					else
