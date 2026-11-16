@@ -25,6 +25,8 @@
 
 
 #include <OrbiterAPI.h>
+#include <VesselAPI.h>
+#include <cstring>
 
 
 /**
@@ -39,11 +41,16 @@ namespace ssvapi
 
 	inline constexpr int MSG_KEYBOARD_STATE = VMSG_USER + 0x4001;// context: KeyboardState*
 	inline constexpr int MSG_KEYBOARD_KEY = VMSG_USER + 0x4002;// context: KeyRequest*
+	inline constexpr int MSG_MDU_PAINT = VMSG_USER + 0x4003;// context: MduPaint*
+	inline constexpr int MSG_MDU_BUTTON = VMSG_USER + 0x4004;// context: MduButton*
 
 	inline constexpr int IDP_COUNT = 4;
 	inline constexpr int KEYBOARD_COUNT = 3;
 	inline constexpr int KEY_COUNT = 32;
 	inline constexpr int SCRATCH_PAD_SIZE = 64;
+	inline constexpr int MDU_COUNT = 11;
+	inline constexpr int MDU_SIZE = 512;// the picture of an MDU is MDU_SIZE x MDU_SIZE pixels
+	inline constexpr int MDU_BUTTON_COUNT = 5;// the keys of the edge menu below the picture
 
 	/** The three keyboards of the orbiter: the commander's and the pilot's on panel C2 and the one of the mission specialist on the aft panel A12A2. */
 	enum Keyboard
@@ -102,6 +109,65 @@ namespace ssvapi
 		int key;// Key
 		int accepted;// out: an IDP took the key (it is powered and has the keyboard selected)
 	};
+
+	/** The displays of the orbiter: the numbers are those of the MDUs of the cockpit (vc_defs.h, MDUID_*). */
+	enum Mdu
+	{
+		MDU_CDR1 = 0, MDU_CDR2 = 1, MDU_PLT1 = 2, MDU_PLT2 = 3,
+		MDU_CRT1 = 4, MDU_CRT2 = 5, MDU_CRT3 = 6, MDU_CRT4 = 7,
+		MDU_MFD1 = 8, MDU_MFD2 = 9, MDU_AFD1 = 10
+	};
+
+	inline const char* MduName( int mdu )
+	{
+		static const char* const NAMES[MDU_COUNT] = {"CDR1", "CDR2", "PLT1", "PLT2", "CRT1", "CRT2", "CRT3", "CRT4", "MFD1", "MFD2", "AFD1"};
+		return ((mdu >= 0) && (mdu < MDU_COUNT)) ? NAMES[mdu] : "";
+	}
+
+	/**
+	 * MSG_MDU_PAINT: the display is painted by the orbiter (the pages of the DPS, the flight instruments...) on a device context of the module, MDU_SIZE x MDU_SIZE pixels from (0, 0).
+	 * The picture is black when the display has no power (its main bus, the breaker, the power knob of the bezel, the IDP that drives it), as the glass of the cockpit is.
+	 * The module fills in `version`, `size` (sizeof), `mdu` and `hdc` (a memory DC with a bitmap of 512 x 512 or more, the same process) before the call.
+	 */
+	struct MduPaint
+	{
+		int version;// API_VERSION (in) and the one of the orbiter (out)
+		int size;// sizeof( MduPaint ) of the module that asks
+		int mdu;// Mdu
+		HDC hdc;// where to paint
+		int available;// out: the display exists in this orbiter (it was painted)
+		int powered;// out: the display has power (without it the picture is black)
+		int idp;// out: the IDP (1 to 4) that drives it, 0: none
+		int page;// out: the page of the display (0 DPS, 1 A/E PFD, 2 ORBIT PFD, 3 OMS/MPS, 4 HYD/APU, 5 SPI, 6 CST menu, 7 IDP CST)
+		int menu;// out: the menu of the edge keys
+	};
+
+	/** MSG_MDU_BUTTON: a press of a key of the edge menu of a display (the keys below the picture, 0 to MDU_BUTTON_COUNT - 1 from the left; the same as the click on the bezel of the cockpit). */
+	struct MduButton
+	{
+		int mdu;// Mdu
+		int button;// 0 to MDU_BUTTON_COUNT - 1
+		int accepted;// out: the orbiter has the display
+	};
+
+	/** The orbiter of SSV that a module works with: `preferred` if it is one, else the one in focus, else the first one that there is; NULL if none. */
+	inline OBJHANDLE FindVessel( OBJHANDLE preferred = NULL )
+	{
+		auto isSsv = []( OBJHANDLE h ) {
+			if ((h == NULL) || !oapiIsVessel( h )) return false;
+			VESSEL* v = oapiGetVesselInterface( h );
+			return (v != NULL) && (strcmp( v->GetClassName(), VESSEL_CLASS ) == 0);
+		};
+		if (isSsv( preferred )) return preferred;
+		OBJHANDLE focus = oapiGetFocusObject();
+		if (isSsv( focus )) return focus;
+		for (DWORD i = 0; i < oapiGetVesselCount(); i++)
+		{
+			OBJHANDLE h = oapiGetVesselByIndex( i );
+			if (isSsv( h )) return h;
+		}
+		return NULL;
+	}
 }
 
 

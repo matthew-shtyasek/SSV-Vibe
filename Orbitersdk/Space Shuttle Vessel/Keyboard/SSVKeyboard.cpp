@@ -25,6 +25,7 @@
 #define STRICT
 #define ORBITER_MODULE
 #include "ExternalInput.h"
+#include <SSV_PluginSupport.h>
 #include "KeyboardUI.h"
 #include <Orbitersdk.h>
 #include "resource.h"
@@ -64,51 +65,21 @@ namespace
 	int g_pressTicks = 0;
 	int g_rejectTicks = 0;
 
-	std::string Trimmed( const std::string& s )
-	{
-		size_t a = s.find_first_not_of( " \t\r\n" ), b = s.find_last_not_of( " \t\r\n" );
-		return (a == std::string::npos) ? "" : s.substr( a, b - a + 1 );
-	}
-
-	/** Config\SSV\Keyboard.cfg: lines "Key = value" (UdpEnabled, UdpAddress, UdpPort, Keyboard), the text after ';' is a comment. */
+	/** Config\SSV\Keyboard.cfg: lines "Key = value" (UdpEnabled, UdpAddress, UdpPort, Keyboard, Map.<key> = <keys of the PC>), the text after ';' is a comment. */
 	void ReadConfig()
 	{
-		FILE* f = nullptr;
-		if ((fopen_s( &f, CONFIG_FILE, "r" ) != 0) || (f == nullptr)) return;
-		char line[256];
-		while (fgets( line, sizeof( line ), f ))
-		{
-			std::string l = line;
-			const size_t c = l.find( ';' );
-			if (c != std::string::npos) l.erase( c );
-			const size_t eq = l.find( '=' );
-			if (eq == std::string::npos) continue;
-			const std::string key = Trimmed( l.substr( 0, eq) ), value = Trimmed( l.substr( eq + 1 ) );
+		ssvplugin::ReadKeyValueFile( CONFIG_FILE, []( const std::string& key, const std::string& value ) {
 			if (!_stricmp( key.c_str(), "UdpEnabled" )) g_config.udpEnabled = (atoi( value.c_str() ) != 0);
 			else if (!_stricmp( key.c_str(), "UdpAddress" )) g_config.udpAddress = value;
 			else if (!_stricmp( key.c_str(), "UdpPort" )) g_config.udpPort = atoi( value.c_str() );
 			else if (!_stricmp( key.c_str(), "Keyboard" ) && (kbcore::KeyboardFromName( value ) >= 0)) g_config.keyboard = kbcore::KeyboardFromName( value );
-		}
-		fclose( f );
-	}
-
-	/** The orbiter of SSV that the keyboard works with: the one in focus, else the first one that there is. */
-	OBJHANDLE FindSsv()
-	{
-		auto isSsv = []( OBJHANDLE h ) {
-			if ((h == NULL) || !oapiIsVessel( h )) return false;
-			VESSEL* v = oapiGetVesselInterface( h );
-			return (v != NULL) && (strcmp( v->GetClassName(), ssvapi::VESSEL_CLASS ) == 0);
-		};
-		if (isSsv( g_vessel )) return g_vessel;
-		OBJHANDLE focus = oapiGetFocusObject();
-		if (isSsv( focus )) return focus;
-		for (DWORD i = 0; i < oapiGetVesselCount(); i++)
-		{
-			OBJHANDLE h = oapiGetVesselByIndex( i );
-			if (isSsv( h )) return h;
-		}
-		return NULL;
+			else if (!_strnicmp( key.c_str(), "Map.", 4 ))
+			{
+				// "Map.ITEM = I, F7": the keys of the PC that press a key of the keyboard
+				const int deuKey = kbcore::KeyFromName( key.substr( 4 ) );
+				if ((deuKey == 0) || !kbcore::MapPcKeys( deuKey, value )) oapiWriteLogV( "(SSV_Keyboard) the line is not understood: %s = %s", key.c_str(), value.c_str() );
+			}
+		} );
 	}
 
 	void Refresh( bool force )
@@ -116,7 +87,7 @@ namespace
 		const ULONGLONG now = GetTickCount64();
 		if (!force && ((now - g_lastState) < STATE_PERIOD_MS)) return;
 		g_lastState = now;
-		g_vessel = FindSsv();
+		g_vessel = ssvapi::FindVessel( g_vessel );
 		g_ui.vessel = false;
 		if (g_vessel == NULL) return;
 		ssvapi::KeyboardState state = {};

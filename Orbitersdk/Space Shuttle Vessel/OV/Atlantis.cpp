@@ -5932,6 +5932,43 @@ int Atlantis::clbkGeneric( int msgid, int prm, void* context )
 		}
 		return 1;
 	}
+	if (msgid == ssvapi::MSG_MDU_PAINT)
+	{
+		ssvapi::MduPaint* paint = static_cast<ssvapi::MduPaint*>(context);
+		if ((paint == NULL) || (paint->size < static_cast<int>(sizeof( ssvapi::MduPaint ))) || (paint->version > ssvapi::API_VERSION) || (paint->hdc == NULL)) return 0;
+		paint->version = ssvapi::API_VERSION;
+		paint->available = 0;
+		paint->powered = 0;
+		paint->idp = 0;
+		paint->page = 0;
+		paint->menu = 0;
+		vc::MDU* mdu = ((paint->mdu >= 0) && (paint->mdu < ssvapi::MDU_COUNT)) ? GetMDU( static_cast<unsigned short>(paint->mdu) ) : NULL;
+		if (mdu == NULL) return 1;
+		try
+		{
+			mdu->PaintToHdc( paint->hdc );
+		}
+		catch (const std::exception& e)
+		{
+			oapiWriteLogV( "(SSV_OV) [ERROR] the picture of the MDU %s: %s", ssvapi::MduName( paint->mdu ), e.what() );
+			return 1;
+		}
+		paint->available = 1;
+		paint->powered = mdu->IsDisplayPowered() ? 1 : 0;
+		paint->idp = (mdu->GetIDP() != NULL) ? mdu->GetIDP()->GetIDPID() : 0;
+		paint->page = mdu->GetPage();
+		paint->menu = mdu->GetMenu();
+		return 1;
+	}
+	if (msgid == ssvapi::MSG_MDU_BUTTON)
+	{
+		static_assert( vc::MDU::EDGE_KEY_COUNT == ssvapi::MDU_BUTTON_COUNT, "the API has to count the keys of the edge menu as the display does" );
+		ssvapi::MduButton* button = static_cast<ssvapi::MduButton*>(context);
+		if ((button == NULL) || (button->mdu < 0) || (button->mdu >= ssvapi::MDU_COUNT)) return 0;
+		vc::MDU* mdu = GetMDU( static_cast<unsigned short>(button->mdu) );
+		button->accepted = ((mdu != NULL) && mdu->PressEdgeKey( button->button )) ? 1 : 0;
+		return 1;
+	}
 	return VESSEL4::clbkGeneric( msgid, prm, context );
 }
 

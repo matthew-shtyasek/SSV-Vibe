@@ -48,7 +48,6 @@ namespace kbcore
 		const char* label;// what is written on the key (two lines are divided by '\n')
 		const char* name;// the name in the commands (capital letters)
 		int style;// KeyStyle
-		const char* pc;// the key of the PC that presses it (for the hint of the window)
 	};
 
 	/** The keys in the order of the keyboard: row after row, from the left to the right (the row is (key - 1) / COLUMNS, the column (key - 1) % COLUMNS). */
@@ -64,8 +63,27 @@ namespace kbcore
 	/** The key with a name ("EXEC", "ITEM", "FAULTSUMM", "FAULT SUMM", "GPC/CRT", "I/O RESET", "PLUS", "+", "5"...): 0 if there is none. */
 	int KeyFromName( const std::string& name );
 
-	/** The key that a key of the PC presses: the virtual key code of Windows and the state of the shift key; 0 if the key of the PC is not one of the keys of the keyboard. */
+	/**
+	 * The key that a key of the PC presses: the virtual key code of Windows and the state of the shift key; 0 if the key of the PC is not one of the keys of the keyboard.
+	 * The table is the default one (F1 to F6 for the keys of the function, Enter, Backspace, I O S R P, A to F, the digits, + - .) until MapPcKeys changes it.
+	 */
 	int KeyFromVirtualKey( unsigned vk, bool shift );
+
+	/** The virtual key code of a name of a key of the PC ("F7", "I", "5", "ENTER", "BACKSPACE", "SPACE", "NUM5", "NUM+", "NUM-", "NUM.", "=", "-", ".", ",", ";", "/"...; not case sensitive), 0 if the name is not known. */
+	unsigned VirtualKeyFromName( const std::string& name );
+	/** The short name of a key of the PC for the hint on a key ("F1", "I", "Ent", "BkSp"). */
+	std::string VirtualKeyName( unsigned vk );
+
+	/**
+	 * The keys of the PC that press a key of the keyboard are the ones of the list ("F7, I": the names are those of VirtualKeyFromName); the keys of the list that other keys of the
+	 * keyboard had are taken from them. An empty list takes the key off the PC keyboard. Tab, Escape and Shift can not be used (Tab starts the line, Escape closes the window).
+	 * @return false if a name is not known (nothing changes then)
+	 */
+	bool MapPcKeys( int key, const std::string& list );
+	/** The default table. */
+	void ResetPcKeys();
+	/** What the hint on the key shows: the first key of the PC that presses it, empty if it is the same as the label of the key (the digits, the letters) or if there is none. */
+	std::string PcHint( int key );
 
 	/** The key that a character typed on the PC presses (the letters of the keys: A to F, and the digits and the signs +, -, .); 0 if none. */
 	int KeyFromChar( char c );

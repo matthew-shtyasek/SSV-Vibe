@@ -444,6 +444,11 @@ namespace vc
 		double fBrightness;
 		bool bPower;
 		bool bPowerKnob = true;// the power knob of the bezel: off, the display is dark (DPS Workbook, 2.5.3)
+		bool bPaintToHdc = false;// PaintToHdc is painting: the displays use GDI whatever the client is
+
+		class HdcPad;
+		/** The displays are drawn with the Sketchpad (the D3D9 client) or with GDI (the inline client, and the picture for another window). */
+		bool UseSketchpad( void ) const;
 
 		int display;
 		int menu;
@@ -482,6 +487,17 @@ namespace vc
 		}
 
 		void VisualCreated( void ) override;
+
+		static constexpr int EDGE_KEY_COUNT = 5;// the keys of the edge menu below the picture
+
+		/** The display has power: its main bus, the breaker, the power knob of the bezel and the IDP that drives it (the picture is black without it). */
+		bool IsDisplayPowered( void ) const;
+		/** Paints the picture (512 x 512) on a device context: for the window of another module (the plugin of the external MDU). */
+		void PaintToHdc( HDC hDC );
+		/** A press of a key of the edge menu (0 to EDGE_KEY_COUNT - 1 from the left), as the click on the bezel in the cockpit. */
+		bool PressEdgeKey( int button );
+		int GetPage( void ) const {return display;}
+		int GetMenu( void ) const {return menu;}
 
 		/**
 		 * Does nothing as it currently has no animations.

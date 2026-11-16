@@ -386,7 +386,7 @@ namespace vc
 		return true;
 	}
 
-	void MDU::PaintDisplay( oapi::Sketchpad* skp )
+	bool MDU::IsDisplayPowered( void ) const
 	{
 		// the power of the display: without power on its main bus (the buses of the schematic, vc_defs.h) it is dark, whatever it was showing
 		const eps::PowerSystem* ps = STS()->GetPowerSystem();
@@ -399,9 +399,48 @@ namespace vc
 			const discsignals::DiscreteBundle* pBreakers = STS()->BundleManager()->FindBundle( MDU_BREAKER_BUNDLE );
 			if (pBreakers != NULL) breakerIn = (pBreakers->GetVoltage( static_cast<unsigned short>(usMDUID) ) > 2.5f);
 		}
-		if (!bPowerKnob || !breakerIn || ((ps != NULL) && !ps->BusPowered( epsmodel::N_MNA + MDU_MAIN_BUS[usMDUID] )) || ((driver != NULL) && !driver->IsPowered()))
+		return bPowerKnob && breakerIn && ((ps == NULL) || ps->BusPowered( epsmodel::N_MNA + MDU_MAIN_BUS[usMDUID] )) && ((driver == NULL) || driver->IsPowered());
+	}
+
+	bool MDU::UseSketchpad( void ) const
+	{
+		return (STS()->D3D9() != NULL) && !bPaintToHdc;
+	}
+
+	/** A Sketchpad that is only a device context (the GDI path of the displays asks it for the HDC and draws with the functions of Windows). */
+	class MDU::HdcPad: public oapi::Sketchpad
+	{
+		HDC hdc;
+
+		public:
+			explicit HdcPad( HDC _hdc ):oapi::Sketchpad( NULL ), hdc( _hdc ) {}
+			HDC GetDC() override {return hdc;}
+	};
+
+	void MDU::PaintToHdc( HDC hDC )
+	{
+		// the objects of GDI (pens, fonts, the tapes and the ball of the ADI as bitmaps) are made when they are needed: with the D3D9 client the displays of the cockpit use the Sketchpad
+		CreateGDIObjects();
+		CreateTapes_GDI();
+		if (!hDC_ADI) CreateADI();
+		HdcPad pad( hDC );
+		bPaintToHdc = true;
+		PaintDisplay( &pad );
+		bPaintToHdc = false;
+	}
+
+	bool MDU::PressEdgeKey( int button )
+	{
+		if ((button < 0) || (button >= EDGE_KEY_COUNT)) return false;
+		oapiProcessMFDButton( usMDUID, button, PANEL_MOUSE_LBDOWN );
+		return true;
+	}
+
+	void MDU::PaintDisplay( oapi::Sketchpad* skp )
+	{
+		if (!IsDisplayPowered())
 		{
-			if (STS()->D3D9())
+			if (UseSketchpad())
 			{
 				skp->SetBrush( skpBlackBrush );
 				skp->SetPen( skpBlackPen );
@@ -426,7 +465,7 @@ namespace vc
 		switch (display)
 		{
 			case 0:// "DPS display"
-				if (STS()->D3D9())
+				if (UseSketchpad())
 				{
 					//if (gcSketchpadVersion( skp ) == 2)
 					//{
@@ -457,7 +496,7 @@ namespace vc
 				}
 				break;
 			case 1:// A/E PFD
-				if (STS()->D3D9())
+				if (UseSketchpad())
 				{
 					//if (gcSketchpadVersion( skp ) == 2)
 					//{
@@ -486,7 +525,7 @@ namespace vc
 				}
 				break;
 			case 2:// ORBIT PFD
-				if (STS()->D3D9())
+				if (UseSketchpad())
 				{
 					//if (gcSketchpadVersion( skp ) == 2)
 					//{
@@ -515,7 +554,7 @@ namespace vc
 				}
 				break;
 			case 3:// OMS/MPS
-				if (STS()->D3D9())
+				if (UseSketchpad())
 				{
 					//if (gcSketchpadVersion( skp ) == 2)
 					//{
@@ -544,7 +583,7 @@ namespace vc
 				}
 				break;
 			case 4:// HYD/APU
-				if (STS()->D3D9())
+				if (UseSketchpad())
 				{
 					//if (gcSketchpadVersion( skp ) == 2)
 					//{
@@ -573,7 +612,7 @@ namespace vc
 				}
 				break;
 			case 5:// SPI
-				if (STS()->D3D9())
+				if (UseSketchpad())
 				{
 					//if (gcSketchpadVersion( skp ) == 2)
 					//{
@@ -602,7 +641,7 @@ namespace vc
 				}
 				break;
 			case 6:// CST Menu
-				if (STS()->D3D9())
+				if (UseSketchpad())
 				{
 					//if (gcSketchpadVersion( skp ) == 2)
 					//{
@@ -631,7 +670,7 @@ namespace vc
 				}
 				break;
 			case 7:// IDP Interactive CST
-				if (STS()->D3D9())
+				if (UseSketchpad())
 				{
 					//if (gcSketchpadVersion( skp ) == 2)
 					//{

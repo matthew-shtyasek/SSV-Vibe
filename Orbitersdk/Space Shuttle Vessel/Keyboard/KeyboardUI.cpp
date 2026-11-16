@@ -182,7 +182,7 @@ namespace kbui
 		Text( dc, inner, label, font, lit ? RGB( 12, 14, 12 ) : DIM_TEXT, DT_CENTER | DT_VCENTER | DT_SINGLELINE );
 	}
 
-	static void DrawKey( HDC dc, int key, const UiState& s, bool powered, HFONT fontLabel, HFONT fontSmall )
+	static void DrawKey( HDC dc, int key, const UiState& s, bool powered, HFONT fontLabel, HFONT fontSmall, HFONT fontHint )
 	{
 		const kbcore::KeyDef& def = kbcore::Key( key );
 		RECT r = KeyRect( key );
@@ -215,6 +215,13 @@ namespace kbui
 		size_t at = t.find( '\n' );
 		if (at != std::string::npos) t.replace( at, 1, "\r\n" );
 		Text( dc, tr, t.c_str(), two ? fontSmall : fontLabel, text, DT_CENTER | DT_VCENTER | (two ? 0 : DT_SINGLELINE) );
+		// the key of the PC that presses it, in the corner
+		const std::string hint = kbcore::PcHint( key );
+		if (!hint.empty())
+		{
+			RECT hr = {cap.left + 2, cap.top + 1, cap.right - 4, cap.top + 12};
+			Text( dc, hr, hint.c_str(), fontHint, Mix( text, face, 0.25 ), DT_RIGHT | DT_SINGLELINE );
+		}
 	}
 
 	void Paint( HDC hdc, int w, int h, const UiState& s )
@@ -237,6 +244,7 @@ namespace kbui
 		HFONT fSmall = Font( 11, FW_SEMIBOLD, "Segoe UI" );
 		HFONT fKey = Font( 17, FW_BOLD, "Segoe UI" );
 		HFONT fKeySmall = Font( 11, FW_BOLD, "Segoe UI" );
+		HFONT fHint = Font( 9, FW_NORMAL, "Segoe UI" );
 		HFONT fMono = Font( 24, FW_BOLD, "Consolas" );
 		HFONT fMonoSmall = Font( 13, FW_NORMAL, "Consolas" );
 
@@ -341,7 +349,7 @@ namespace kbui
 		}
 
 		// ---- the keys ----
-		for (int k = 1; k <= ssvapi::KEY_COUNT; k++) DrawKey( hdc, k, s, powered, fKey, fKeySmall );
+		for (int k = 1; k <= ssvapi::KEY_COUNT; k++) DrawKey( hdc, k, s, powered, fKey, fKeySmall, fHint );
 
 		// ---- the line of the fast entry ----
 		Fill( hdc, LINE_BOX, PANEL_EDGE, 6 );
@@ -363,6 +371,7 @@ namespace kbui
 		DeleteObject( fSmall );
 		DeleteObject( fKey );
 		DeleteObject( fKeySmall );
+		DeleteObject( fHint );
 		DeleteObject( fMono );
 		DeleteObject( fMonoSmall );
 		RestoreDC( hdc, saved );

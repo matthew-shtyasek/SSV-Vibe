@@ -40,6 +40,7 @@ static char g_debugstring[1024];
 #include "../OV/MassProps.h"
 #include "../OV/HandControllers.h"
 #include "../Keyboard/KeyboardCore.cpp"
+#include "../ExternalMDU/MduCore.cpp"
 #include "../OV/FlightLog.h"
 #include "../OV/PRLA_defs.h"
 #include <fstream>
@@ -5819,6 +5820,44 @@ static void test_keyboard_core( void )
 	CHECK( KeyFromChar( 'e' ) == ssvapi::KEY_E );
 	CHECK( KeyFromChar( '+' ) == ssvapi::KEY_PLUS );
 	CHECK( KeyFromChar( 'z' ) == 0 );
+	// the names of the keys of the PC and the table that the configuration changes
+	CHECK( VirtualKeyFromName( "f7" ) == 0x76 );
+	CHECK( VirtualKeyFromName( "F12" ) == 0x7B );
+	CHECK( VirtualKeyFromName( "F13" ) == 0 );
+	CHECK( VirtualKeyFromName( "num5" ) == 0x65 );
+	CHECK( VirtualKeyFromName( "Enter" ) == 0x0D );
+	CHECK( VirtualKeyFromName( "q" ) == 'Q' );
+	CHECK( VirtualKeyFromName( "" ) == 0 );
+	CHECK( VirtualKeyFromName( "xx" ) == 0 );
+	CHECK( VirtualKeyName( 0x72 ) == "F3" );
+	CHECK( VirtualKeyName( 0x0D ) == "Ent" );
+	CHECK( PcHint( ssvapi::KEY_ITEM ) == "I" );
+	CHECK( PcHint( ssvapi::KEY_ACK ) == "F4" );
+	CHECK( PcHint( ssvapi::KEY_5 ).empty() );// the label of the key says it
+	CHECK( MapPcKeys( ssvapi::KEY_ITEM, "q, F7" ) );
+	CHECK( KeyFromVirtualKey( 'Q', false ) == ssvapi::KEY_ITEM );
+	CHECK( KeyFromVirtualKey( 0x76, false ) == ssvapi::KEY_ITEM );
+	CHECK( KeyFromVirtualKey( 'I', false ) == 0 );// the old key of ITEM is free now
+	CHECK( PcHint( ssvapi::KEY_ITEM ) == "Q" );
+	CHECK( MapPcKeys( ssvapi::KEY_OPS, "Q" ) );// the key goes from ITEM to OPS
+	CHECK( KeyFromVirtualKey( 'Q', false ) == ssvapi::KEY_OPS );
+	CHECK( KeyFromVirtualKey( 0x76, false ) == ssvapi::KEY_ITEM );
+	CHECK( !MapPcKeys( ssvapi::KEY_SPEC, "F1, nonsense" ) );// nothing changes
+	CHECK( KeyFromVirtualKey( 0x70, false ) == ssvapi::KEY_FAULT_SUMM );
+	CHECK( KeyFromVirtualKey( 'S', false ) == ssvapi::KEY_SPEC );
+	CHECK( !MapPcKeys( ssvapi::KEY_SPEC, "Tab" ) );// Tab and Escape are not free
+	CHECK( !MapPcKeys( ssvapi::KEY_SPEC, "Escape" ) );
+	CHECK( MapPcKeys( ssvapi::KEY_SPEC, "" ) );
+	CHECK( KeyFromVirtualKey( 'S', false ) == 0 );// off the PC keyboard
+	CHECK( MapPcKeys( ssvapi::KEY_5, "T" ) );
+	CHECK( KeyFromVirtualKey( '5', false ) == 0 );
+	CHECK( KeyFromVirtualKey( 0x65, false ) == 0 );
+	CHECK( KeyFromVirtualKey( 'T', false ) == ssvapi::KEY_5 );
+	ResetPcKeys();
+	CHECK( KeyFromVirtualKey( 'I', false ) == ssvapi::KEY_ITEM );
+	CHECK( KeyFromVirtualKey( 'S', false ) == ssvapi::KEY_SPEC );
+	CHECK( KeyFromVirtualKey( '5', false ) == ssvapi::KEY_5 );
+	CHECK( KeyFromVirtualKey( 'Q', false ) == 0 );
 
 	// the lines of keys: words and characters, the longest name first
 	std::vector<int> keys;
@@ -5892,6 +5931,76 @@ static void test_keyboard_core( void )
 	CHECK( none.find( "VESSEL=0" ) != std::string::npos );
 	CHECK( none.find( "IDP=0" ) != std::string::npos );
 	CHECK( none.find( "PAD" ) == std::string::npos );
+}
+
+
+// the external MDU (ExternalMDU\MduCore): the picture in the window, the keys of the edge menu where the display draws them, the choice of the display
+static void test_mdu_core( void )
+{
+	using namespace mducore;
+
+	// the picture is a square under the bar, in the middle of the window, whatever the shape of the window is
+	const int sizes[][2] = {{450, 560}, {800, 400}, {300, 360}, {1000, 1000}};
+	for (const auto& wh : sizes)
+	{
+		const int w = wh[0], h = wh[1];
+		const Box p = PictureBox( w, h );
+		CHECK( p.w == p.h );
+		CHECK( p.w > 0 );
+		CHECK( p.x >= 0 );
+		CHECK( (p.x + p.w) <= w );
+		CHECK( p.y >= BAR_HEIGHT );
+		CHECK( (p.y + p.h) <= h );
+		CHECK( abs( p.x - (w - (p.x + p.w)) ) <= 1 );// in the middle
+		CHECK( (p.w == (w - (2 * MARGIN))) || (p.y + p.h) >= (h - MARGIN - 1) );// it fills the width or the height
+	}
+	const Box tiny = PictureBox( 10, 10 );
+	CHECK( tiny.w == 0 );// no room: nothing is drawn, no negative size
+
+	// the keys of the edge menu: five, side by side at the bottom of the picture, found by the point in the middle of each and not by a point between
+	const int w = 512 + (2 * MARGIN), h = 512 + BAR_HEIGHT + MARGIN;// the window of the size of the picture: 1 pixel is 1 pixel
+	const Box pic = PictureBox( w, h );
+	CHECK( pic.w == 512 );
+	for (int k = 0; k < ssvapi::MDU_BUTTON_COUNT; k++)
+	{
+		const Box b = EdgeKeyBox( w, h, k );
+		CHECK( b.w == 72 );
+		CHECK( b.x == (pic.x + 66 + (76 * k) - 36) );// the frame that MDU::PaintEdgeMenu draws: centered at 66 + 76 k, 72 wide
+		CHECK( b.y == (pic.y + 484) );
+		CHECK( HitEdgeKey( w, h, b.x + (b.w / 2), b.y + (b.h / 2) ) == k );
+	}
+	CHECK( HitEdgeKey( w, h, pic.x + 66 + 38, pic.y + 495 ) == -1 );// the gap between the first and the second key
+	CHECK( HitEdgeKey( w, h, pic.x + 66, pic.y + 100 ) == -1 );// the page above the keys
+	CHECK( HitEdgeKey( w, h, 2, 2 ) == -1 );// the bar
+	// the keys follow the picture when the window is bigger
+	const Box big = PictureBox( 2 * w, 2 * h );
+	const Box k0 = EdgeKeyBox( 2 * w, 2 * h, 0 );
+	CHECK( k0.x >= big.x );
+	CHECK( HitEdgeKey( 2 * w, 2 * h, k0.x + (k0.w / 2), k0.y + (k0.h / 2) ) == 0 );
+	CHECK( (k0.y + k0.h) <= (big.y + big.h) );
+
+	// the arrows of the bar
+	CHECK( HitArrow( w, h, ArrowBox( 0, w ).x + 3, ArrowBox( 0, w ).y + 3 ) == 0 );
+	CHECK( HitArrow( w, h, ArrowBox( 1, w ).x + 3, ArrowBox( 1, w ).y + 3 ) == 1 );
+	CHECK( HitArrow( w, h, w / 2, h / 2 ) == -1 );
+	CHECK( ArrowBox( 0, w ).y + ArrowBox( 0, w ).h <= BAR_HEIGHT );
+
+	// the displays
+	CHECK( NextMdu( 0, 1 ) == 1 );
+	CHECK( NextMdu( ssvapi::MDU_COUNT - 1, 1 ) == 0 );
+	CHECK( NextMdu( 0, -1 ) == (ssvapi::MDU_COUNT - 1) );
+	int round = 3;
+	for (int i = 0; i < ssvapi::MDU_COUNT; i++) round = NextMdu( round, 1 );
+	CHECK( round == 3 );// all the displays are visited and the choice comes back
+	for (int i = 0; i < ssvapi::MDU_COUNT; i++) CHECK( MduFromName( ssvapi::MduName( i ) ) == i );
+	CHECK( MduFromName( "plt2" ) == ssvapi::MDU_PLT2 );
+	CHECK( MduFromName( "nonsense" ) == -1 );
+	CHECK( std::string( PageName( 1 ) ) == "A/E PFD" );
+	CHECK( std::string( PageName( 99 ) ) == "?" );
+	CHECK( EdgeKeyFromChar( '1' ) == 0 );
+	CHECK( EdgeKeyFromChar( '5' ) == 4 );
+	CHECK( EdgeKeyFromChar( '6' ) == -1 );
+	CHECK( EdgeKeyFromChar( 'a' ) == -1 );
 }
 
 
@@ -5970,6 +6079,7 @@ static const TestCase TESTS[] = {
 		{"rcs_vernier_joint_prediction", test_rcs_vernier_joint_prediction},
 		{"controller_examples", []() { test_controller_examples( g_root ); }},
 		{"keyboard_core", test_keyboard_core},
+		{"mdu_core", test_mdu_core},
 };
 
 int main( int argc, char** argv )

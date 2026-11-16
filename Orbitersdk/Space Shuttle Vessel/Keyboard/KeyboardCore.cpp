@@ -32,53 +32,72 @@ namespace kbcore
 {
 	// the keys of the keyboard of the orbiter (the layout of the DEU keyboard, the numbers are those of dps_defs.h)
 	static const KeyDef KEYS[ssvapi::KEY_COUNT] = {
-		{ssvapi::KEY_FAULT_SUMM, "FAULT\nSUMM", "FAULTSUMM", STYLE_FUNCTION, "F1"},
-		{ssvapi::KEY_SYS_SUMM, "SYS\nSUMM", "SYSSUMM", STYLE_FUNCTION, "F2"},
-		{ssvapi::KEY_MSG_RESET, "MSG\nRESET", "MSGRESET", STYLE_FUNCTION, "F3"},
-		{ssvapi::KEY_ACK, "ACK", "ACK", STYLE_FUNCTION, "F4"},
-		{ssvapi::KEY_GPC_CRT, "GPC/\nCRT", "GPCCRT", STYLE_FUNCTION, "F5"},
-		{ssvapi::KEY_A, "A", "A", STYLE_DATA, "A"},
-		{ssvapi::KEY_B, "B", "B", STYLE_DATA, "B"},
-		{ssvapi::KEY_C, "C", "C", STYLE_DATA, "C"},
-		{ssvapi::KEY_IO_RESET, "I/O\nRESET", "IORESET", STYLE_FUNCTION, "F6"},
-		{ssvapi::KEY_D, "D", "D", STYLE_DATA, "D"},
-		{ssvapi::KEY_E, "E", "E", STYLE_DATA, "E"},
-		{ssvapi::KEY_F, "F", "F", STYLE_DATA, "F"},
-		{ssvapi::KEY_ITEM, "ITEM", "ITEM", STYLE_FUNCTION, "I"},
-		{ssvapi::KEY_1, "1", "1", STYLE_DATA, "1"},
-		{ssvapi::KEY_2, "2", "2", STYLE_DATA, "2"},
-		{ssvapi::KEY_3, "3", "3", STYLE_DATA, "3"},
-		{ssvapi::KEY_EXEC, "EXEC", "EXEC", STYLE_FUNCTION, "Enter"},
-		{ssvapi::KEY_4, "4", "4", STYLE_DATA, "4"},
-		{ssvapi::KEY_5, "5", "5", STYLE_DATA, "5"},
-		{ssvapi::KEY_6, "6", "6", STYLE_DATA, "6"},
-		{ssvapi::KEY_OPS, "OPS", "OPS", STYLE_FUNCTION, "O"},
-		{ssvapi::KEY_7, "7", "7", STYLE_DATA, "7"},
-		{ssvapi::KEY_8, "8", "8", STYLE_DATA, "8"},
-		{ssvapi::KEY_9, "9", "9", STYLE_DATA, "9"},
-		{ssvapi::KEY_SPEC, "SPEC", "SPEC", STYLE_FUNCTION, "S"},
-		{ssvapi::KEY_MINUS, "-", "MINUS", STYLE_DATA, "-"},
-		{ssvapi::KEY_0, "0", "0", STYLE_DATA, "0"},
-		{ssvapi::KEY_PLUS, "+", "PLUS", STYLE_DATA, "+"},
-		{ssvapi::KEY_RESUME, "RESUME", "RESUME", STYLE_FUNCTION, "R"},
-		{ssvapi::KEY_CLEAR, "CLEAR", "CLEAR", STYLE_FUNCTION, "Backspace"},
-		{ssvapi::KEY_DOT, ".", "DOT", STYLE_DATA, "."},
-		{ssvapi::KEY_PRO, "PRO", "PRO", STYLE_FUNCTION, "P"}
+		{ssvapi::KEY_FAULT_SUMM, "FAULT\nSUMM", "FAULTSUMM", STYLE_FUNCTION},
+		{ssvapi::KEY_SYS_SUMM, "SYS\nSUMM", "SYSSUMM", STYLE_FUNCTION},
+		{ssvapi::KEY_MSG_RESET, "MSG\nRESET", "MSGRESET", STYLE_FUNCTION},
+		{ssvapi::KEY_ACK, "ACK", "ACK", STYLE_FUNCTION},
+		{ssvapi::KEY_GPC_CRT, "GPC/\nCRT", "GPCCRT", STYLE_FUNCTION},
+		{ssvapi::KEY_A, "A", "A", STYLE_DATA},
+		{ssvapi::KEY_B, "B", "B", STYLE_DATA},
+		{ssvapi::KEY_C, "C", "C", STYLE_DATA},
+		{ssvapi::KEY_IO_RESET, "I/O\nRESET", "IORESET", STYLE_FUNCTION},
+		{ssvapi::KEY_D, "D", "D", STYLE_DATA},
+		{ssvapi::KEY_E, "E", "E", STYLE_DATA},
+		{ssvapi::KEY_F, "F", "F", STYLE_DATA},
+		{ssvapi::KEY_ITEM, "ITEM", "ITEM", STYLE_FUNCTION},
+		{ssvapi::KEY_1, "1", "1", STYLE_DATA},
+		{ssvapi::KEY_2, "2", "2", STYLE_DATA},
+		{ssvapi::KEY_3, "3", "3", STYLE_DATA},
+		{ssvapi::KEY_EXEC, "EXEC", "EXEC", STYLE_FUNCTION},
+		{ssvapi::KEY_4, "4", "4", STYLE_DATA},
+		{ssvapi::KEY_5, "5", "5", STYLE_DATA},
+		{ssvapi::KEY_6, "6", "6", STYLE_DATA},
+		{ssvapi::KEY_OPS, "OPS", "OPS", STYLE_FUNCTION},
+		{ssvapi::KEY_7, "7", "7", STYLE_DATA},
+		{ssvapi::KEY_8, "8", "8", STYLE_DATA},
+		{ssvapi::KEY_9, "9", "9", STYLE_DATA},
+		{ssvapi::KEY_SPEC, "SPEC", "SPEC", STYLE_FUNCTION},
+		{ssvapi::KEY_MINUS, "-", "MINUS", STYLE_DATA},
+		{ssvapi::KEY_0, "0", "0", STYLE_DATA},
+		{ssvapi::KEY_PLUS, "+", "PLUS", STYLE_DATA},
+		{ssvapi::KEY_RESUME, "RESUME", "RESUME", STYLE_FUNCTION},
+		{ssvapi::KEY_CLEAR, "CLEAR", "CLEAR", STYLE_FUNCTION},
+		{ssvapi::KEY_DOT, ".", "DOT", STYLE_DATA},
+		{ssvapi::KEY_PRO, "PRO", "PRO", STYLE_FUNCTION}
 	};
 
-	// the keys of the PC that press the keys of the function (the others are the letters, the digits and the signs)
+	// the keys of the PC that press the keys of the keyboard (the table can be changed with MapPcKeys, the lines "Map.ITEM = I" of the configuration)
 	struct PcKey
 	{
 		unsigned vk;
 		int key;
+		bool noShift;// the key counts only without the shift (the digits of the row: with the shift they are signs)
 	};
-	static const PcKey PC_KEYS[] = {
-		{0x70, ssvapi::KEY_FAULT_SUMM}, {0x71, ssvapi::KEY_SYS_SUMM}, {0x72, ssvapi::KEY_MSG_RESET}, {0x73, ssvapi::KEY_ACK}, {0x74, ssvapi::KEY_GPC_CRT}, {0x75, ssvapi::KEY_IO_RESET},// F1 to F6
-		{0x0D, ssvapi::KEY_EXEC}, {0x08, ssvapi::KEY_CLEAR},// Enter, Backspace
-		{0x6B, ssvapi::KEY_PLUS}, {0x6D, ssvapi::KEY_MINUS}, {0x6E, ssvapi::KEY_DOT},// the numeric keypad
-		{0xBB, ssvapi::KEY_PLUS}, {0xBD, ssvapi::KEY_MINUS}, {0xBE, ssvapi::KEY_DOT},// = (+ with the shift), -, .
-		{'I', ssvapi::KEY_ITEM}, {'O', ssvapi::KEY_OPS}, {'S', ssvapi::KEY_SPEC}, {'R', ssvapi::KEY_RESUME}, {'P', ssvapi::KEY_PRO}
-	};
+
+	static std::vector<PcKey> DefaultPcKeys()
+	{
+		std::vector<PcKey> t = {
+			{0x70, ssvapi::KEY_FAULT_SUMM, false}, {0x71, ssvapi::KEY_SYS_SUMM, false}, {0x72, ssvapi::KEY_MSG_RESET, false}, {0x73, ssvapi::KEY_ACK, false}, {0x74, ssvapi::KEY_GPC_CRT, false}, {0x75, ssvapi::KEY_IO_RESET, false},// F1 to F6
+			{0x0D, ssvapi::KEY_EXEC, false}, {0x08, ssvapi::KEY_CLEAR, false},// Enter, Backspace
+			{0xBB, ssvapi::KEY_PLUS, false}, {0xBD, ssvapi::KEY_MINUS, false}, {0xBE, ssvapi::KEY_DOT, false},// = (+ with the shift), -, .
+			{0x6B, ssvapi::KEY_PLUS, false}, {0x6D, ssvapi::KEY_MINUS, false}, {0x6E, ssvapi::KEY_DOT, false},// the numeric keypad
+			{'I', ssvapi::KEY_ITEM, false}, {'O', ssvapi::KEY_OPS, false}, {'S', ssvapi::KEY_SPEC, false}, {'R', ssvapi::KEY_RESUME, false}, {'P', ssvapi::KEY_PRO, false}
+		};
+		for (char c = '0'; c <= '9'; c++)
+		{
+			const int key = KeyFromName( std::string( 1, c ) );
+			t.push_back( {static_cast<unsigned>(c), key, true} );// the row of digits
+			t.push_back( {static_cast<unsigned>(0x60 + (c - '0')), key, false} );// the numeric keypad
+		}
+		for (char c = 'A'; c <= 'F'; c++) t.push_back( {static_cast<unsigned>(c), KeyFromName( std::string( 1, c ) ), false} );
+		return t;
+	}
+
+	static std::vector<PcKey>& PcTable()
+	{
+		static std::vector<PcKey> table = DefaultPcKeys();
+		return table;
+	}
 
 	const KeyDef& Key( int key )
 	{
@@ -143,14 +162,107 @@ namespace kbcore
 
 	int KeyFromVirtualKey( unsigned vk, bool shift )
 	{
-		for (const PcKey& p : PC_KEYS)
+		for (const PcKey& p : PcTable())
 		{
-			if (p.vk == vk) return p.key;
+			if ((p.vk == vk) && !(p.noShift && shift)) return p.key;
 		}
-		if ((vk >= '0') && (vk <= '9')) return shift ? 0 : KeyFromChar( static_cast<char>(vk) );// the digits of the row (with the shift they are signs)
-		if ((vk >= 0x60) && (vk <= 0x69)) return KeyFromChar( static_cast<char>('0' + (vk - 0x60)) );// the numeric keypad
-		if ((vk >= 'A') && (vk <= 'F')) return KeyFromChar( static_cast<char>(vk) );
 		return 0;
+	}
+
+	struct VkName
+	{
+		const char* name;
+		unsigned vk;
+	};
+	static const VkName VK_NAMES[] = {
+		{"ENTER", 0x0D}, {"BACKSPACE", 0x08}, {"SPACE", 0x20}, {"DELETE", 0x2E}, {"INSERT", 0x2D}, {"HOME", 0x24}, {"END", 0x23}, {"PAGEUP", 0x21}, {"PAGEDOWN", 0x22},
+		{"NUM+", 0x6B}, {"NUM-", 0x6D}, {"NUM.", 0x6E}, {"NUM*", 0x6A}, {"NUM/", 0x6F},
+		{"=", 0xBB}, {",", 0xBC}, {"-", 0xBD}, {".", 0xBE}, {"/", 0xBF}, {";", 0xBA}, {"'", 0xDE}, {"[", 0xDB}, {"]", 0xDD}, {"\\", 0xDC}, {"`", 0xC0}
+	};
+
+	unsigned VirtualKeyFromName( const std::string& name )
+	{
+		const std::string n = Upper( name );
+		if (n.empty()) return 0;
+		if ((n.size() == 1) && (((n[0] >= 'A') && (n[0] <= 'Z')) || ((n[0] >= '0') && (n[0] <= '9')))) return static_cast<unsigned>(n[0]);
+		if ((n[0] == 'F') && (n.size() >= 2) && (n.size() <= 3) && isdigit( static_cast<unsigned char>(n[1]) ))
+		{
+			const int f = atoi( n.c_str() + 1 );
+			if ((f >= 1) && (f <= 12)) return static_cast<unsigned>(0x70 + f - 1);
+		}
+		if ((n.size() == 4) && (n.compare( 0, 3, "NUM" ) == 0) && isdigit( static_cast<unsigned char>(n[3]) )) return static_cast<unsigned>(0x60 + (n[3] - '0'));
+		for (const VkName& v : VK_NAMES)
+		{
+			if (n == v.name) return v.vk;
+		}
+		return 0;
+	}
+
+	std::string VirtualKeyName( unsigned vk )
+	{
+		if (vk == 0x0D) return "Ent";
+		if (vk == 0x08) return "BkSp";
+		if (vk == 0x20) return "Spc";
+		if ((vk >= 0x70) && (vk <= 0x7B)) return "F" + std::to_string( vk - 0x70 + 1 );
+		if ((vk >= 0x60) && (vk <= 0x69)) return "N" + std::to_string( vk - 0x60 );
+		for (const VkName& v : VK_NAMES)
+		{
+			if (v.vk == vk) return std::string( v.name ).compare( 0, 3, "NUM" ) == 0 ? "N" + std::string( v.name + 3 ) : v.name;
+		}
+		if (((vk >= 'A') && (vk <= 'Z')) || ((vk >= '0') && (vk <= '9'))) return std::string( 1, static_cast<char>(vk) );
+		return "";
+	}
+
+	static bool Reserved( unsigned vk )
+	{
+		return (vk == 0x09) || (vk == 0x1B) || (vk == 0x10) || (vk == 0x11) || (vk == 0x12);// Tab, Escape, Shift, Ctrl, Alt
+	}
+
+	bool MapPcKeys( int key, const std::string& list )
+	{
+		if ((key < 1) || (key > ssvapi::KEY_COUNT)) return false;
+		std::vector<unsigned> vks;
+		size_t i = 0;
+		while (i <= list.size())
+		{
+			size_t j = list.find( ',', i );
+			if (j == std::string::npos) j = list.size();
+			std::string item = list.substr( i, j - i );
+			const size_t a = item.find_first_not_of( " \t" ), b = item.find_last_not_of( " \t" );
+			item = (a == std::string::npos) ? "" : item.substr( a, b - a + 1 );
+			if (!item.empty())
+			{
+				// a name that is only a comma is written as COMMA
+				const unsigned vk = Upper( item ) == "COMMA" ? 0xBCu : VirtualKeyFromName( item );
+				if ((vk == 0) || Reserved( vk )) return false;
+				vks.push_back( vk );
+			}
+			i = j + 1;
+		}
+		std::vector<PcKey>& table = PcTable();
+		table.erase( std::remove_if( table.begin(), table.end(), [&]( const PcKey& p ) {
+			if (p.key == key) return true;
+			return std::find( vks.begin(), vks.end(), p.vk ) != vks.end();
+		} ), table.end() );
+		for (unsigned vk : vks) table.push_back( {vk, key, false} );
+		return true;
+	}
+
+	void ResetPcKeys()
+	{
+		PcTable() = DefaultPcKeys();
+	}
+
+	std::string PcHint( int key )
+	{
+		for (const PcKey& p : PcTable())
+		{
+			if (p.key != key) continue;
+			const std::string name = VirtualKeyName( p.vk );
+			const std::string label = Key( key ).label;
+			return (name == label) ? "" : name;
+		}
+		return "";
 	}
 
 	bool ParseKeys( const std::string& text, std::vector<int>& keys, size_t& errorAt )

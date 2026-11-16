@@ -1,0 +1,68 @@
+/****************************************************************************
+  This file is part of Space Shuttle Vessel
+  The external MDU (the plugin SSV_MDU): the geometry of the window (the bar, the picture, the keys of the edge menu), the choice of the display and the names of the pages.
+  No Orbiter and no Windows are needed here (the tests use this file).
+
+  Space Shuttle Vessel is free software; you can redistribute it and/or
+  modify it under the terms of the GNU General Public License as published by
+  the Free Software Foundation; either version 2 of the License, or
+  (at your option) any later version.
+
+  Space Shuttle Vessel is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+  GNU General Public License for more details.
+
+  You should have received a copy of the GNU General Public License
+  along with Space Shuttle Vessel; if not, write to the Free Software
+  Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+
+  See https://www.gnu.org/licenses/old-licenses/gpl-2.0.en.html or
+  file SSV-LICENSE.txt for more details.
+
+  **************************************************************************/
+#ifndef _SSV_MDU_CORE_H_
+#define _SSV_MDU_CORE_H_
+
+
+#include <SSV_ExternalAPI.h>
+#include <string>
+
+
+namespace mducore
+{
+	struct Box
+	{
+		int x, y, w, h;
+		bool Contains( int px, int py ) const {return (px >= x) && (px < (x + w)) && (py >= y) && (py < (y + h));}
+	};
+
+	inline constexpr int BAR_HEIGHT = 36;// the bar above the picture (the arrows, the name, the lamps)
+	inline constexpr int MARGIN = 8;
+
+	/** The square of the picture in a window of w x h pixels (client area): the biggest one under the bar, in the middle. */
+	Box PictureBox( int w, int h );
+	/** The bar above the picture. */
+	Box BarBox( int w, int h );
+	/** The arrows of the choice of the display: 0 the one that goes back, 1 the one that goes on. */
+	Box ArrowBox( int which, int w );
+
+	/** The key of the edge menu at a point of the window (0 to ssvapi::MDU_BUTTON_COUNT - 1), -1: none. The keys are where the display draws them (the bottom of the picture). */
+	int HitEdgeKey( int w, int h, int x, int y );
+	/** The area of an edge key in the window. */
+	Box EdgeKeyBox( int w, int h, int key );
+	/** The arrow at a point: 0, 1, -1: none. */
+	int HitArrow( int w, int h, int x, int y );
+
+	/** The display after (dir = 1) or before (dir = -1) a display, round the list. */
+	int NextMdu( int mdu, int dir );
+	/** The display with a name ("CDR1", "plt2"...), -1 if there is none. */
+	int MduFromName( const std::string& name );
+	/** The name of a page of the display ("DPS", "A/E PFD"...), "?" if it is not known. */
+	const char* PageName( int page );
+	/** The key of the edge menu that a key of the PC presses ('1' to '5'), -1: none. */
+	int EdgeKeyFromChar( char c );
+}
+
+
+#endif// _SSV_MDU_CORE_H_
