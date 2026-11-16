@@ -5995,6 +5995,25 @@ static void test_mdu_core( void )
 	for (int i = 0; i < ssvapi::MDU_COUNT; i++) CHECK( MduFromName( ssvapi::MduName( i ) ) == i );
 	CHECK( MduFromName( "plt2" ) == ssvapi::MDU_PLT2 );
 	CHECK( MduFromName( "nonsense" ) == -1 );
+	// the list of displays of the windows: the first one that no window shows
+	int bad = -1;
+	const std::vector<int> list = ParseDisplays( "CDR1, plt1 ,, MFD2", &bad );
+	CHECK( bad == 0 );
+	CHECK( list.size() == 3 );
+	CHECK( (list.size() == 3) && (list[0] == ssvapi::MDU_CDR1) && (list[1] == ssvapi::MDU_PLT1) && (list[2] == ssvapi::MDU_MFD2) );
+	CHECK( ParseDisplays( "CDR1, nonsense, X", &bad ).size() == 1 );
+	CHECK( bad == 2 );
+	CHECK( ParseDisplays( "", &bad ).empty() );
+	bool shown[ssvapi::MDU_COUNT] = {};
+	CHECK( PickDisplay( list, shown ) == ssvapi::MDU_CDR1 );
+	shown[ssvapi::MDU_CDR1] = true;
+	CHECK( PickDisplay( list, shown ) == ssvapi::MDU_PLT1 );
+	shown[ssvapi::MDU_PLT1] = true;
+	shown[ssvapi::MDU_CDR2] = true;// a window that is not in the list does not count
+	CHECK( PickDisplay( list, shown ) == ssvapi::MDU_MFD2 );
+	shown[ssvapi::MDU_MFD2] = true;
+	CHECK( PickDisplay( list, shown ) == ssvapi::MDU_CDR1 );// all of them are shown: the first one again
+	CHECK( PickDisplay( std::vector<int>(), shown ) == -1 );
 	CHECK( std::string( PageName( 1 ) ) == "A/E PFD" );
 	CHECK( std::string( PageName( 99 ) ) == "?" );
 	CHECK( EdgeKeyFromChar( '1' ) == 0 );

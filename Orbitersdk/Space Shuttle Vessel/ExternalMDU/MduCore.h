@@ -27,6 +27,7 @@
 
 #include <SSV_ExternalAPI.h>
 #include <string>
+#include <vector>
 
 
 namespace mducore
@@ -58,6 +59,10 @@ namespace mducore
 	int NextMdu( int mdu, int dir );
 	/** The display with a name ("CDR1", "plt2"...), -1 if there is none. */
 	int MduFromName( const std::string& name );
+	/** The displays of a list of names ("CDR1, plt1 , MFD2"); a name that is not one is skipped (`bad` counts them). */
+	std::vector<int> ParseDisplays( const std::string& text, int* bad = nullptr );
+	/** The display for a new window: the first of the list that no window shows, else the first of the list (all of them are shown); -1 for an empty list. `open` has a flag for each display. */
+	int PickDisplay( const std::vector<int>& list, const bool open[ssvapi::MDU_COUNT] );
 	/** The name of a page of the display ("DPS", "A/E PFD"...), "?" if it is not known. */
 	const char* PageName( int page );
 	/** The key of the edge menu that a key of the PC presses ('1' to '5'), -1: none. */

@@ -423,10 +423,16 @@ namespace vc
 		CreateGDIObjects();
 		CreateTapes_GDI();
 		if (!hDC_ADI) CreateADI();
+		// the state of the context that the pages expect (a new memory DC has an opaque white background: white text would vanish)
+		const int save = SaveDC( hDC );
+		SetBkMode( hDC, TRANSPARENT );
+		SetBkColor( hDC, RGB( 0, 0, 0 ) );
+		SetTextAlign( hDC, TA_LEFT | TA_TOP );
 		HdcPad pad( hDC );
 		bPaintToHdc = true;
 		PaintDisplay( &pad );
 		bPaintToHdc = false;
+		RestoreDC( hDC, save );
 	}
 
 	bool MDU::PressEdgeKey( int button )

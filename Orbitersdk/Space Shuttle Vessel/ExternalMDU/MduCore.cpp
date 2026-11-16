@@ -106,6 +106,38 @@ namespace mducore
 		return -1;
 	}
 
+	std::vector<int> ParseDisplays( const std::string& text, int* bad )
+	{
+		std::vector<int> list;
+		if (bad != nullptr) *bad = 0;
+		size_t i = 0;
+		while (i <= text.size())
+		{
+			size_t j = text.find( ',', i );
+			if (j == std::string::npos) j = text.size();
+			const std::string item = text.substr( i, j - i );
+			const size_t a = item.find_first_not_of( " \t" ), b = item.find_last_not_of( " \t" );
+			if (a != std::string::npos)
+			{
+				const int mdu = MduFromName( item.substr( a, b - a + 1 ) );
+				if (mdu >= 0) list.push_back( mdu );
+				else if (bad != nullptr) (*bad)++;
+			}
+			i = j + 1;
+		}
+		return list;
+	}
+
+	int PickDisplay( const std::vector<int>& list, const bool open[ssvapi::MDU_COUNT] )
+	{
+		if (list.empty()) return -1;
+		for (int mdu : list)
+		{
+			if (!open[mdu]) return mdu;
+		}
+		return list[0];
+	}
+
 	const char* PageName( int page )
 	{
 		static const char* const NAMES[8] = {"DPS", "A/E PFD", "ORBIT PFD", "OMS/MPS", "HYD/APU", "SPI", "CST MENU", "IDP CST"};

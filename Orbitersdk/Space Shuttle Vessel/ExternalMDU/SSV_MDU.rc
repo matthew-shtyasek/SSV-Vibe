@@ -1,15 +1,10 @@
 #include "resource.h"
 #include <windows.h>
 
-// the windows of the displays: no controls, they are drawn by the plugin; 300 x 340 dialog units (about 450 x 570 pixels), the size can be changed
-#define MDU_WINDOW(id, title) \
-id DIALOGEX 0, 0, 300, 340 \
-STYLE DS_SETFONT | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX \
-CAPTION title \
-FONT 8, "MS Shell Dlg", 400, 0, 0x1 \
-BEGIN \
+// the window of a display: no controls, it is drawn by the plugin; 300 x 340 dialog units (about 450 x 570 pixels), the size can be changed
+IDD_MDU DIALOGEX 0, 0, 300, 340
+STYLE DS_SETFONT | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX
+CAPTION "SSV MDU"
+FONT 8, "MS Shell Dlg", 400, 0, 0x1
+BEGIN
 END
-
-MDU_WINDOW(IDD_MDU1, "SSV MDU 1")
-MDU_WINDOW(IDD_MDU2, "SSV MDU 2")
-MDU_WINDOW(IDD_MDU3, "SSV MDU 3")

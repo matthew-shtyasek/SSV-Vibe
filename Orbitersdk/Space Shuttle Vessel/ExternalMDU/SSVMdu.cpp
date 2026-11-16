@@ -29,12 +29,13 @@
 #include "MduCore.h"
 #include "resource.h"
 #include <cstdio>
+#include <vector>
 
 
 namespace
 {
 	constexpr const char* CONFIG_FILE = "Config\\SSV\\ExternalMDU.cfg";
-	constexpr int SLOTS = 3;// the windows that can be open at the same time
+	constexpr int MAX_WINDOWS = 8;// the windows that can be open at the same time
 	constexpr int TIMER_ID = 1;
 	constexpr int DEFAULT_PERIOD_MS = 100;// the picture is made again 10 times a second
 	constexpr int MIN_PERIOD_MS = 33;
@@ -53,15 +54,13 @@ namespace
 	struct Config
 	{
 		int period = DEFAULT_PERIOD_MS;
-		int mdu[SLOTS] = {ssvapi::MDU_CDR1, ssvapi::MDU_CDR2, ssvapi::MDU_PLT1};// the display of each window at the start
+		std::vector<int> displays = {ssvapi::MDU_CDR1, ssvapi::MDU_CDR2, ssvapi::MDU_PLT1, ssvapi::MDU_PLT2, ssvapi::MDU_MFD1, ssvapi::MDU_MFD2, ssvapi::MDU_CRT1, ssvapi::MDU_CRT2, ssvapi::MDU_CRT3, ssvapi::MDU_CRT4, ssvapi::MDU_AFD1};// the displays that new windows take, one after another
 	};
 
 	/** One window. */
 	struct Slot
 	{
-		int index = 0;
 		HWND dlg = NULL;
-		DWORD command = 0;
 		int mdu = 0;
 		HDC memDc = NULL;// the picture of the display, 512 x 512
 		HBITMAP bitmap = NULL;
@@ -77,8 +76,8 @@ namespace
 
 	HINSTANCE g_inst = NULL;
 	Config g_config;
-	Slot g_slot[SLOTS];
-	const int DIALOG_IDS[SLOTS] = {IDD_MDU1, IDD_MDU2, IDD_MDU3};
+	Slot g_slot[MAX_WINDOWS];
+	DWORD g_command = 0;
 
 	void ReadConfig()
 	{
@@ -88,13 +87,13 @@ namespace
 				g_config.period = atoi( value.c_str() );
 				if (g_config.period < MIN_PERIOD_MS) g_config.period = MIN_PERIOD_MS;
 			}
-			else if (!_strnicmp( key.c_str(), "Window", 6 ))
+			else if (!_stricmp( key.c_str(), "Displays" ))
 			{
-				// "Window2 = PLT2": the display that a window shows when it is opened
-				const int n = atoi( key.c_str() + 6 );
-				const int mdu = mducore::MduFromName( value );
-				if ((n >= 1) && (n <= SLOTS) && (mdu >= 0)) g_config.mdu[n - 1] = mdu;
-				else oapiWriteLogV( "(SSV_MDU) the line is not understood: %s = %s", key.c_str(), value.c_str() );
+				// "Displays = CDR1, PLT1, MFD1": the displays that the windows take when they are opened, one after another
+				int bad = 0;
+				const std::vector<int> list = mducore::ParseDisplays( value, &bad );
+				if (bad > 0) oapiWriteLogV( "(SSV_MDU) the line is not understood: %s = %s", key.c_str(), value.c_str() );
+				else if (!list.empty()) g_config.displays = list;
 			}
 		} );
 	}
@@ -158,7 +157,7 @@ namespace
 		s.mdu = mdu;
 		s.hoverKey = -1;
 		char title[64];
-		sprintf_s( title, "SSV MDU %d - %s", s.index + 1, ssvapi::MduName( mdu ) );
+		sprintf_s( title, "SSV MDU - %s", ssvapi::MduName( mdu ) );
 		if (s.dlg != NULL) SetWindowTextA( s.dlg, title );
 		Refresh( s );
 	}
@@ -420,14 +419,21 @@ namespace
 
 	void OpenWindow( void* context )
 	{
-		Slot& s = *static_cast<Slot*>(context);
-		if (s.dlg != NULL)
+		// a new window: the first free slot, with the first display of the list that no window shows
+		Slot* free = nullptr;
+		bool open[ssvapi::MDU_COUNT] = {};
+		for (Slot& s : g_slot)
 		{
-			SetForegroundWindow( s.dlg );
+			if (s.dlg != NULL) open[s.mdu] = true;
+			else if (free == nullptr) free = &s;
+		}
+		if (free == nullptr)
+		{
+			oapiWriteLogV( "(SSV_MDU) %d windows are open, no more", MAX_WINDOWS );
 			return;
 		}
-		s.mdu = g_config.mdu[s.index];
-		oapiOpenDialogEx( g_inst, DIALOG_IDS[s.index], DialogProc, 0, &s );
+		free->mdu = mducore::PickDisplay( g_config.displays, open );
+		oapiOpenDialogEx( g_inst, IDD_MDU, DialogProc, DLG_ALLOWMULTI, free );
 	}
 }
 
@@ -436,23 +442,14 @@ DLLCLBK void InitModule( HINSTANCE hDLL )
 {
 	g_inst = hDLL;
 	ReadConfig();
-	for (int i = 0; i < SLOTS; i++)
-	{
-		Slot& s = g_slot[i];
-		s.index = i;
-		s.mdu = g_config.mdu[i];
-		static char names[SLOTS][32], notes[SLOTS][160];// Orbiter keeps the texts
-		sprintf_s( names[i], "SSV MDU %d", i + 1 );
-		sprintf_s( notes[i], "A display of the orbiter (MDU) in window %d: the picture of the glass of the cockpit, with its power.", i + 1 );
-		s.command = oapiRegisterCustomCmd( names[i], notes[i], OpenWindow, &s );
-	}
+	g_command = oapiRegisterCustomCmd( const_cast<char*>("SSV MDU"), const_cast<char*>("A display of the orbiter (MDU) in a window of its own: the picture of the glass of the cockpit, with its power. Every call opens another window."), OpenWindow, NULL );
 }
 
 DLLCLBK void ExitModule( HINSTANCE hDLL )
 {
-	for (int i = 0; i < SLOTS; i++)
+	oapiUnregisterCustomCmd( g_command );
+	for (Slot& s : g_slot)
 	{
-		oapiUnregisterCustomCmd( g_slot[i].command );
-		if (g_slot[i].dlg != NULL) oapiCloseDialog( g_slot[i].dlg );
+		if (s.dlg != NULL) oapiCloseDialog( s.dlg );
 	}
 }
