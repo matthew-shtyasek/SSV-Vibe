@@ -1050,7 +1050,7 @@ void Atlantis::LogSegment( flightlog::Writer& log, bool resumed ) const
 
 void Atlantis::RunReportOnExit( void )
 {
-	// the debrief of the run, made by the program of the report in its own process (the game does not wait for it): html and pdf in the folder of the run
+	// the debrief of the run, made by the program of the report in its own process (the game does not wait for it): html in the folder of the run, the pdf too if the option says so (Edge needs tens of seconds of the whole PC for it)
 	if ((options == NULL) || !options->FlightDataLog() || !options->FlightReportOnExit() || (runId == 0)) return;
 	char digits[flightlog::RUN_ID_DIGITS + 4];
 	flightlog::FormatRunId( digits, sizeof( digits ), runId );
@@ -1065,7 +1065,7 @@ void Atlantis::RunReportOnExit( void )
 		return;
 	}
 	char cmd[1024];
-	_snprintf_s( cmd, sizeof( cmd ), _TRUNCATE, "\"%s\" --logs \"%s\" --session %s --vessel \"%s\" --pdf --quiet", exe, logs, digits, GetName() );
+	_snprintf_s( cmd, sizeof( cmd ), _TRUNCATE, "\"%s\" --logs \"%s\" --session %s --vessel \"%s\"%s --quiet", exe, logs, digits, GetName(), options->FlightReportPdf() ? " --pdf" : "" );
 	STARTUPINFOA si = {};
 	si.cb = sizeof( si );
 	si.dwFlags = STARTF_USESHOWWINDOW;

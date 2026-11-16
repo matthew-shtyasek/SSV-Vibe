@@ -163,6 +163,12 @@ class SSVOptions
 			return values[settings::FLIGHT_REPORT_ON_EXIT] != 0.0;
 		}
 
+		/** @return true if the report of the run is also made as a pdf (Edge prints it, it loads the PC for tens of seconds) */
+		bool FlightReportPdf( void ) const
+		{
+			return values[settings::FLIGHT_REPORT_PDF] != 0.0;
+		}
+
 		bool EIUDataRecorder( void ) const
 		{
 			return values[settings::EIU_DATA_RECORDER] != 0.0;

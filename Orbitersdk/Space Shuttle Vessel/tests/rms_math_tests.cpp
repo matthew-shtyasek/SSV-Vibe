@@ -2757,6 +2757,7 @@ static void test_flight_log( void )
 	CHECK( strstr( flightlog::REPORT_EXE, "Utils\\SSV_FlightReport\\" ) == flightlog::REPORT_EXE );
 	// the option is on by default and is in the configuration file of the vehicle (test of the table of the options)
 	CHECK( settings::ITEMS[settings::FLIGHT_REPORT_ON_EXIT].def == 1.0 );
+	CHECK( settings::ITEMS[settings::FLIGHT_REPORT_PDF].def == 0.0 );// the pdf loads the PC for tens of seconds: only when it is asked for
 	CHECK( settings::ITEMS[settings::FLIGHT_DATA_LOG].def == 1.0 );
 }
 
