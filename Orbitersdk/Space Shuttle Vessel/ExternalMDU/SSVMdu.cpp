@@ -54,6 +54,7 @@ namespace
 	struct Config
 	{
 		int period = DEFAULT_PERIOD_MS;
+		bool gdi = false;// Picture = Gdi: the pages of GDI (without the Sketchpad of the cockpit)
 		std::vector<int> displays = {ssvapi::MDU_CDR1, ssvapi::MDU_CDR2, ssvapi::MDU_PLT1, ssvapi::MDU_PLT2, ssvapi::MDU_MFD1, ssvapi::MDU_MFD2, ssvapi::MDU_CRT1, ssvapi::MDU_CRT2, ssvapi::MDU_CRT3, ssvapi::MDU_CRT4, ssvapi::MDU_AFD1};// the displays that new windows take, one after another
 	};
 
@@ -87,6 +88,7 @@ namespace
 				g_config.period = atoi( value.c_str() );
 				if (g_config.period < MIN_PERIOD_MS) g_config.period = MIN_PERIOD_MS;
 			}
+			else if (!_stricmp( key.c_str(), "Picture" )) g_config.gdi = !_stricmp( value.c_str(), "Gdi" );
 			else if (!_stricmp( key.c_str(), "Displays" ))
 			{
 				// "Displays = CDR1, PLT1, MFD1": the displays that the windows take when they are opened, one after another
@@ -145,6 +147,7 @@ namespace
 		p.size = static_cast<int>(sizeof( p ));
 		p.mdu = s.mdu;
 		p.hdc = s.memDc;
+		p.flags = g_config.gdi ? ssvapi::MDU_PAINT_GDI : 0;
 		if (static_cast<VESSEL3*>(oapiGetVesselInterface( s.vessel ))->clbkGeneric( ssvapi::MSG_MDU_PAINT, 0, &p ) == 1)
 		{
 			s.info = p;

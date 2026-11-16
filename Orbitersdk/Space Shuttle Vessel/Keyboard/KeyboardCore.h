@@ -69,6 +69,11 @@ namespace kbcore
 	 */
 	int KeyFromVirtualKey( unsigned vk, bool shift );
 
+	/** The virtual key code of a key of Orbiter (OAPI_KEY_*, the scan codes of DirectInput: the keys that Orbiter gives to the plugins), 0 if it is not one that the keyboard uses. */
+	unsigned VirtualKeyFromOapiKey( unsigned oapiKey );
+	/** The key that a key of Orbiter presses (through the table of the keys of the PC), 0: none. */
+	int KeyFromOapiKey( unsigned oapiKey, bool shift );
+
 	/** The virtual key code of a name of a key of the PC ("F7", "I", "5", "ENTER", "BACKSPACE", "SPACE", "NUM5", "NUM+", "NUM-", "NUM.", "=", "-", ".", ",", ";", "/"...; not case sensitive), 0 if the name is not known. */
 	unsigned VirtualKeyFromName( const std::string& name );
 	/** The short name of a key of the PC for the hint on a key ("F1", "I", "Ent", "BkSp"). */

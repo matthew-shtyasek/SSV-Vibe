@@ -497,7 +497,7 @@ namespace vc
 		/** The display has power: its main bus, the breaker, the power knob of the bezel and the IDP that drives it (the picture is black without it). */
 		bool IsDisplayPowered( void ) const;
 		/** Paints the picture (512 x 512) on a device context: for the window of another module (the plugin of the external MDU). */
-		void PaintToHdc( HDC hDC );
+		void PaintToHdc( HDC hDC, bool bForceGdi = false );
 		/** A press of a key of the edge menu (0 to EDGE_KEY_COUNT - 1 from the left), as the click on the bezel in the cockpit. */
 		bool PressEdgeKey( int button );
 		int GetPage( void ) const {return display;}

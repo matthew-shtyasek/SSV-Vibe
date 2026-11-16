@@ -33,8 +33,8 @@
 namespace kbui
 {
 	/** The size of the window in the units of the drawing (the window can have any size: the drawing is scaled and stays in the middle). */
-	inline constexpr int DESIGN_WIDTH = 520;
-	inline constexpr int DESIGN_HEIGHT = 700;
+	inline constexpr int DESIGN_WIDTH = 340;
+	inline constexpr int DESIGN_HEIGHT = 864;
 
 	/** The two looks of the window: the dark one with the lit keys, and the one of the keyboard in the cockpit (the grey plate with the screws, black keys with white letters). */
 	enum Skin
@@ -64,6 +64,8 @@ namespace kbui
 		int udpActivity = 0;// a command came a moment ago (the lamp of the external input)
 		unsigned frame = 0;// counts the frames (the cursor flashes)
 		int skin = SKIN_MODERN;// Skin
+		bool showHints = false;// the keys of the PC are shown on the keys (a badge in the corner)
+		bool capture = false;// the keys of the PC are taken in the window of the simulation too (see SSVKeyboard.cpp)
 	};
 
 	/** The key at a point of the window (the client area, w x h pixels), 0: none. */
@@ -72,6 +74,10 @@ namespace kbui
 	int HitSelector( int w, int h, int x, int y );
 	/** The look at a point of the switch of the looks (the two halves of it in the header), -1: none. */
 	int HitSkin( int w, int h, int x, int y );
+	/** The switches under the line of the entry: TOGGLE_HINTS (the badges with the keys of the PC) and TOGGLE_CAPTURE (the keys of the PC in the window of the simulation), -1: none. */
+	inline constexpr int TOGGLE_HINTS = 0;
+	inline constexpr int TOGGLE_CAPTURE = 1;
+	int HitToggle( int w, int h, int x, int y );
 	/** True if the point is on the line of the fast entry. */
 	bool HitLine( int w, int h, int x, int y );
 

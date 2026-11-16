@@ -1,8 +1,8 @@
 #include "resource.h"
 #include <windows.h>
 
-// the window of the keyboard: no controls, it is drawn by the plugin; the size is 330 x 400 dialog units (about 500 x 670 pixels) and can be changed
-IDD_KEYBOARD DIALOGEX 0, 0, 330, 400
+// the window of the keyboard: no controls, it is drawn by the plugin; the size is 225 x 520 dialog units (about 340 x 870 pixels) and can be changed
+IDD_KEYBOARD DIALOGEX 0, 0, 225, 520
 STYLE DS_SETFONT | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX
 CAPTION "SSV DPS Keyboard"
 FONT 8, "MS Shell Dlg", 400, 0, 0x1

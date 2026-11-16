@@ -51,6 +51,7 @@ namespace ssvapi
 	inline constexpr int MDU_COUNT = 11;
 	inline constexpr int MDU_SIZE = 512;// the picture of an MDU is MDU_SIZE x MDU_SIZE pixels
 	inline constexpr int MDU_BUTTON_COUNT = 5;// the keys of the edge menu below the picture
+	inline constexpr int MDU_PAINT_GDI = 1;// MduPaint::flags
 
 	/** The three keyboards of the orbiter: the commander's and the pilot's on panel C2 and the one of the mission specialist on the aft panel A12A2. */
 	enum Keyboard
@@ -100,6 +101,7 @@ namespace ssvapi
 		int size;// sizeof( KeyboardState ) of the module that asks
 		IdpState idp[IDP_COUNT];
 		int receivingIdp[KEYBOARD_COUNT];// the IDP (1 to 4) that takes the keys of the keyboard now, 0: none
+		int majorMode;// the major mode of the GPCs (for example 201), 0: none
 	};
 
 	/** MSG_KEYBOARD_KEY: one press of a key (the key goes into the scratch pad of the IDP that has the keyboard selected, as a press with the mouse on the keyboard of the cockpit does). */
@@ -135,6 +137,7 @@ namespace ssvapi
 		int size;// sizeof( MduPaint ) of the module that asks
 		int mdu;// Mdu
 		HDC hdc;// where to paint
+		int flags;// in: MDU_PAINT_GDI to paint with GDI (the pages of the inline client) and not as the cockpit does
 		int available;// out: the display exists in this orbiter (it was painted)
 		int powered;// out: the display has power (without it the picture is black)
 		int idp;// out: the IDP (1 to 4) that drives it, 0: none

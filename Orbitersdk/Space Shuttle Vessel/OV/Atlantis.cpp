@@ -5898,6 +5898,7 @@ int Atlantis::clbkGeneric( int msgid, int prm, void* context )
 		if ((state == NULL) || (state->size < static_cast<int>(sizeof( ssvapi::KeyboardState ))) || (state->version > ssvapi::API_VERSION)) return 0;
 		state->version = ssvapi::API_VERSION;
 		for (int k = 0; k < ssvapi::KEYBOARD_COUNT; k++) state->receivingIdp[k] = 0;
+		state->majorMode = static_cast<int>(GetGPCMajorMode());
 		for (int i = 0; i < ssvapi::IDP_COUNT; i++)
 		{
 			const dps::IDP* idp = pIDP[i];
@@ -5946,7 +5947,7 @@ int Atlantis::clbkGeneric( int msgid, int prm, void* context )
 		if (mdu == NULL) return 1;
 		try
 		{
-			mdu->PaintToHdc( paint->hdc );
+			mdu->PaintToHdc( paint->hdc, (paint->flags & ssvapi::MDU_PAINT_GDI) != 0 );
 		}
 		catch (const std::exception& e)
 		{

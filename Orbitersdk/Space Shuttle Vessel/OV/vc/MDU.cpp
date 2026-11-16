@@ -418,10 +418,10 @@ namespace vc
 			HDC GetDC() override {return hdc;}
 	};
 
-	void MDU::PaintToHdc( HDC hDC )
+	void MDU::PaintToHdc( HDC hDC, bool bForceGdi )
 	{
 		// with the D3D9 client the picture is painted as in the cockpit (the Sketchpad, the ball of the ADI as a mesh) on a surface and copied; without it, or if that does not work, with GDI
-		if ((STS()->D3D9() != NULL) && bPictureViaSurface)
+		if ((STS()->D3D9() != NULL) && bPictureViaSurface && !bForceGdi)
 		{
 			if (PaintToHdcViaSurface( hDC )) return;
 			bPictureViaSurface = false;
@@ -434,7 +434,7 @@ namespace vc
 	{
 		if (sfhPicture == NULL)
 		{
-			sfhPicture = oapiCreateSurfaceEx( 512, 512, OAPISURFACE_RENDERTARGET | OAPISURFACE_GDI | OAPISURFACE_SKETCHPAD | OAPISURFACE_NOMIPMAPS );
+			sfhPicture = oapiCreateSurfaceEx( 512, 512, OAPISURFACE_TEXTURE | OAPISURFACE_RENDERTARGET | OAPISURFACE_NOMIPMAPS );
 			if (sfhPicture == NULL) return false;
 		}
 		oapi::Sketchpad* skp = oapiGetSketchpad( sfhPicture );

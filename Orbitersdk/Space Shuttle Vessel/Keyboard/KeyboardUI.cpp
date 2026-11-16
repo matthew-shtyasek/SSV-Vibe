@@ -21,29 +21,30 @@
 
   **************************************************************************/
 #include "KeyboardUI.h"
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 
 
 namespace kbui
 {
 	// ---- the places (the units of the drawing) ----
-	static const RECT HEADER = {0, 0, DESIGN_WIDTH, 44};
-	static const RECT DISPLAY = {20, 52, 500, 132};
-	static const RECT SELECTOR_PANEL = {20, 142, 500, 254};
-	static const POINT KNOB_CENTRE = {104, 208};
-	static const int KNOB_RADIUS = 28;
-	static const POINT KNOB_LABELS[ssvapi::KEYBOARD_COUNT] = {{54, 168}, {104, 160}, {154, 168}};
-	static const int LABEL_HALF_WIDTH = 28;
-	static const int LABEL_HALF_HEIGHT = 16;
-	static const int KEY_LEFT = 24;
-	static const int KEY_TOP = 272;
-	static const int KEY_WIDTH = 112;
-	static const int KEY_HEIGHT = 40;
-	static const int KEY_GAP = 8;
-	static const RECT LINE_BOX = {24, 660, 496, 692};
-	static const RECT SKIN_SWITCH = {326, 28, 496, 46};// two halves: MODERN | SHUTTLE
-	static const RECT KEY_PLATE = {12, 260, DESIGN_WIDTH - 12, 656};// the plate under the keys (the look of the cockpit)
+	static const RECT DISPLAY = {16, 46, 324, 122};
+	static const RECT SELECTOR_PANEL = {16, 128, 324, 184};
+	static const int SEGMENT_TOP = 146;
+	static const int SEGMENT_BOTTOM = 178;
+	static const int SEGMENT_LEFT = 26;
+	static const int SEGMENT_WIDTH = 92;
+	static const int SEGMENT_GAP = 6;
+	static const RECT KEY_PLATE = {13, 192, 327, 794};// the plate under the keys
+	static const int KEY_LEFT = 29;
+	static const int KEY_TOP = 208;
+	static const int KEY_SIZE = 66;// the keys are square, as the keys of the keyboard of the cockpit
+	static const int KEY_GAP = 6;
+	static const RECT LINE_BOX = {16, 802, 324, 828};
+	static const RECT TOGGLE_BOX[2] = {{16, 834, 116, 856}, {122, 834, 222, 856}};
+	static const RECT SKIN_SWITCH = {176, 6, 298, 26};// two halves: MODERN | SHUTTLE
 
 	// ---- the colours (the dark grey of the panels of the orbiter, the green of the CRT, the amber of the lamps) ----
 	static const COLORREF BEZEL = RGB( 34, 36, 38 );
@@ -56,7 +57,6 @@ namespace kbui
 	static const COLORREF CRT_TEXT = RGB( 70, 238, 120 );
 	static const COLORREF CRT_DIM = RGB( 22, 70, 38 );
 	static const COLORREF AMBER = RGB( 255, 170, 20 );
-	static const COLORREF AMBER_DARK = RGB( 78, 52, 8 );
 	static const COLORREF LAMP_GREEN = RGB( 60, 220, 110 );
 	static const COLORREF LAMP_GREEN_DARK = RGB( 18, 52, 30 );
 	static const COLORREF RED = RGB( 230, 50, 40 );
@@ -71,7 +71,6 @@ namespace kbui
 	{
 		bool shuttle;
 		COLORREF window, plate, plateLight, text, dim;
-		COLORREF knob;
 		COLORREF functionFace, functionText, dataFace, dataText;
 		COLORREF hintBack, hintText;
 	};
@@ -82,9 +81,9 @@ namespace kbui
 		{
 			// the plate of the panels of the cockpit: light grey, the keys black with white letters
 			return Palette{true, RGB( 84, 86, 84 ), RGB( 150, 152, 148 ), RGB( 186, 188, 184 ), RGB( 22, 22, 22 ), RGB( 52, 54, 52 ),
-				RGB( 20, 20, 20 ), RGB( 14, 14, 14 ), RGB( 240, 240, 236 ), RGB( 14, 14, 14 ), RGB( 240, 240, 236 ), RGB( 232, 232, 226 ), RGB( 24, 24, 24 )};
+				RGB( 14, 14, 14 ), RGB( 240, 240, 236 ), RGB( 14, 14, 14 ), RGB( 240, 240, 236 ), RGB( 232, 232, 226 ), RGB( 24, 24, 24 )};
 		}
-		return Palette{false, BEZEL, PANEL, PANEL_LIGHT, WHITE_TEXT, DIM_TEXT, KEY_FUNCTION_FACE,
+		return Palette{false, BEZEL, PANEL, PANEL_LIGHT, WHITE_TEXT, DIM_TEXT,
 			KEY_FUNCTION_FACE, KEY_FUNCTION_TEXT, KEY_DATA_FACE, KEY_DATA_TEXT, RGB( 30, 31, 33 ), AMBER};
 	}
 
@@ -138,10 +137,20 @@ namespace kbui
 	{
 		const int r = kbcore::RowOf( key ), c = kbcore::ColumnOf( key );
 		RECT rc;
-		rc.left = KEY_LEFT + (c * (KEY_WIDTH + KEY_GAP));
-		rc.top = KEY_TOP + (r * (KEY_HEIGHT + KEY_GAP));
-		rc.right = rc.left + KEY_WIDTH;
-		rc.bottom = rc.top + KEY_HEIGHT;
+		rc.left = KEY_LEFT + (c * (KEY_SIZE + KEY_GAP));
+		rc.top = KEY_TOP + (r * (KEY_SIZE + KEY_GAP));
+		rc.right = rc.left + KEY_SIZE;
+		rc.bottom = rc.top + KEY_SIZE;
+		return rc;
+	}
+
+	static RECT SegmentRect( int keyboard )
+	{
+		RECT rc;
+		rc.left = SEGMENT_LEFT + (keyboard * (SEGMENT_WIDTH + SEGMENT_GAP));
+		rc.top = SEGMENT_TOP;
+		rc.right = rc.left + SEGMENT_WIDTH;
+		rc.bottom = SEGMENT_BOTTOM;
 		return rc;
 	}
 
@@ -161,7 +170,7 @@ namespace kbui
 		const POINT p = ToDesign( w, h, x, y );
 		for (int k = 0; k < ssvapi::KEYBOARD_COUNT; k++)
 		{
-			RECT r = {KNOB_LABELS[k].x - LABEL_HALF_WIDTH, KNOB_LABELS[k].y - LABEL_HALF_HEIGHT, KNOB_LABELS[k].x + LABEL_HALF_WIDTH, KNOB_LABELS[k].y + LABEL_HALF_HEIGHT};
+			const RECT r = SegmentRect( k );
 			if (PtInRect( &r, p )) return k;
 		}
 		return -1;
@@ -172,6 +181,16 @@ namespace kbui
 		const POINT p = ToDesign( w, h, x, y );
 		if (!PtInRect( &SKIN_SWITCH, p )) return -1;
 		return (p.x < ((SKIN_SWITCH.left + SKIN_SWITCH.right) / 2)) ? SKIN_MODERN : SKIN_SHUTTLE;
+	}
+
+	int HitToggle( int w, int h, int x, int y )
+	{
+		const POINT p = ToDesign( w, h, x, y );
+		for (int i = 0; i < 2; i++)
+		{
+			if (PtInRect( &TOGGLE_BOX[i], p )) return i;
+		}
+		return -1;
 	}
 
 	bool HitLine( int w, int h, int x, int y )
@@ -228,7 +247,13 @@ namespace kbui
 		Text( dc, inner, label, font, lit ? RGB( 12, 14, 12 ) : LAMP_OFF_TEXT, DT_CENTER | DT_VCENTER | DT_SINGLELINE );
 	}
 
-	static void DrawKey( HDC dc, int key, const UiState& s, const Palette& pal, bool powered, HFONT fontLabel, HFONT fontSmall, HFONT fontHint )
+	/** The fonts of the drawing (made once for a frame). */
+	struct Fonts
+	{
+		HFONT title, label, big, word, twoLine, hint, mono, monoSmall;
+	};
+
+	static void DrawKey( HDC dc, int key, const UiState& s, const Palette& pal, const Fonts& f, bool powered )
 	{
 		const kbcore::KeyDef& def = kbcore::Key( key );
 		RECT r = KeyRect( key );
@@ -245,7 +270,7 @@ namespace kbui
 		RECT cap;
 		if (pal.shuttle)
 		{
-			// a flat black key in the plate: a thin edge, no shine
+			// a flat black square key in the plate: a thin edge, no shine
 			RECT hole = {r.left - 1, r.top - 1, r.right + 1, r.bottom + 1};
 			Fill( dc, hole, RGB( 70, 72, 70 ), 3 );
 			cap = RECT{r.left + (down ? 1 : 0), r.top + (down ? 1 : 0), r.right - (down ? 1 : 0), r.bottom - (down ? 1 : 0)};
@@ -256,31 +281,35 @@ namespace kbui
 			// the key stands in a hole of the panel: the shadow, the side of the key, the cap
 			RECT hole = {r.left - 2, r.top - 2, r.right + 2, r.bottom + 3};
 			Fill( dc, hole, PANEL_EDGE, 6 );
-			const int lift = down ? 0 : 3;
+			const int lift = down ? 0 : 4;
 			RECT side = {r.left, r.top + (down ? 2 : 0), r.right, r.bottom};
 			Fill( dc, side, Mix( face, RGB( 0, 0, 0 ), 0.45 ), 5 );
 			cap = RECT{r.left, r.top + (down ? 2 : 0), r.right, r.bottom - lift};
 			Fill( dc, cap, face, 5 );
-			RECT shine = {cap.left + 3, cap.top + 2, cap.right - 3, cap.top + 5};
+			RECT shine = {cap.left + 4, cap.top + 2, cap.right - 4, cap.top + 5};
 			Fill( dc, shine, Mix( face, RGB( 255, 255, 255 ), 0.28 ), 2 );
 		}
 		if (down) Frame( dc, cap, AMBER, 2, pal.shuttle ? 2 : 5 );
 		if (s.rejectedKey == key) Frame( dc, cap, RED, 2, pal.shuttle ? 2 : 5 );
-		RECT tr = {cap.left + 3, cap.top + 4, cap.right - 3, cap.bottom - 2};
+		RECT tr = {cap.left + 2, cap.top + 3, cap.right - 2, cap.bottom - 2};
 		const bool two = (strchr( def.label, '\n' ) != NULL);
 		// DrawText takes \r\n as a line break
 		std::string t = def.label;
 		size_t at = t.find( '\n' );
 		if (at != std::string::npos) t.replace( at, 1, "\r\n" );
-		Text( dc, tr, t.c_str(), two ? fontSmall : fontLabel, text, DT_CENTER | DT_VCENTER | (two ? 0 : DT_SINGLELINE) );
-		// the key of the PC that presses it: a small badge in the corner
-		const std::string hint = kbcore::PcHint( key );
-		if (!hint.empty())
+		const bool word = !two && (t.size() > 2);
+		Text( dc, tr, t.c_str(), two ? f.twoLine : (word ? f.word : f.big), text, DT_CENTER | DT_VCENTER | (two ? 0 : DT_SINGLELINE) );
+		// the key of the PC that presses it: a small badge in the lower corner (when the hints are on)
+		if (s.showHints)
 		{
-			const int width = 8 + (static_cast<int>(hint.size()) * 7);
-			RECT badge = {cap.right - width - 3, cap.top + 3, cap.right - 3, cap.top + 17};
-			Fill( dc, badge, pal.hintBack, 4 );
-			Text( dc, badge, hint.c_str(), fontHint, pal.hintText, DT_CENTER | DT_VCENTER | DT_SINGLELINE );
+			const std::string hint = kbcore::PcHint( key );
+			if (!hint.empty())
+			{
+				const int width = 8 + (static_cast<int>(hint.size()) * 7);
+				RECT badge = {cap.right - width - 3, cap.bottom - 17, cap.right - 3, cap.bottom - 3};
+				Fill( dc, badge, pal.hintBack, 4 );
+				Text( dc, badge, hint.c_str(), f.hint, pal.hintText, DT_CENTER | DT_VCENTER | DT_SINGLELINE );
+			}
 		}
 	}
 
@@ -298,12 +327,49 @@ namespace kbui
 		DeleteObject( pen );
 	}
 
+	/** The selector of the keyboard: three segments side by side; the one that is chosen is lit, under each name is the IDP that takes the keys of that keyboard. */
+	static void DrawSelector( HDC dc, const UiState& s, const Palette& pal, const Fonts& f )
+	{
+		Fill( dc, SELECTOR_PANEL, PANEL_EDGE, 8 );
+		RECT sel = {SELECTOR_PANEL.left + 3, SELECTOR_PANEL.top + 3, SELECTOR_PANEL.right - 3, SELECTOR_PANEL.bottom - 3};
+		Fill( dc, sel, pal.plate, 6 );
+		RECT caption = {SEGMENT_LEFT, SELECTOR_PANEL.top + 5, SELECTOR_PANEL.right - 12, SEGMENT_TOP - 1};
+		Text( dc, caption, "KEYBOARD", f.label, pal.dim, DT_LEFT | DT_VCENTER | DT_SINGLELINE );
+		static const char* const NAMES[ssvapi::KEYBOARD_COUNT] = {"CDR", "PLT", "MS"};
+		for (int k = 0; k < ssvapi::KEYBOARD_COUNT; k++)
+		{
+			const RECT r = SegmentRect( k );
+			const bool chosen = (s.keyboard == k);
+			const int idp = s.vessel ? kbcore::ReceivingIdp( s.api, k ) : 0;
+			const bool powered = (idp > 0) && (s.api.idp[idp - 1].powered != 0);
+			RECT hole = {r.left - 1, r.top - 1, r.right + 1, r.bottom + 1};
+			Fill( dc, hole, PANEL_EDGE, 5 );
+			Fill( dc, r, chosen ? AMBER : (pal.shuttle ? RGB( 14, 14, 14 ) : KEY_FUNCTION_FACE), 4 );
+			RECT name = {r.left, r.top + 2, r.right, r.top + 18};
+			Text( dc, name, NAMES[k], f.word, chosen ? RGB( 20, 20, 20 ) : RGB( 238, 238, 234 ), DT_CENTER | DT_VCENTER | DT_SINGLELINE );
+			char route[24];
+			if (idp > 0) snprintf( route, sizeof( route ), powered ? "IDP %d" : "IDP %d  OFF", idp );
+			else snprintf( route, sizeof( route ), "NO IDP" );
+			RECT rt = {r.left, r.top + 17, r.right, r.bottom - 1};
+			COLORREF routeColour = chosen ? RGB( 60, 40, 0 ) : (powered ? LAMP_GREEN : RGB( 150, 154, 158 ));
+			Text( dc, rt, route, f.label, routeColour, DT_CENTER | DT_VCENTER | DT_SINGLELINE );
+		}
+	}
+
+	static void DrawToggle( HDC dc, int i, const char* label, bool on, const Palette& pal, const Fonts& f )
+	{
+		Fill( dc, TOGGLE_BOX[i], PANEL_EDGE, 6 );
+		RECT in = {TOGGLE_BOX[i].left + 2, TOGGLE_BOX[i].top + 2, TOGGLE_BOX[i].right - 2, TOGGLE_BOX[i].bottom - 2};
+		Fill( dc, in, on ? AMBER : (pal.shuttle ? RGB( 60, 62, 60 ) : RGB( 46, 48, 50 )), 4 );
+		Text( dc, in, label, f.label, on ? RGB( 20, 20, 20 ) : RGB( 170, 174, 178 ), DT_CENTER | DT_VCENTER | DT_SINGLELINE );
+	}
+
 	void Paint( HDC hdc, int w, int h, const UiState& s )
 	{
 		const Scale sc = ScaleOf( w, h );
+		const Palette pal = PaletteOf( s.skin );
 		// the background of the whole window
 		RECT all = {0, 0, w, h};
-		const Palette pal = PaletteOf( s.skin );
 		Fill( hdc, all, pal.window );
 		const int saved = SaveDC( hdc );
 		SetGraphicsMode( hdc, GM_ADVANCED );
@@ -315,124 +381,69 @@ namespace kbui
 		const int kb = s.keyboard;
 		const int idp = s.vessel ? kbcore::ReceivingIdp( s.api, kb ) : 0;
 		const bool powered = s.vessel && (idp > 0) && (s.api.idp[idp - 1].powered != 0);
-		HFONT fTitle = Font( 17, FW_BOLD, "Segoe UI" );
-		HFONT fSmall = Font( 11, FW_SEMIBOLD, "Segoe UI" );
-		HFONT fKey = pal.shuttle ? Font( 24, FW_NORMAL, "Bahnschrift SemiCondensed" ) : Font( 17, FW_BOLD, "Segoe UI" );
-		HFONT fKeySmall = pal.shuttle ? Font( 13, FW_NORMAL, "Bahnschrift SemiCondensed" ) : Font( 11, FW_BOLD, "Segoe UI" );
-		HFONT fHint = Font( 11, FW_BOLD, "Segoe UI" );
-		HFONT fLamp = Font( 17, FW_BOLD, "Segoe UI" );// the numbers of the lamps do not change with the look
-		HFONT fMono = Font( 24, FW_BOLD, "Consolas" );
-		HFONT fMonoSmall = Font( 13, FW_NORMAL, "Consolas" );
+		Fonts f;
+		f.title = Font( 17, FW_BOLD, "Segoe UI" );
+		f.label = Font( 11, FW_SEMIBOLD, "Segoe UI" );
+		f.big = pal.shuttle ? Font( 28, FW_NORMAL, "Bahnschrift SemiCondensed" ) : Font( 22, FW_BOLD, "Segoe UI" );
+		f.word = pal.shuttle ? Font( 16, FW_NORMAL, "Bahnschrift SemiCondensed" ) : Font( 15, FW_BOLD, "Segoe UI" );
+		f.twoLine = pal.shuttle ? Font( 13, FW_NORMAL, "Bahnschrift SemiCondensed" ) : Font( 11, FW_BOLD, "Segoe UI" );
+		f.hint = Font( 11, FW_BOLD, "Segoe UI" );
+		f.mono = Font( 22, FW_BOLD, "Consolas" );
+		f.monoSmall = Font( 13, FW_NORMAL, "Consolas" );
 
 		// ---- the plate of the panel ----
 		RECT plate = {6, 6, DESIGN_WIDTH - 6, DESIGN_HEIGHT - 6};
 		Fill( hdc, plate, pal.plate, 10 );
 		Frame( hdc, plate, pal.plateLight, 1, 10 );
 
-		// ---- the header ----
-		RECT title = {24, 12, 300, 40};
-		Text( hdc, title, "DPS  KEYBOARD", fTitle, pal.text, DT_LEFT | DT_VCENTER | DT_SINGLELINE );
-		RECT sub = {24, 30, 300, 46};
-		Text( hdc, sub, s.vessel ? "ORBITER  DATA PROCESSING SYSTEM" : "NO ORBITER OF SSV IN FOCUS", fSmall, s.vessel ? pal.dim : RGB( 160, 90, 0 ), DT_LEFT | DT_VCENTER | DT_SINGLELINE );
-		char ext[48];
-		snprintf( ext, sizeof( ext ), s.udpListening ? "EXT  UDP %d" : "EXT  OFF", s.udpPort );
-		RECT extText = {350, 8, 470, 26};
-		Text( hdc, extText, ext, fSmall, pal.dim, DT_RIGHT | DT_VCENTER | DT_SINGLELINE );
-		RECT extLamp = {478, 12, 496, 24};
-		Lamp( hdc, extLamp, "", s.udpListening && ((s.udpActivity > 0) || ((s.frame / 20) % 6 == 0)), LAMP_GREEN, LAMP_GREEN_DARK, fSmall );
-
-		// ---- the switch of the looks ----
+		// ---- the header: the name, the switch of the looks, the external input ----
+		RECT title = {16, 10, 170, 28};
+		Text( hdc, title, "DPS  KEYBOARD", f.title, pal.text, DT_LEFT | DT_VCENTER | DT_SINGLELINE );
+		RECT sub = {16, 28, 170, 44};
+		Text( hdc, sub, s.vessel ? "DPS OF THE ORBITER" : "NO ORBITER OF SSV", f.label, s.vessel ? pal.dim : RGB( 160, 90, 0 ), DT_LEFT | DT_VCENTER | DT_SINGLELINE );
 		Fill( hdc, SKIN_SWITCH, PANEL_EDGE, 6 );
 		for (int i = 0; i < SKIN_COUNT; i++)
 		{
 			const int half = (SKIN_SWITCH.right - SKIN_SWITCH.left) / 2;
-			RECT seg = {SKIN_SWITCH.left + 2 + (i * half), SKIN_SWITCH.top + 2, SKIN_SWITCH.left + (i + 1) * half - 2, SKIN_SWITCH.bottom - 2};
+			RECT seg = {SKIN_SWITCH.left + 2 + (i * half), SKIN_SWITCH.top + 2, SKIN_SWITCH.left + ((i + 1) * half) - 2, SKIN_SWITCH.bottom - 2};
 			Fill( hdc, seg, (s.skin == i) ? AMBER : RGB( 46, 48, 50 ), 4 );
-			Text( hdc, seg, SkinName( i ), fSmall, (s.skin == i) ? RGB( 20, 20, 20 ) : RGB( 150, 154, 158 ), DT_CENTER | DT_VCENTER | DT_SINGLELINE );
+			Text( hdc, seg, SkinName( i ), f.label, (s.skin == i) ? RGB( 20, 20, 20 ) : RGB( 150, 154, 158 ), DT_CENTER | DT_VCENTER | DT_SINGLELINE );
 		}
+		char ext[48];
+		snprintf( ext, sizeof( ext ), s.udpListening ? "EXT  UDP %d" : "EXT  OFF", s.udpPort );
+		RECT extText = {176, 28, 298, 44};
+		Text( hdc, extText, ext, f.label, pal.dim, DT_RIGHT | DT_VCENTER | DT_SINGLELINE );
+		RECT extLamp = {306, 12, 322, 24};
+		Lamp( hdc, extLamp, "", s.udpListening && ((s.udpActivity > 0) || ((s.frame / 20) % 6 == 0)), LAMP_GREEN, LAMP_GREEN_DARK, f.label );
 
-		// ---- the CRT with the scratch pad ----
+		// ---- the CRT: the status of the IDP and the scratch pad ----
 		Fill( hdc, DISPLAY, PANEL_EDGE, 8 );
 		RECT crt = {DISPLAY.left + 5, DISPLAY.top + 5, DISPLAY.right - 5, DISPLAY.bottom - 5};
 		Fill( hdc, crt, CRT_BACK, 5 );
-		RECT padLabel = {crt.left + 10, crt.top + 4, crt.right - 10, crt.top + 20};
-		RECT padText = {crt.left + 10, crt.top + 22, crt.right - 10, crt.top + 56};
-		RECT padInfo = {crt.left + 10, crt.bottom - 20, crt.right - 10, crt.bottom - 4};
+		RECT statusText = {crt.left + 8, crt.top + 4, crt.right - 8, crt.top + 20};
+		RECT padText = {crt.left + 8, crt.top + 24, crt.right - 8, crt.bottom - 4};
 		if (powered)
 		{
 			const ssvapi::IdpState& d = s.api.idp[idp - 1];
-			Text( hdc, padLabel, "SCRATCH PAD", fMonoSmall, CRT_DIM, DT_LEFT | DT_SINGLELINE );
-			std::string pad = d.scratchPad;
-			if (((s.frame / 12) % 2 == 0) && (d.completeLine == 0 || pad.empty())) pad += "_";
-			Text( hdc, padText, pad.c_str(), fMono, CRT_TEXT, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS );
 			static const char* const MF[3] = {"GNC", "SM", "PL"};
-			char info[96];
-			char spec[16], disp[16];
+			char spec[16], disp[16], mm[16], info[120];
 			snprintf( spec, sizeof( spec ), d.spec >= 0 ? "%d" : "--", d.spec );
 			snprintf( disp, sizeof( disp ), d.disp >= 0 ? "%d" : "--", d.disp );
-			snprintf( info, sizeof( info ), "IDP %d   %s   SPEC %s   DISP %s", idp, ((d.majorFunction >= 0) && (d.majorFunction <= 2)) ? MF[d.majorFunction] : "?", spec, disp );
-			Text( hdc, padInfo, info, fMonoSmall, CRT_TEXT, DT_LEFT | DT_SINGLELINE );
+			snprintf( mm, sizeof( mm ), s.api.majorMode > 0 ? "%d" : "---", s.api.majorMode );
+			snprintf( info, sizeof( info ), "IDP%d %s  MM %s  SPEC %s  DISP %s", idp, ((d.majorFunction >= 0) && (d.majorFunction <= 2)) ? MF[d.majorFunction] : "?", mm, spec, disp );
+			Text( hdc, statusText, info, f.monoSmall, CRT_DIM, DT_LEFT | DT_SINGLELINE );
+			std::string pad = d.scratchPad;
+			if (((s.frame / 12) % 2 == 0) && (d.completeLine == 0 || pad.empty())) pad += "_";
+			Text( hdc, padText, pad.c_str(), f.mono, CRT_TEXT, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS );
 		}
 		else
 		{
 			// no power: the CRT is dark
-			Text( hdc, padLabel, s.vessel ? ((idp > 0) ? "" : "NO IDP HAS THIS KEYBOARD") : "", fMonoSmall, CRT_DIM, DT_LEFT | DT_SINGLELINE );
+			Text( hdc, statusText, s.vessel ? ((idp > 0) ? "" : "NO IDP HAS THIS KEYBOARD") : "", f.monoSmall, CRT_DIM, DT_LEFT | DT_SINGLELINE );
 		}
 
-		// ---- the selectors ----
-		Fill( hdc, SELECTOR_PANEL, PANEL_EDGE, 8 );
-		RECT sel = {SELECTOR_PANEL.left + 3, SELECTOR_PANEL.top + 3, SELECTOR_PANEL.right - 3, SELECTOR_PANEL.bottom - 3};
-		Fill( hdc, sel, pal.plate, 6 );
-		RECT kbTitle = {30, 148, 180, 162};
-		Text( hdc, kbTitle, "KEYBOARD", fSmall, pal.dim, DT_LEFT | DT_SINGLELINE );
-		static const char* const KB_LABELS[ssvapi::KEYBOARD_COUNT] = {"CDR", "PLT", "MS"};
-		for (int k = 0; k < ssvapi::KEYBOARD_COUNT; k++)
-		{
-			RECT lr = {KNOB_LABELS[k].x - LABEL_HALF_WIDTH + 4, KNOB_LABELS[k].y - 10, KNOB_LABELS[k].x + LABEL_HALF_WIDTH - 4, KNOB_LABELS[k].y + 10};
-			Text( hdc, lr, KB_LABELS[k], fSmall, (k == kb) ? (pal.shuttle ? RGB( 190, 90, 0 ) : AMBER) : pal.text, DT_CENTER | DT_VCENTER | DT_SINGLELINE );
-		}
-		// the rotary selector: the knob with a pointer to the keyboard (CDR left, PLT up, MS right)
-		RECT knobBase = {KNOB_CENTRE.x - KNOB_RADIUS - 5, KNOB_CENTRE.y - KNOB_RADIUS - 5, KNOB_CENTRE.x + KNOB_RADIUS + 5, KNOB_CENTRE.y + KNOB_RADIUS + 5};
-		Fill( hdc, knobBase, PANEL_EDGE, KNOB_RADIUS + 5 );
-		RECT knob = {KNOB_CENTRE.x - KNOB_RADIUS, KNOB_CENTRE.y - KNOB_RADIUS, KNOB_CENTRE.x + KNOB_RADIUS, KNOB_CENTRE.y + KNOB_RADIUS};
-		Fill( hdc, knob, pal.knob, KNOB_RADIUS );
-		RECT knobTop = {knob.left + 6, knob.top + 6, knob.right - 6, knob.bottom - 6};
-		Fill( hdc, knobTop, Mix( pal.knob, RGB( 255, 255, 255 ), 0.12 ), KNOB_RADIUS - 6 );
-		const double angle = (kb == ssvapi::KEYBOARD_CDR) ? 215.0 : ((kb == ssvapi::KEYBOARD_PLT) ? 270.0 : 325.0);// degrees, 0 = to the right, up is 270 on the screen
-		const double rad = angle * 3.14159265358979 / 180.0;
-		HPEN pen = CreatePen( PS_SOLID, 4, AMBER );
-		HGDIOBJ op = SelectObject( hdc, pen );
-		MoveToEx( hdc, KNOB_CENTRE.x, KNOB_CENTRE.y, NULL );
-		LineTo( hdc, KNOB_CENTRE.x + static_cast<int>(std::cos( rad ) * (KNOB_RADIUS - 4)), KNOB_CENTRE.y + static_cast<int>(std::sin( rad ) * (KNOB_RADIUS - 4)) );
-		SelectObject( hdc, op );
-		DeleteObject( pen );
-
-		RECT idpTitle = {236, 148, 480, 162};
-		Text( hdc, idpTitle, "IDP  (CRT)", fSmall, pal.dim, DT_LEFT | DT_SINGLELINE );
-		for (int i = 0; i < ssvapi::IDP_COUNT; i++)
-		{
-			RECT lr = {236 + (i * 62), 166, 236 + (i * 62) + 56, 192};
-			char name[8];
-			snprintf( name, sizeof( name ), "%d", i + 1 );
-			const bool on = s.vessel && s.api.idp[i].powered;
-			const bool takes = s.vessel && (idp == (i + 1));
-			// the lamp of an IDP: green when it has power, amber (a frame and the text KBD under it) when it takes the keys of this keyboard
-			Lamp( hdc, lr, name, on, LAMP_GREEN, LAMP_GREEN_DARK, fLamp );
-			if (takes)
-			{
-				Frame( hdc, lr, AMBER, 2, 5 );
-				RECT tag = {lr.left, lr.bottom + 1, lr.right, lr.bottom + 13};
-				Text( hdc, tag, "KBD", fSmall, AMBER, DT_CENTER | DT_SINGLELINE );
-			}
-		}
-		RECT mfTitle = {236, 214, 480, 228};
-		Text( hdc, mfTitle, "COMPUTER  (MAJOR FUNCTION)", fSmall, pal.dim, DT_LEFT | DT_SINGLELINE );
-		static const char* const MFN[3] = {"GNC", "SM", "PL"};
-		for (int m = 0; m < 3; m++)
-		{
-			RECT lr = {236 + (m * 62), 230, 236 + (m * 62) + 56, 252 - 4};
-			Lamp( hdc, lr, MFN[m], powered && (s.api.idp[idp - 1].majorFunction == m), AMBER, AMBER_DARK, fSmall );
-		}
+		// ---- the selector of the keyboard ----
+		DrawSelector( hdc, s, pal, f );
 
 		// ---- the keys ----
 		if (pal.shuttle)
@@ -441,14 +452,14 @@ namespace kbui
 			Fill( hdc, KEY_PLATE, RGB( 60, 62, 60 ), 4 );
 			RECT in = {KEY_PLATE.left + 2, KEY_PLATE.top + 2, KEY_PLATE.right - 2, KEY_PLATE.bottom - 2};
 			Fill( hdc, in, pal.plateLight, 3 );
-			RECT mid = {KEY_PLATE.left + 12, KEY_PLATE.top + 12, KEY_PLATE.right - 12, KEY_PLATE.bottom - 12};
+			RECT mid = {KEY_PLATE.left + 10, KEY_PLATE.top + 10, KEY_PLATE.right - 10, KEY_PLATE.bottom - 10};
 			Fill( hdc, mid, RGB( 120, 122, 118 ), 2 );
 			DrawScrew( hdc, KEY_PLATE.left + 8, KEY_PLATE.top + 8 );
 			DrawScrew( hdc, KEY_PLATE.right - 8, KEY_PLATE.top + 8 );
 			DrawScrew( hdc, KEY_PLATE.left + 8, KEY_PLATE.bottom - 8 );
 			DrawScrew( hdc, KEY_PLATE.right - 8, KEY_PLATE.bottom - 8 );
 		}
-		for (int k = 1; k <= ssvapi::KEY_COUNT; k++) DrawKey( hdc, k, s, pal, powered, fKey, fKeySmall, fHint );
+		for (int k = 1; k <= ssvapi::KEY_COUNT; k++) DrawKey( hdc, k, s, pal, f, powered );
 
 		// ---- the line of the fast entry ----
 		Fill( hdc, LINE_BOX, PANEL_EDGE, 6 );
@@ -459,21 +470,25 @@ namespace kbui
 		{
 			std::string t = s.line;
 			if ((s.frame / 12) % 2 == 0) t += "_";
-			Text( hdc, lineText, t.c_str(), fMonoSmall, AMBER, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS );
+			Text( hdc, lineText, t.c_str(), f.monoSmall, AMBER, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS );
 		}
 		else
 		{
-			Text( hdc, lineText, "PC: the letter on the key.  Tab: a line (ITEM 1 +5 EXEC)", fMonoSmall, DIM_TEXT, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS );
+			Text( hdc, lineText, "Tab: type a line (ITEM 1 +5 EXEC)", f.monoSmall, DIM_TEXT, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS );
 		}
 
-		DeleteObject( fTitle );
-		DeleteObject( fSmall );
-		DeleteObject( fKey );
-		DeleteObject( fKeySmall );
-		DeleteObject( fHint );
-		DeleteObject( fLamp );
-		DeleteObject( fMono );
-		DeleteObject( fMonoSmall );
+		// ---- the switches: the hints on the keys, the keys of the PC in the window of the simulation ----
+		DrawToggle( hdc, TOGGLE_HINTS, "PC KEY HINTS", s.showHints, pal, f );
+		DrawToggle( hdc, TOGGLE_CAPTURE, s.capture ? "SIM KEYS: ON" : "SIM KEYS: OFF", s.capture, pal, f );
+
+		DeleteObject( f.title );
+		DeleteObject( f.label );
+		DeleteObject( f.big );
+		DeleteObject( f.word );
+		DeleteObject( f.twoLine );
+		DeleteObject( f.hint );
+		DeleteObject( f.mono );
+		DeleteObject( f.monoSmall );
 		RestoreDC( hdc, saved );
 	}
 }

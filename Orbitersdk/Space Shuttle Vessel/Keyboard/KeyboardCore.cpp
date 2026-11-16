@@ -213,6 +213,41 @@ namespace kbcore
 		return "";
 	}
 
+	struct OapiVk
+	{
+		unsigned oapi;
+		unsigned vk;
+	};
+	static const OapiVk OAPI_VKS[] = {
+		{OAPI_KEY_A, 'A'}, {OAPI_KEY_B, 'B'}, {OAPI_KEY_C, 'C'}, {OAPI_KEY_D, 'D'}, {OAPI_KEY_E, 'E'}, {OAPI_KEY_F, 'F'}, {OAPI_KEY_G, 'G'}, {OAPI_KEY_H, 'H'}, {OAPI_KEY_I, 'I'},
+		{OAPI_KEY_J, 'J'}, {OAPI_KEY_K, 'K'}, {OAPI_KEY_L, 'L'}, {OAPI_KEY_M, 'M'}, {OAPI_KEY_N, 'N'}, {OAPI_KEY_O, 'O'}, {OAPI_KEY_P, 'P'}, {OAPI_KEY_Q, 'Q'}, {OAPI_KEY_R, 'R'},
+		{OAPI_KEY_S, 'S'}, {OAPI_KEY_T, 'T'}, {OAPI_KEY_U, 'U'}, {OAPI_KEY_V, 'V'}, {OAPI_KEY_W, 'W'}, {OAPI_KEY_X, 'X'}, {OAPI_KEY_Y, 'Y'}, {OAPI_KEY_Z, 'Z'},
+		{OAPI_KEY_0, '0'}, {OAPI_KEY_1, '1'}, {OAPI_KEY_2, '2'}, {OAPI_KEY_3, '3'}, {OAPI_KEY_4, '4'}, {OAPI_KEY_5, '5'}, {OAPI_KEY_6, '6'}, {OAPI_KEY_7, '7'}, {OAPI_KEY_8, '8'}, {OAPI_KEY_9, '9'},
+		{OAPI_KEY_F1, 0x70}, {OAPI_KEY_F2, 0x71}, {OAPI_KEY_F3, 0x72}, {OAPI_KEY_F4, 0x73}, {OAPI_KEY_F5, 0x74}, {OAPI_KEY_F6, 0x75}, {OAPI_KEY_F7, 0x76}, {OAPI_KEY_F8, 0x77},
+		{OAPI_KEY_F9, 0x78}, {OAPI_KEY_F10, 0x79}, {OAPI_KEY_F11, 0x7A}, {OAPI_KEY_F12, 0x7B},
+		{OAPI_KEY_NUMPAD0, 0x60}, {OAPI_KEY_NUMPAD1, 0x61}, {OAPI_KEY_NUMPAD2, 0x62}, {OAPI_KEY_NUMPAD3, 0x63}, {OAPI_KEY_NUMPAD4, 0x64}, {OAPI_KEY_NUMPAD5, 0x65}, {OAPI_KEY_NUMPAD6, 0x66},
+		{OAPI_KEY_NUMPAD7, 0x67}, {OAPI_KEY_NUMPAD8, 0x68}, {OAPI_KEY_NUMPAD9, 0x69}, {OAPI_KEY_ADD, 0x6B}, {OAPI_KEY_SUBTRACT, 0x6D}, {OAPI_KEY_DECIMAL, 0x6E},
+		{OAPI_KEY_RETURN, 0x0D}, {OAPI_KEY_NUMPADENTER, 0x0D}, {OAPI_KEY_BACK, 0x08}, {OAPI_KEY_SPACE, 0x20},
+		{OAPI_KEY_EQUALS, 0xBB}, {OAPI_KEY_MINUS, 0xBD}, {OAPI_KEY_PERIOD, 0xBE}, {OAPI_KEY_COMMA, 0xBC}, {OAPI_KEY_SLASH, 0xBF}, {OAPI_KEY_SEMICOLON, 0xBA}, {OAPI_KEY_APOSTROPHE, 0xDE},
+		{OAPI_KEY_LBRACKET, 0xDB}, {OAPI_KEY_RBRACKET, 0xDD}, {OAPI_KEY_BACKSLASH, 0xDC}, {OAPI_KEY_GRAVE, 0xC0}, {OAPI_KEY_DELETE, 0x2E}, {OAPI_KEY_INSERT, 0x2D}, {OAPI_KEY_HOME, 0x24},
+		{OAPI_KEY_END, 0x23}, {OAPI_KEY_PRIOR, 0x21}, {OAPI_KEY_NEXT, 0x22}
+	};
+
+	unsigned VirtualKeyFromOapiKey( unsigned oapiKey )
+	{
+		for (const OapiVk& k : OAPI_VKS)
+		{
+			if (k.oapi == oapiKey) return k.vk;
+		}
+		return 0;
+	}
+
+	int KeyFromOapiKey( unsigned oapiKey, bool shift )
+	{
+		const unsigned vk = VirtualKeyFromOapiKey( oapiKey );
+		return (vk == 0) ? 0 : KeyFromVirtualKey( vk, shift );
+	}
+
 	static bool Reserved( unsigned vk )
 	{
 		return (vk == 0x09) || (vk == 0x1B) || (vk == 0x10) || (vk == 0x11) || (vk == 0x12);// Tab, Escape, Shift, Ctrl, Alt
@@ -388,7 +423,7 @@ namespace kbcore
 		char buf[400];
 		const int idp = vessel ? ReceivingIdp( state, keyboard ) : 0;
 		std::string s = "STATE VESSEL=" + std::string( vessel ? "1" : "0" ) + " KEYBOARD=" + KeyboardName( keyboard );
-		snprintf( buf, sizeof( buf ), " IDP=%d", idp );
+		snprintf( buf, sizeof( buf ), " MM=%d IDP=%d", vessel ? state.majorMode : 0, idp );
 		s += buf;
 		s += " POWERED=";
 		for (int i = 0; i < ssvapi::IDP_COUNT; i++) s += (vessel && state.idp[i].powered) ? "1" : "0";

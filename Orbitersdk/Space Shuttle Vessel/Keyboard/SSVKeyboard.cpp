@@ -52,6 +52,8 @@ namespace
 		int udpPort = 21500;
 		int keyboard = ssvapi::KEYBOARD_CDR;
 		int skin = kbui::SKIN_MODERN;// the look of the window at the start (it is changed in the window)
+		bool hints = false;// the keys of the PC are shown on the keys at the start (a switch of the window)
+		unsigned captureKey = OAPI_KEY_SCROLL;// the key of Orbiter that turns the keys of the PC in the window of the simulation on and off
 	};
 
 	HINSTANCE g_inst = NULL;
@@ -66,6 +68,17 @@ namespace
 	int g_pressTicks = 0;
 	int g_rejectTicks = 0;
 
+	/** The keys that can turn the keys of the PC in the window of the simulation on and off: the ones that Orbiter does not use. */
+	unsigned CaptureKeyFromName( const std::string& name )
+	{
+		static const struct {const char* name; unsigned key;} KEYS[] = {{"SCROLL", OAPI_KEY_SCROLL}, {"PAUSE", OAPI_KEY_PAUSE}, {"NUMLOCK", OAPI_KEY_NUMLOCK}, {"F11", OAPI_KEY_F11}, {"F12", OAPI_KEY_F12}, {"INSERT", OAPI_KEY_INSERT}, {"HOME", OAPI_KEY_HOME}, {"END", OAPI_KEY_END}};
+		for (const auto& k : KEYS)
+		{
+			if (_stricmp( name.c_str(), k.name ) == 0) return k.key;
+		}
+		return 0;
+	}
+
 	/** Config\SSV\Keyboard.cfg: lines "Key = value" (UdpEnabled, UdpAddress, UdpPort, Keyboard, Map.<key> = <keys of the PC>), the text after ';' is a comment. */
 	void ReadConfig()
 	{
@@ -74,6 +87,13 @@ namespace
 			else if (!_stricmp( key.c_str(), "UdpAddress" )) g_config.udpAddress = value;
 			else if (!_stricmp( key.c_str(), "UdpPort" )) g_config.udpPort = atoi( value.c_str() );
 			else if (!_stricmp( key.c_str(), "Keyboard" ) && (kbcore::KeyboardFromName( value ) >= 0)) g_config.keyboard = kbcore::KeyboardFromName( value );
+			else if (!_stricmp( key.c_str(), "Hints" )) g_config.hints = (atoi( value.c_str() ) != 0);
+			else if (!_stricmp( key.c_str(), "CaptureKey" ))
+			{
+				const unsigned oapiKey = CaptureKeyFromName( value );
+				if (oapiKey != 0) g_config.captureKey = oapiKey;
+				else oapiWriteLogV( "(SSV_Keyboard) the line is not understood: %s = %s", key.c_str(), value.c_str() );
+			}
 			else if (!_stricmp( key.c_str(), "Style" ) && (kbui::SkinFromName( value ) >= 0)) g_config.skin = kbui::SkinFromName( value );
 			else if (!_strnicmp( key.c_str(), "Map.", 4 ))
 			{
@@ -310,6 +330,8 @@ namespace
 				if (key != 0) Press( g_ui.keyboard, key );
 				else if (selector >= 0) g_ui.keyboard = selector;
 				else if (kbui::HitSkin( rc.right, rc.bottom, x, y ) >= 0) g_ui.skin = kbui::HitSkin( rc.right, rc.bottom, x, y );
+				else if (kbui::HitToggle( rc.right, rc.bottom, x, y ) == kbui::TOGGLE_HINTS) g_ui.showHints = !g_ui.showHints;
+				else if (kbui::HitToggle( rc.right, rc.bottom, x, y ) == kbui::TOGGLE_CAPTURE) g_ui.capture = !g_ui.capture;
 				else if (kbui::HitLine( rc.right, rc.bottom, x, y )) g_ui.typing = !g_ui.typing;
 				InvalidateRect( dlg, NULL, FALSE );
 				return TRUE;
@@ -359,6 +381,26 @@ namespace
 				// the window has its timer; without it the external input still works
 				if (g_dialog == NULL) Pump();
 			}
+
+			/**
+			 * The keys of the PC in the window of the simulation. They are taken only when the mode is on (the key CaptureKey turns it on and off, the switch in the window too),
+			 * and only the keys that are keys of the keyboard, without Ctrl and Alt: the chords of Orbiter and the other keys are left to it. In the window of the keyboard itself nothing is taken from Orbiter.
+			 */
+			bool clbkProcessKeyboardBuffered( DWORD key, char kstate[256], bool simRunning ) override
+			{
+				if (key == g_config.captureKey)
+				{
+					g_ui.capture = !g_ui.capture;
+					return true;
+				}
+				if (!g_ui.capture) return false;
+				if ((kstate[OAPI_KEY_LCONTROL] | kstate[OAPI_KEY_RCONTROL] | kstate[OAPI_KEY_LALT] | kstate[OAPI_KEY_RALT]) & 0x80) return false;
+				const bool shift = ((kstate[OAPI_KEY_LSHIFT] | kstate[OAPI_KEY_RSHIFT]) & 0x80) != 0;
+				const int deuKey = kbcore::KeyFromOapiKey( key, shift );
+				if (deuKey == 0) return false;
+				Press( g_ui.keyboard, deuKey );
+				return true;
+			}
 	};
 
 	KeyboardModule* g_module = nullptr;
@@ -371,6 +413,7 @@ DLLCLBK void InitModule( HINSTANCE hDLL )
 	ReadConfig();
 	g_ui.keyboard = g_config.keyboard;
 	g_ui.skin = g_config.skin;
+	g_ui.showHints = g_config.hints;
 	if (g_config.udpEnabled)
 	{
 		if (!g_udp.Start( g_config.udpAddress, g_config.udpPort )) oapiWriteLogV( "(SSV_Keyboard) the external input does not work: %s", g_udp.Error().c_str() );

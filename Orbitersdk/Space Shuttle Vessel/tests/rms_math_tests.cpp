@@ -5860,6 +5860,28 @@ static void test_keyboard_core( void )
 	CHECK( KeyFromVirtualKey( '5', false ) == ssvapi::KEY_5 );
 	CHECK( KeyFromVirtualKey( 'Q', false ) == 0 );
 
+	// the keys that Orbiter gives to the plugins
+	CHECK( KeyFromOapiKey( OAPI_KEY_I, false ) == ssvapi::KEY_ITEM );
+	CHECK( KeyFromOapiKey( OAPI_KEY_RETURN, false ) == ssvapi::KEY_EXEC );
+	CHECK( KeyFromOapiKey( OAPI_KEY_NUMPADENTER, false ) == ssvapi::KEY_EXEC );
+	CHECK( KeyFromOapiKey( OAPI_KEY_F3, false ) == ssvapi::KEY_MSG_RESET );
+	CHECK( KeyFromOapiKey( OAPI_KEY_NUMPAD5, false ) == ssvapi::KEY_5 );
+	CHECK( KeyFromOapiKey( OAPI_KEY_5, false ) == ssvapi::KEY_5 );
+	CHECK( KeyFromOapiKey( OAPI_KEY_5, true ) == 0 );// the shift makes a sign of the digit
+	CHECK( KeyFromOapiKey( OAPI_KEY_EQUALS, true ) == ssvapi::KEY_PLUS );
+	CHECK( KeyFromOapiKey( OAPI_KEY_ADD, false ) == ssvapi::KEY_PLUS );
+	CHECK( KeyFromOapiKey( OAPI_KEY_BACK, false ) == ssvapi::KEY_CLEAR );
+	CHECK( KeyFromOapiKey( OAPI_KEY_Z, false ) == 0 );// not a key of the keyboard: Orbiter keeps it
+	CHECK( KeyFromOapiKey( OAPI_KEY_ESCAPE, false ) == 0 );
+	CHECK( KeyFromOapiKey( OAPI_KEY_LEFT, false ) == 0 );
+	CHECK( KeyFromOapiKey( 0, false ) == 0 );
+	// every key of the keyboard can be pressed from the PC (with the default table)
+	for (int k = 1; k <= ssvapi::KEY_COUNT; k++)
+	{
+		bool reachable = false;
+		for (unsigned o = 1; o < 0xE0; o++) reachable = reachable || (KeyFromOapiKey( o, false ) == k);
+		CHECK( reachable );
+	}
 	// the lines of keys: words and characters, the longest name first
 	std::vector<int> keys;
 	size_t at = 99;
@@ -5909,6 +5931,7 @@ static void test_keyboard_core( void )
 	ssvapi::KeyboardState st;
 	memset( &st, 0, sizeof( st ) );
 	st.receivingIdp[ssvapi::KEYBOARD_CDR] = 2;
+	st.majorMode = 202;
 	st.idp[1].powered = 1;
 	st.idp[1].majorFunction = ssvapi::MAJOR_FUNCTION_SM;
 	st.idp[1].spec = 51;
@@ -5920,6 +5943,7 @@ static void test_keyboard_core( void )
 	const std::string s = FormatState( true, st, ssvapi::KEYBOARD_CDR );
 	CHECK( s.find( "KEYBOARD=CDR" ) != std::string::npos );
 	CHECK( s.find( "IDP=2" ) != std::string::npos );
+	CHECK( s.find( "MM=202" ) != std::string::npos );
 	CHECK( s.find( "POWERED=0100" ) != std::string::npos );
 	CHECK( s.find( "MF=SM" ) != std::string::npos );
 	CHECK( s.find( "SPEC=51" ) != std::string::npos );
@@ -5931,6 +5955,7 @@ static void test_keyboard_core( void )
 	const std::string none = FormatState( false, st, ssvapi::KEYBOARD_CDR );// no orbiter
 	CHECK( none.find( "VESSEL=0" ) != std::string::npos );
 	CHECK( none.find( "IDP=0" ) != std::string::npos );
+	CHECK( none.find( "MM=0" ) != std::string::npos );
 	CHECK( none.find( "PAD" ) == std::string::npos );
 }
 
