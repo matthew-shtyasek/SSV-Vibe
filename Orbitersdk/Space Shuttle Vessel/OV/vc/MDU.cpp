@@ -165,6 +165,7 @@ namespace vc
 		DestroyGDIObjects();
 		DestroySketchpadObjects();
 
+		if (sfhPicture) oapiDestroySurface( sfhPicture );
 		if (hADIball) oapiDeleteMesh( hADIball );
 	}
 
@@ -418,6 +419,36 @@ namespace vc
 	};
 
 	void MDU::PaintToHdc( HDC hDC )
+	{
+		// with the D3D9 client the picture is painted as in the cockpit (the Sketchpad, the ball of the ADI as a mesh) on a surface and copied; without it, or if that does not work, with GDI
+		if ((STS()->D3D9() != NULL) && bPictureViaSurface)
+		{
+			if (PaintToHdcViaSurface( hDC )) return;
+			bPictureViaSurface = false;
+			oapiWriteLogV( "(SSV_OV) MDU %d: the picture through a surface does not work, GDI is used for the external window", usMDUID );
+		}
+		PaintToHdcGdi( hDC );
+	}
+
+	bool MDU::PaintToHdcViaSurface( HDC hDC )
+	{
+		if (sfhPicture == NULL)
+		{
+			sfhPicture = oapiCreateSurfaceEx( 512, 512, OAPISURFACE_RENDERTARGET | OAPISURFACE_GDI | OAPISURFACE_SKETCHPAD | OAPISURFACE_NOMIPMAPS );
+			if (sfhPicture == NULL) return false;
+		}
+		oapi::Sketchpad* skp = oapiGetSketchpad( sfhPicture );
+		if (skp == NULL) return false;
+		PaintDisplay( skp );
+		oapiReleaseSketchpad( skp );
+		HDC src = oapiGetDC( sfhPicture );
+		if (src == NULL) return false;
+		const BOOL copied = BitBlt( hDC, 0, 0, 512, 512, src, 0, 0, SRCCOPY );
+		oapiReleaseDC( sfhPicture, src );
+		return copied != FALSE;
+	}
+
+	void MDU::PaintToHdcGdi( HDC hDC )
 	{
 		// the objects of GDI (pens, fonts, the tapes and the ball of the ADI as bitmaps) are made when they are needed: with the D3D9 client the displays of the cockpit use the Sketchpad
 		CreateGDIObjects();

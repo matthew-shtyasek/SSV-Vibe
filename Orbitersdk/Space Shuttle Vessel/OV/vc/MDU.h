@@ -444,7 +444,11 @@ namespace vc
 		double fBrightness;
 		bool bPower;
 		bool bPowerKnob = true;// the power knob of the bezel: off, the display is dark (DPS Workbook, 2.5.3)
-		bool bPaintToHdc = false;// PaintToHdc is painting: the displays use GDI whatever the client is
+		bool bPaintToHdc = false;// PaintToHdcGdi is painting: the displays use GDI whatever the client is
+		SURFHANDLE sfhPicture = NULL;// the surface that the picture for another window is painted on (the D3D9 client)
+		bool bPictureViaSurface = true;// false after the surface did not work
+		bool PaintToHdcViaSurface( HDC hDC );
+		void PaintToHdcGdi( HDC hDC );
 
 		class HdcPad;
 		/** The displays are drawn with the Sketchpad (the D3D9 client) or with GDI (the inline client, and the picture for another window). */

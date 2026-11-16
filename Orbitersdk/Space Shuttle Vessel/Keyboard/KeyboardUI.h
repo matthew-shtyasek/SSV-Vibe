@@ -36,6 +36,18 @@ namespace kbui
 	inline constexpr int DESIGN_WIDTH = 520;
 	inline constexpr int DESIGN_HEIGHT = 700;
 
+	/** The two looks of the window: the dark one with the lit keys, and the one of the keyboard in the cockpit (the grey plate with the screws, black keys with white letters). */
+	enum Skin
+	{
+		SKIN_MODERN = 0,
+		SKIN_SHUTTLE = 1,
+		SKIN_COUNT = 2
+	};
+
+	/** The name of a look ("MODERN", "SHUTTLE"), the look with a name (not case sensitive), -1 if there is none. */
+	const char* SkinName( int skin );
+	int SkinFromName( const std::string& name );
+
 	/** Everything that is drawn. */
 	struct UiState
 	{
@@ -51,12 +63,15 @@ namespace kbui
 		int udpPort = 0;
 		int udpActivity = 0;// a command came a moment ago (the lamp of the external input)
 		unsigned frame = 0;// counts the frames (the cursor flashes)
+		int skin = SKIN_MODERN;// Skin
 	};
 
 	/** The key at a point of the window (the client area, w x h pixels), 0: none. */
 	int HitKey( int w, int h, int x, int y );
 	/** The position of the selector of the keyboard at a point (CDR, PLT, MS: 0 to 2), -1: none. */
 	int HitSelector( int w, int h, int x, int y );
+	/** The look at a point of the switch of the looks (the two halves of it in the header), -1: none. */
+	int HitSkin( int w, int h, int x, int y );
 	/** True if the point is on the line of the fast entry. */
 	bool HitLine( int w, int h, int x, int y );
 

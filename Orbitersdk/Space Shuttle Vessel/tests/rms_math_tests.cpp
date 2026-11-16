@@ -5831,6 +5831,7 @@ static void test_keyboard_core( void )
 	CHECK( VirtualKeyFromName( "xx" ) == 0 );
 	CHECK( VirtualKeyName( 0x72 ) == "F3" );
 	CHECK( VirtualKeyName( 0x0D ) == "Ent" );
+	CHECK( VirtualKeyName( 0x08 ) == "BS" );
 	CHECK( PcHint( ssvapi::KEY_ITEM ) == "I" );
 	CHECK( PcHint( ssvapi::KEY_ACK ) == "F4" );
 	CHECK( PcHint( ssvapi::KEY_5 ).empty() );// the label of the key says it

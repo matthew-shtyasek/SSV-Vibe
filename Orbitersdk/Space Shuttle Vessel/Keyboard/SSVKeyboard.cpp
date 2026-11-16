@@ -51,6 +51,7 @@ namespace
 		std::string udpAddress = "127.0.0.1";
 		int udpPort = 21500;
 		int keyboard = ssvapi::KEYBOARD_CDR;
+		int skin = kbui::SKIN_MODERN;// the look of the window at the start (it is changed in the window)
 	};
 
 	HINSTANCE g_inst = NULL;
@@ -73,6 +74,7 @@ namespace
 			else if (!_stricmp( key.c_str(), "UdpAddress" )) g_config.udpAddress = value;
 			else if (!_stricmp( key.c_str(), "UdpPort" )) g_config.udpPort = atoi( value.c_str() );
 			else if (!_stricmp( key.c_str(), "Keyboard" ) && (kbcore::KeyboardFromName( value ) >= 0)) g_config.keyboard = kbcore::KeyboardFromName( value );
+			else if (!_stricmp( key.c_str(), "Style" ) && (kbui::SkinFromName( value ) >= 0)) g_config.skin = kbui::SkinFromName( value );
 			else if (!_strnicmp( key.c_str(), "Map.", 4 ))
 			{
 				// "Map.ITEM = I, F7": the keys of the PC that press a key of the keyboard
@@ -307,6 +309,7 @@ namespace
 				const int selector = kbui::HitSelector( rc.right, rc.bottom, x, y );
 				if (key != 0) Press( g_ui.keyboard, key );
 				else if (selector >= 0) g_ui.keyboard = selector;
+				else if (kbui::HitSkin( rc.right, rc.bottom, x, y ) >= 0) g_ui.skin = kbui::HitSkin( rc.right, rc.bottom, x, y );
 				else if (kbui::HitLine( rc.right, rc.bottom, x, y )) g_ui.typing = !g_ui.typing;
 				InvalidateRect( dlg, NULL, FALSE );
 				return TRUE;
@@ -367,6 +370,7 @@ DLLCLBK void InitModule( HINSTANCE hDLL )
 	g_inst = hDLL;
 	ReadConfig();
 	g_ui.keyboard = g_config.keyboard;
+	g_ui.skin = g_config.skin;
 	if (g_config.udpEnabled)
 	{
 		if (!g_udp.Start( g_config.udpAddress, g_config.udpPort )) oapiWriteLogV( "(SSV_Keyboard) the external input does not work: %s", g_udp.Error().c_str() );

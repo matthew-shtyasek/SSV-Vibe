@@ -201,7 +201,7 @@ namespace kbcore
 	std::string VirtualKeyName( unsigned vk )
 	{
 		if (vk == 0x0D) return "Ent";
-		if (vk == 0x08) return "BkSp";
+		if (vk == 0x08) return "BS";
 		if (vk == 0x20) return "Spc";
 		if ((vk >= 0x70) && (vk <= 0x7B)) return "F" + std::to_string( vk - 0x70 + 1 );
 		if ((vk >= 0x60) && (vk <= 0x69)) return "N" + std::to_string( vk - 0x60 );
