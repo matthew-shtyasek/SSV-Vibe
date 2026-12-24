@@ -1,9 +1,11 @@
 """Small checks for CI selection, process failure handling and object cache."""
 import importlib.util
+import json
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 
 def load(name):
@@ -66,6 +68,27 @@ class Tools(unittest.TestCase):
             header.write_text('updated')
             keys.plan(folder, [str(header)], False)
             self.assertTrue(dirty.read_text())
+
+    def test_worker_distribution(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            stub = folder / 'stub.py'
+            stub.write_text("import sys\nname=sys.argv[-1]\n"
+                            "print('1 tests, 2 checks, ' + ('1' if name=='bad' else '0') + ' failed')\n"
+                            "sys.exit(name=='bad')\n")
+            history = folder / 'history.json'
+            registry = 'a\nbad\nc\n'
+            for count in (1, 2):
+                argv = ['runner', sys.executable, str(stub), '--workers', str(count), '--history', str(history)]
+                with mock.patch.object(sys, 'argv', argv), mock.patch.object(workers.subprocess, 'check_output', return_value=registry):
+                    self.assertEqual(workers.main(), 1)
+                reports = [p for p in folder.glob('*/results.json')]
+                self.assertEqual(len(reports), count)
+                for report in reports:
+                    rows = json.loads(report.read_text())['tests']
+                    self.assertEqual(sorted(row['name'] for row in rows), ['a', 'bad', 'c'])
+                    self.assertEqual(sum(row['checks'] for row in rows), 6)
+                    self.assertEqual(sum(row['failed'] for row in rows), 1)
 
 
 if __name__ == '__main__':

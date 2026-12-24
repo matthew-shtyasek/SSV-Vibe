@@ -92,7 +92,10 @@ def main():
     except (OSError, ValueError):
         print('Timing history unavailable; using registry order', flush=True)
         history = {}
-    names.sort(key=lambda name: history.get(name, {}).get('seconds', 0), reverse=True)
+    # A cold run starts with the measured baseline estimates; each successful
+    # run replaces them with actual timings for this machine/configuration.
+    seed = json.loads(Path(__file__).with_name('test-timing-seed.json').read_text())
+    names.sort(key=lambda name: history.get(name, {}).get('seconds', seed.get(name, 0)), reverse=True)
     directory = Path(tempfile.mkdtemp(prefix=exe.stem + '-', dir=args.history.parent)).resolve()
     results = []
     start = time.perf_counter()

@@ -4777,20 +4777,12 @@ namespace
 // stays near the attitude deadband (PRI: 5 deg, VERN: 1 deg; a margin for the limit cycle of the jets). The correction of an error beyond the deadband was under the dead zone of the rate
 // (the shortest firing of the primary jets in real time, or the long step at a high time acceleration): it was never fired, and the error grew by tens of degrees (the stand: 20 deg in 25 minutes at
 // x1, 55 deg at x100 with 15 frames per second; in the game: 35 deg at x100 and a hold that never ends)
-static void test_orbit_dap_holds_lvlh_at_every_time_acceleration( void )
+static void test_orbit_dap_holds_lvlh_at_every_time_acceleration( int mode, double acc, double fps )
 {
-	struct Case { double acc; double fps; };
-	const Case cases[] = {{1.0, 20.0}, {10.0, 15.0}, {100.0, 15.0}, {100.0, 60.0}, {300.0, 15.0}, {1000.0, 60.0}};
-	for (int mode : {0, 2})
-	{
-		const double limit = (mode == 0) ? (5.0 + 4.0) : (1.0 + 2.0);
-		for (const Case& c : cases)
-		{
-			const double worst = RunLvlhHold( c.acc, mode, 2400.0, 1500.0, false, c.fps );
-			if (worst > limit) printf( "  LVLH %s x%.0f at %.0f fps: worst error %.2f deg (limit %.1f)\n", (mode == 0) ? "PRI" : "VERN", c.acc, c.fps, worst, limit );
-			CHECK( worst <= limit );
-		}
-	}
+	const double limit = (mode == 0) ? (5.0 + 4.0) : (1.0 + 2.0);
+	const double worst = RunLvlhHold( acc, mode, 2400.0, 1500.0, false, fps );
+	if (worst > limit) printf( "  LVLH %s x%.0f at %.0f fps: worst error %.2f deg (limit %.1f)\n", (mode == 0) ? "PRI" : "VERN", acc, fps, worst, limit );
+	CHECK( worst <= limit );
 }
 
 // the hold with the valves of the jets (the command is kept for the minimum on-time of 0.08 s and the valve has its delays, as in the game): the error stays near the deadband, and the
@@ -5163,7 +5155,19 @@ static const TestCase TESTS[] = {
 		{"transition_dap_et_sep_drift_iload", test_transition_dap_et_sep_drift_iload},
 		{"eps_survives_random_switching", test_eps_survives_random_switching},
 		{"orbit_dap_nulls_rates_and_holds_attitude", test_orbit_dap_nulls_rates_and_holds_attitude},
-		{"orbit_dap_holds_lvlh_at_every_time_acceleration", test_orbit_dap_holds_lvlh_at_every_time_acceleration},
+		// The independent cases formerly ran inside one test. Keep their inputs and assertions and let the workers schedule them separately.
+		{"orbit_dap_holds_lvlh_at_every_time_acceleration_pri_x1_20fps", []() { test_orbit_dap_holds_lvlh_at_every_time_acceleration( 0, 1.0, 20.0 ); }},
+		{"orbit_dap_holds_lvlh_at_every_time_acceleration_pri_x10_15fps", []() { test_orbit_dap_holds_lvlh_at_every_time_acceleration( 0, 10.0, 15.0 ); }},
+		{"orbit_dap_holds_lvlh_at_every_time_acceleration_pri_x100_15fps", []() { test_orbit_dap_holds_lvlh_at_every_time_acceleration( 0, 100.0, 15.0 ); }},
+		{"orbit_dap_holds_lvlh_at_every_time_acceleration_pri_x100_60fps", []() { test_orbit_dap_holds_lvlh_at_every_time_acceleration( 0, 100.0, 60.0 ); }},
+		{"orbit_dap_holds_lvlh_at_every_time_acceleration_pri_x300_15fps", []() { test_orbit_dap_holds_lvlh_at_every_time_acceleration( 0, 300.0, 15.0 ); }},
+		{"orbit_dap_holds_lvlh_at_every_time_acceleration_pri_x1000_60fps", []() { test_orbit_dap_holds_lvlh_at_every_time_acceleration( 0, 1000.0, 60.0 ); }},
+		{"orbit_dap_holds_lvlh_at_every_time_acceleration_vern_x1_20fps", []() { test_orbit_dap_holds_lvlh_at_every_time_acceleration( 2, 1.0, 20.0 ); }},
+		{"orbit_dap_holds_lvlh_at_every_time_acceleration_vern_x10_15fps", []() { test_orbit_dap_holds_lvlh_at_every_time_acceleration( 2, 10.0, 15.0 ); }},
+		{"orbit_dap_holds_lvlh_at_every_time_acceleration_vern_x100_15fps", []() { test_orbit_dap_holds_lvlh_at_every_time_acceleration( 2, 100.0, 15.0 ); }},
+		{"orbit_dap_holds_lvlh_at_every_time_acceleration_vern_x100_60fps", []() { test_orbit_dap_holds_lvlh_at_every_time_acceleration( 2, 100.0, 60.0 ); }},
+		{"orbit_dap_holds_lvlh_at_every_time_acceleration_vern_x300_15fps", []() { test_orbit_dap_holds_lvlh_at_every_time_acceleration( 2, 300.0, 15.0 ); }},
+		{"orbit_dap_holds_lvlh_at_every_time_acceleration_vern_x1000_60fps", []() { test_orbit_dap_holds_lvlh_at_every_time_acceleration( 2, 1000.0, 60.0 ); }},
 		{"orbit_dap_pulse_mode_holds_the_rate_not_the_attitude", test_orbit_dap_pulse_mode_holds_the_rate_not_the_attitude},
 		{"orbit_dap_maneuver_does_not_chatter", test_orbit_dap_maneuver_does_not_chatter},
 		{"orbit_dap_turn_of_180_degrees_has_no_reversal", test_orbit_dap_turn_of_180_degrees_has_no_reversal},
