@@ -24,6 +24,7 @@
 #include "../../OV/LaunchRecord.h"
 #include "../../OV/SSVOptions.h"
 #include "../../OV/AerodynamicData.h"
+#include "../../OV/VCAI.h"
 #include <AerodynamicLookupTables.h>
 
 #include <algorithm>
@@ -1197,7 +1198,9 @@ static void test_cctv_monitor_brightness_power( void )
 {
 	Shuttle s;
 	s.AddVessel();
-	eps::PowerSystem* e = s.AddEPS();
+	eps::PowerSystem* e = s.sts->GetPowerSystem();
+	CHECK( e != NULL );
+	if (!e) return;
 	s.Realize();
 	e->SetCCTVMonitorDemand( 0, true, 0.8 );
 	e->SetCCTVMonitorDemand( 1, true, 0.8 );
@@ -1213,6 +1216,41 @@ static void test_cctv_monitor_brightness_power( void )
 	s.Run( 2.0 );
 	CHECK_NEAR( e->ConsumerPower( "CCTV MONITOR 2" ), 0.0, 1e-6 );
 	CHECK_NEAR( e->ConsumerPower( "CCTV MONITOR 1" ), 17.5, 1e-6 );
+}
+
+// Automated clicks must leave a press visible for one simulation step even after a time jump.
+static void test_vcai_preserves_click_edges( void )
+{
+	class Recorder : public VESSEL2
+	{
+	public:
+		std::vector<std::pair<int, int>> events;
+		Recorder():VESSEL2( NULL, 1 ) {}
+		bool clbkVCMouseEvent( int id, int event, VECTOR3& ) override
+		{
+			events.emplace_back( id, event );
+			return true;
+		}
+	};
+	Recorder v;
+	VCAI vc( &v );
+	vc.Command( 1 );
+	vc.Command( 1 );
+	vc.Run( 5.52 );
+	CHECK( v.events.size() == 1 );
+	if (v.events.size() == 1) CHECK( v.events[0] == std::make_pair( static_cast<int>(AID_F6_HUD), static_cast<int>(PANEL_MOUSE_LBDOWN) ) );
+	vc.Run( 0.01 );
+	CHECK( v.events.size() == 2 );
+	if (v.events.size() == 2) CHECK( v.events[1] == std::make_pair( static_cast<int>(AID_F6_HUD), static_cast<int>(PANEL_MOUSE_LBUP) ) );
+	vc.Run( 1.0 );
+	CHECK( v.events.size() == 2 );
+	vc.Command( 2 );
+	vc.Run( 0.01 );
+	CHECK( v.events.size() == 3 );
+	if (v.events.size() == 3) CHECK( v.events[2] == std::make_pair( static_cast<int>(AID_F8_HUD), static_cast<int>(PANEL_MOUSE_LBDOWN) ) );
+	vc.Run( 0.2 );
+	CHECK( v.events.size() == 4 );
+	if (v.events.size() == 4) CHECK( v.events[3] == std::make_pair( static_cast<int>(AID_F8_HUD), static_cast<int>(PANEL_MOUSE_LBUP) ) );
 }
 
 // A tone already active at normal speed cannot prevent subsequent acceleration.
@@ -5272,6 +5310,7 @@ static const TestCase TESTS[] = {
 		{"primary_cw_is_powered_from_the_essential_buses", test_primary_cw_is_powered_from_the_essential_buses},
 		{"alarm_time_acceleration_edges", test_alarm_time_acceleration_edges},
 		{"cctv_monitor_brightness_power", test_cctv_monitor_brightness_power},
+		{"vcai_preserves_click_edges", test_vcai_preserves_click_edges},
 		{"lateral_aerodynamic_units", test_lateral_aerodynamic_units},
 		{"mdms_are_powered_by_two_main_buses", test_mdms_are_powered_by_two_main_buses},
 		{"mdm_loads_follow_their_buses", test_mdm_loads_follow_their_buses},

@@ -216,6 +216,8 @@ def write_mesh(path, body):
 
 def main():
     mesh_dir = os.path.join(root, "Meshes", "SSV", "OV")
+    if os.path.exists(os.path.join(mesh_dir, "panelA11_102.msh")):
+        raise RuntimeError("The upstream aft panels replace the generated dev.5 panels; this obsolete generator must not overwrite them.")
     tex_dir = os.path.join(root, "Textures", "SSV", "OV")
     old = open(os.path.join(mesh_dir, "panelA14.msh"), "rb").read().decode("latin-1")
     levers, mats = split_lever_groups(old)
