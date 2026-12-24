@@ -23,6 +23,8 @@
 #include "../../OV/oms/OMSTVCLoop.h"
 #include "../../OV/LaunchRecord.h"
 #include "../../OV/SSVOptions.h"
+#include "../../OV/AerodynamicData.h"
+#include <AerodynamicLookupTables.h>
 
 #include <algorithm>
 #include <chrono>
@@ -1188,6 +1190,91 @@ static void test_class3_alarm_lights_sm_alert_and_the_message( void )
 	CHECK( posted == 5 );
 	s.Run( 0.5 );
 	CHECK( s.gncGpc->PostFault( "    TEST", CLASS_3 ) );
+}
+
+// Television monitor load is independent of rendering and is assigned to its own main bus.
+static void test_cctv_monitor_brightness_power( void )
+{
+	Shuttle s;
+	s.AddVessel();
+	eps::PowerSystem* e = s.AddEPS();
+	s.Realize();
+	e->SetCCTVMonitorDemand( 0, true, 0.8 );
+	e->SetCCTVMonitorDemand( 1, true, 0.8 );
+	s.Run( 2.0 );
+	CHECK_NEAR( e->ConsumerPower( "CCTV MONITOR 1" ), 35.0, 1e-6 );
+	CHECK_NEAR( e->ConsumerPower( "CCTV MONITOR 2" ), 35.0, 1e-6 );
+	e->SetCCTVMonitorDemand( 0, true, 0.0 );
+	e->SetCCTVMonitorDemand( 1, true, 1.0 );
+	s.Run( 2.0 );
+	CHECK_NEAR( e->ConsumerPower( "CCTV MONITOR 1" ), 17.5, 1e-6 );
+	CHECK_NEAR( e->ConsumerPower( "CCTV MONITOR 2" ), 39.375, 1e-6 );
+	e->SetCCTVMonitorDemand( 1, false, 1.0 );
+	s.Run( 2.0 );
+	CHECK_NEAR( e->ConsumerPower( "CCTV MONITOR 2" ), 0.0, 1e-6 );
+	CHECK_NEAR( e->ConsumerPower( "CCTV MONITOR 1" ), 17.5, 1e-6 );
+}
+
+// A tone already active at normal speed cannot prevent subsequent acceleration.
+static void test_alarm_time_acceleration_edges( void )
+{
+	Shuttle s;
+	s.AddVessel();
+	s.Realize();
+	s.sts->GetOptions()->Set( settings::ALARM_1X, 1.0 );
+	s.Set( "CW_SW_2", 11, true );
+	s.Set( "CW_SW_2", 12, true );
+	for (unsigned short l = 0; l < 16; l++) s.Set( "MDM_Power", l, true );
+	s.gncGpc->SetMajorMode( 201 );
+	fake::SetTimeAcceleration( 1.0 );
+	s.Run( 2.0 );
+	CHECK( s.gncGpc->PostFault( rcsjets::OMSRCS_ALARM_MSG, 3 ) );
+	s.Run( 0.5 );
+	CHECK( s.Get( "GPC_CW_CMD_A", 8 ) > 2.5f );
+	fake::SetTimeAcceleration( 10.0 );
+	s.Run( 0.2 );
+	CHECK_NEAR( oapiGetTimeAcceleration(), 10.0, 0.0 );
+	s.Run( 2.0 );
+	CHECK( s.Get( "GPC_CW_CMD_A", 8 ) < 2.5f );
+	CHECK( s.gncGpc->PostFault( "    NEW ALARM", 3 ) );
+	s.Run( 0.5 );
+	CHECK_NEAR( oapiGetTimeAcceleration(), 1.0, 0.0 );
+}
+
+// A nonzero sideslip transforms the lateral lookup coefficients into Orbiter's
+// radian stability axes and uses the span/chord ratio for the yaw moment.
+static void test_lateral_aerodynamic_units( void )
+{
+	CHECK( g_root != NULL );
+	if (!g_root) return;
+	const auto cwd = std::filesystem::current_path();
+	std::filesystem::current_path( g_root );
+	LoadAerodynamicData();
+	Aerodynamics::ThreeDLookup basic, elevator, speedbrake;
+	basic.Init( "Config\\SSV_Aero_Lateral_Basic.csv", true );
+	elevator.Init( "Config\\SSV_Aero_Lateral_Elevator.csv", true );
+	speedbrake.Init( "Config\\SSV_Aero_Lateral_Speedbrake.csv", true );
+	std::filesystem::current_path( cwd );
+	Shuttle s;
+	fake::Data( s.sts ).altitude = 10000.0;
+	fake::Data( s.sts ).aoa = 10.0 * RAD;
+	AerosurfacePositions inputs{};
+	for (double beta : {-6.0, 6.0})
+	{
+		double cy, cn, roll, ey, en, er, sy, sn, sr;
+		basic.GetValues( 1.0, 10.0, fabs( beta ), cy, cn, roll );
+		elevator.GetValues( 1.0, 10.0, 0.0, ey, en, er );
+		speedbrake.GetValues( 1.0, 10.0, 0.0, sy, sn, sr );
+		cy = cy * sign( beta ) + (ey + sy) * beta;
+		cn = cn * sign( beta ) + (en + sn) * beta;
+		double cl, cm, cd;
+		HLiftCoeff( s.sts, -beta * RAD, 1.0, 0.0, &inputs, &cl, &cm, &cd );
+		CHECK( fabs( cy ) > 1e-5 );
+		CHECK( fabs( cn ) > 1e-5 );
+		CHECK_NEAR( cl, cy * cos( beta * RAD ), 1e-9 );
+		CHECK_NEAR( cd, fabs( cy * sin( beta * RAD ) ), 1e-9 );
+		CHECK_NEAR( cm, -cn * ORBITER_SPAN / ORBITER_CHORD_LENGTH, 1e-9 );
+	}
 }
 
 // an MDM is powered by two main buses (COM 2.6): it keeps its power when one is lost, loses it when both are lost (and the outputs go to zero), gets it back a second after the voltage returns;
@@ -5183,6 +5270,9 @@ static const TestCase TESTS[] = {
 		{"oms_burn_holds_attitude_at_every_time_acceleration", test_oms_burn_holds_attitude_at_every_time_acceleration},
 		{"aerosurface_positions_reach_the_displays", test_aerosurface_positions_reach_the_displays},
 		{"primary_cw_is_powered_from_the_essential_buses", test_primary_cw_is_powered_from_the_essential_buses},
+		{"alarm_time_acceleration_edges", test_alarm_time_acceleration_edges},
+		{"cctv_monitor_brightness_power", test_cctv_monitor_brightness_power},
+		{"lateral_aerodynamic_units", test_lateral_aerodynamic_units},
 		{"mdms_are_powered_by_two_main_buses", test_mdms_are_powered_by_two_main_buses},
 		{"mdm_loads_follow_their_buses", test_mdm_loads_follow_their_buses},
 		{"loads_follow_the_phase_of_the_flight", test_loads_follow_the_phase_of_the_flight},

@@ -58,6 +58,7 @@ namespace eps
 		const epsmodel::Eps& Model( void ) const {return model;}
 		/** The power [W] that the consumer of that name takes now from its bus (0 when it is off or dropped out); for the tests. */
 		double ConsumerPower( const std::string& name ) const;
+	void SetCCTVMonitorDemand( unsigned int monitor, bool switchedOn, double brightness );
 		/** Voltage of a bus [V] (epsmodel::Node). */
 		double BusVoltage( int node ) const {return model.volt[node];}
 		bool ReacOpen( int cell ) const {return reacO2[cell].IsSet() && reacH2[cell].IsSet();}
@@ -82,7 +83,7 @@ namespace eps
 		void FailFuelCell( int cell, int fault );
 
 	private:
-		enum LoadKind {LK_FIXED = 0, LK_APU, LK_MDM, LK_CIRC, LK_GPC, LK_ITEM, LK_PHASE, LK_FC_HEATER};
+		enum LoadKind {LK_FIXED = 0, LK_APU, LK_MDM, LK_CIRC, LK_GPC, LK_ITEM, LK_PHASE, LK_FC_HEATER, LK_CCTV};
 
 		struct Consumer
 		{
@@ -132,6 +133,8 @@ namespace eps
 		double tolScale;
 		uint64_t tolSeed;
 		double lightFactor;// share of the lighting that has AC power
+		// Until a cockpit monitor publishes its state, retain the previous aggregate load.
+		double cctvMonitorW[2]{35.0, 35.0};
 		epsnoise::Jitter jFcV[3], jFcI[3], jBus[3], jEss[3], jAc[9];// jitter of the meters of the panel F9 (the needles are never perfectly still)
 
 		// the log

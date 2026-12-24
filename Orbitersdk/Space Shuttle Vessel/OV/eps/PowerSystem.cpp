@@ -64,6 +64,11 @@ namespace eps
 		inline constexpr double AC_EQUIPMENT_W = 1170.0 + 810.0 + 630.0 + 350.0 + 450.0;
 		inline constexpr double FCP_AC_W = 670.0 / 3.0;// per cell: the operation of the cell (112 kWh), its pumps are three-phase
 		inline constexpr double VALVE_VA = 50.0;// [E] per phase for each OMS/RCS valve that moves (three-phase motor)
+		// [E] 35 W comes from JSC-12561, table A-II, IDs 02010100 and 02010200 (earlier B&W monitors).
+		// Use as proxy for CTVM until color-monitor power measurements are available. Equal fixed and
+		// brightness-dependent shares are an engineering estimate, normalized at the default 0.8.
+		inline constexpr double CCTV_NOMINAL_W = 35.0;
+		inline constexpr double CCTV_NOMINAL_BRIGHTNESS = 0.8;
 		inline constexpr double LIGHT_FLOOD_W = 1100.0;// the floodlights all on; with the panel lights 1.5 kW (COM: 1 to 2 kW)
 		inline constexpr double LIGHT_PANEL_W = 400.0;// panel, instrument and annunciator lights at the full level of their knobs
 		inline constexpr double PF_BASE = 0.9;
@@ -168,7 +173,12 @@ namespace eps
 			consumers.push_back( c );
 		};
 		for (const loads::Group& g : loads::DC_GROUPS)
-			for (int b = 0; b < 3; b++) add( std::string( g.name ) + " " + BUS[b], N_MNA + b, g.w / 3.0, 0.0, LK_FIXED, b );
+			for (int b = 0; b < 3; b++)
+			{
+				// TV monitors belong to communications; retain the nominal budget on each main bus.
+				const double tv = (b < 2 && strcmp( g.name, "COMMUNICATIONS" ) == 0) ? loads::CCTV_NOMINAL_W : 0.0;
+				add( std::string( g.name ) + " " + BUS[b], N_MNA + b, g.w / 3.0 - tv, 0.0, LK_FIXED, b );
+			}
 		for (int b = 0; b < 3; b++)
 		{
 			char n[48];
@@ -227,6 +237,8 @@ namespace eps
 			c.name = n;
 			consumers.push_back( c );
 		}
+		add( "CCTV MONITOR 1", N_MNA, loads::CCTV_NOMINAL_W, 0.0, LK_CCTV, 0 );
+		add( "CCTV MONITOR 2", N_MNB, loads::CCTV_NOMINAL_W, 0.0, LK_CCTV, 1 );
 		loadName.resize( MAX_LOADS );
 		for (const Consumer& c : consumers) loadName[c.index] = c.name;
 		for (int k = 0; k < INVERTER_COUNT; k++)
@@ -541,6 +553,13 @@ namespace eps
 		return 0.0;
 	}
 
+	void PowerSystem::SetCCTVMonitorDemand( unsigned int monitor, bool switchedOn, double brightness )
+	{
+		if (monitor >= 2) return;
+		const double b = (std::max)( 0.0, (std::min)( 1.0, brightness ) );
+		cctvMonitorW[monitor] = switchedOn ? loads::CCTV_NOMINAL_W * (0.5 + 0.5 * b / loads::CCTV_NOMINAL_BRIGHTNESS) : 0.0;
+	}
+
 	void PowerSystem::UpdateConsumers( void )
 	{
 		BindMdms();
@@ -569,6 +588,10 @@ namespace eps
 					l.on = (a != NULL) && (a->GetAPUSpeed() > loads::APU_RUNNING_PCT);
 					break;
 				}
+				case LK_CCTV:
+					l.power = cctvMonitorW[c.unit];
+					l.on = (l.power > 0.0);
+					break;
 				case LK_FC_HEATER:
 					l.on = epsmodel::FcStartupHeaterOn( model.fc[c.unit] );
 					break;

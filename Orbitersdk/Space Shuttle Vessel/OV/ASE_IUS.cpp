@@ -557,7 +557,7 @@ void ASE_IUS::OnPreStep( double simt, double simdt, double mjd )
 	}
 
 	// release umbilical
-	if ((pUmbilicalsRelPriRelease.IsSet() & UmbilicalsEnaPri) | (pUmbilicalsRelAltRelease.IsSet() & UmbilicalsEnaAlt))
+	if ((pUmbilicalsRelPriRelease.IsSet() && UmbilicalsEnaPri) || (pUmbilicalsRelAltRelease.IsSet() && UmbilicalsEnaAlt))
 	{
 		if (!umbilicalreleased)
 		{
@@ -591,7 +591,7 @@ void ASE_IUS::OnPreStep( double simt, double simdt, double mjd )
 	}
 
 	// deploy IUS
-	if ((pIUSDeploymentDpyPriDeploy.IsSet() & IUSDeploymentEnaPri) | (pIUSDeploymentDpyAltDeploy.IsSet() & IUSDeploymentEnaAlt))
+	if ((pIUSDeploymentDpyPriDeploy.IsSet() && IUSDeploymentEnaPri) || (pIUSDeploymentDpyAltDeploy.IsSet() && IUSDeploymentEnaAlt))
 	{
 		// deploy ius
 		STS()->DetachChild( hIUSattach, IUS_JETTISON_VELOCITY );

@@ -106,7 +106,7 @@ namespace mps
 			 * Used to connect DiscInPort
 			 * @sa AtlantisSubsystem::Realize
 			 */
-			void Realize( void );
+			void Realize( void ) override;
 
 			bool OnParseLine( const char* line ) override;
 			void OnSaveState( FILEHANDLE scn ) const override;

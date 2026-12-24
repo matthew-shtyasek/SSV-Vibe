@@ -483,7 +483,7 @@ void CISS::OnPreStep( double simt, double simdt, double mjd )
 		bDA_PRI_UP = (pDA_PRI_ROT_UP.IsSet() || bDA_PRI_UP) && (pLOGIC_PRI_PWR_ON.IsSet() && bMECH_PRI_PWR);
 		bDA_PRI_DN = (pDA_PRI_ROT_DN.IsSet() || bDA_PRI_DN) && (pLOGIC_PRI_PWR_ON.IsSet() && bMECH_PRI_PWR);
 
-		bSUPER_ZIP_FIRE = bSUPER_ZIP_FIRE || (pSUPER_ZIP_PRI_FIRE.IsSet() & pSUPER_ZIP_PRI_ARM_ARM.IsSet());
+		bSUPER_ZIP_FIRE = bSUPER_ZIP_FIRE || (pSUPER_ZIP_PRI_FIRE.IsSet() && pSUPER_ZIP_PRI_ARM_ARM.IsSet());
 	}
 	if (pSSP_BKUP_PWR_ON.IsSet())
 	{

@@ -395,7 +395,7 @@ namespace mission
 
 		virtual const std::string& GetLandingSiteTable( void ) const;
 
-		const std::map<std::string,std::string>& Mission::GetILOADs( void ) const;
+		const std::map<std::string,std::string>& GetILOADs( void ) const;
 		void ClearILOADs( void );
 
 		const struct MissionPayloads& GetPayloads( void ) const;
