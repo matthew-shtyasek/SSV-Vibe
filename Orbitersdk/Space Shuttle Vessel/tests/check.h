@@ -13,7 +13,17 @@ inline int g_checks = 0;
 inline int g_failed = 0;
 inline const char* g_root = NULL;// root folder of the repository (the configuration files that some tests read)
 
-#define CHECK( cond ) do { g_checks++; if (!(cond)) { g_failed++; printf( "FAILED %s:%d: %s\n", __FILE__, __LINE__, #cond ); } } while (0)
+// Keep the runtime assertion for constant as well as variable conditions (MSVC C4127).
+inline void ReportCheck( bool failed, const char* file, int line, const char* expression )
+{
+	if (failed)
+	{
+		g_failed++;
+		printf( "FAILED %s:%d: %s\n", file, line, expression );
+	}
+}
+
+#define CHECK( cond ) do { g_checks++; ReportCheck( !(cond), __FILE__, __LINE__, #cond ); } while (0)
 #define CHECK_NEAR( a, b, tol ) do { g_checks++; if (!(fabs( (a) - (b) ) <= (tol))) { g_failed++; printf( "FAILED %s:%d: %s = %.9f, %s = %.9f (tolerance %g)\n", __FILE__, __LINE__, #a, (double)(a), #b, (double)(b), (double)(tol) ); } } while (0)
 
 // the tests, in the order in which they run; each starts with the same seed of rand(), so that it does not depend on the others (or on a filter)
