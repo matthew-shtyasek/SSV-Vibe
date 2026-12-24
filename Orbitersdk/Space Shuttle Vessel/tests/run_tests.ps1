@@ -199,7 +199,7 @@ foreach ($p in (Get-Programs))
 	{
 		$workerArgs = @($p.Exe, $root, '--workers', $Workers, '--history', (Join-Path $out "$($p.Name)-timings.json"))
 		if ($Filter -ne '') { $workerArgs += @('--filter', $Filter) }
-		& python (Join-Path $root 'tools\run-test-workers.py') @workerArgs
+		& python (Join-Path $root 'tools\run-test-workers.py') @workerArgs | ForEach-Object { Write-Host $_ }
 		if ($LASTEXITCODE -ne 0) { $exitCode = 1 }
 		$ran++
 		continue
@@ -214,7 +214,7 @@ foreach ($p in (Get-Programs))
 	$env:TEMP = Join-Path $out ("sequential-" + [Guid]::NewGuid().ToString('N'))
 	$env:TMP = $env:TEMP
 	New-Item -ItemType Directory -Force $env:TEMP | Out-Null
-	try { cmd.exe /c "`"$cmdLine`"" }
+	try { cmd.exe /c "`"$cmdLine`"" | ForEach-Object { Write-Host $_ } }
 	finally { $env:TEMP = $originalTemp; $env:TMP = $originalTmp; $env:SSV_TEST_PROGRESS = $originalProgress }
 	if ($LASTEXITCODE -ne 0) { $exitCode = 1 }
 	Write-Host ("== {0}: ran in {1:F2}s" -f $p.Name, $timer.Elapsed.TotalSeconds)
