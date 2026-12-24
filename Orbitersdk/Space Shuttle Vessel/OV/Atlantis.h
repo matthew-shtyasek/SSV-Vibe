@@ -107,6 +107,7 @@ Date         Developer
 2023/02/19   GLS
 2023/07/09   GLS
 2024/12/30   GLS
+2026/12/01   GLS
 ********************************************/
 /****************************************************************************
   This file is part of Space Shuttle Ultra
@@ -193,6 +194,7 @@ typedef struct
 
 
 class AtlantisSubsystemDirector;
+class VCAI;
 namespace eps
 {
 	class PowerSystem;
@@ -332,6 +334,7 @@ const int RCS_R5R = 13;
 
 class Atlantis: public VESSEL4
 {
+		VCAI* vcai = nullptr;
 	friend class vc::_7SegDisp_RCSOMS_PRPLT_QTY;
 	friend class Keyboard;
 	friend class CRT;
@@ -451,6 +454,40 @@ class Atlantis: public VESSEL4
 		UINT anim_leftsbtcto;
 		UINT anim_rightsbtc;
 		UINT anim_rightsbtcto;
+
+		// THCs animations
+		UINT anim_leftthcx;
+		UINT anim_leftthcy;
+		UINT anim_leftthcz;
+		UINT anim_aftthcx;
+		UINT anim_aftthcy;
+		UINT anim_aftthcz;
+
+		// RHCs animations
+		UINT anim_leftrhcp;
+		UINT anim_leftrhcr;
+		UINT anim_leftrhcy;
+		UINT anim_leftrhctrimp;
+		UINT anim_leftrhctrimr;
+		UINT anim_rightrhcp;
+		UINT anim_rightrhcr;
+		UINT anim_rightrhcy;
+		UINT anim_rightrhctrimp;
+		UINT anim_rightrhctrimr;
+		UINT anim_aftrhcp;
+		UINT anim_aftrhcr;
+		UINT anim_aftrhcy;
+		UINT anim_aftrhctrimp;
+		UINT anim_aftrhctrimr;
+
+		// RPTAs animation
+		UINT anim_rpta;
+
+		// brakes animations
+		UINT anim_leftbrakel;
+		UINT anim_leftbraker;
+		UINT anim_rightbrakel;
+		UINT anim_rightbraker;
 
 		// OMS engine animations
 		UINT anim_leftOMSyaw;
@@ -780,6 +817,10 @@ class Atlantis: public VESSEL4
 		 * Updates the positions of controllers (RHC, THC, RPTA, SBTC and brakes), based on user input.
 		 */
 		void UpdateControllers( double dt );
+		/**
+		 * Updates the animation of controllers (RHC, THC, RPTA, SBTC and brakes)
+		 */
+		void AnimateControllers( void );
 
 		/**
 		 * Calculates direction in which SSMEs/SRBs must thrust to point through CoG

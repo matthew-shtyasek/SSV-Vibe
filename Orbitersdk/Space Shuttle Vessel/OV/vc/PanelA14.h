@@ -1,8 +1,9 @@
 /****************************************************************************
   This file is part of Space Shuttle Vessel
-  Panel A14 definition: the jettison of the port RMS (PYRO PORT RMS ARM, SHLDR, RETENTION LATCHES, RMS LATCHES)
-  The panel is a part of the aft flight deck; its mesh and its texture are made for this project (the levers are the ones of the panel A6U),
-  the place on the wall is estimated [E]: PDRS Overview Workbook, figure 3-8, gives the switches but not the position.
+
+  Panel A14 definition
+
+
 
   Space Shuttle Vessel is free software; you can redistribute it and/or
   modify it under the terms of the GNU General Public License as published by
@@ -22,8 +23,8 @@
   file SSV-LICENSE.txt for more details.
 
   **************************************************************************/
-#ifndef _VC_PANELA14_H_
-#define _VC_PANELA14_H_
+#ifndef __VC_PANELA14_H
+#define __VC_PANELA14_H
 
 
 #include "AtlantisPanel.h"
@@ -31,24 +32,80 @@
 
 namespace vc
 {
+	class StdSwitch2;
+	class StdSwitch3;
+	class LockableLever2;
 	class LockableLever3;
+	class StandardSwitchCover;
 
 
-	class PanelA14:public AtlantisPanel
+	class PanelA14 : public AtlantisPanel
 	{
 		private:
-			// PYRO PORT RMS: ARM, SHLDR, RETENTION LATCHES FWD, MID, AFT; RMS LATCHES
-			LockableLever3* pLever[6];
+			StdSwitch3* pRCSOMS_HEATERS_FWD_RCS;
+			StdSwitch2* pRCSOMS_HEATERS_LEFT_POD_A;
+			StandardSwitchCover* pRCSOMS_HEATERS_LEFT_POD_A_Cover;
+			StdSwitch2* pRCSOMS_HEATERS_LEFT_POD_B;
+			StandardSwitchCover* pRCSOMS_HEATERS_LEFT_POD_B_Cover;
+			StdSwitch2* pRCSOMS_HEATERS_RIGHT_POD_A;
+			StandardSwitchCover* pRCSOMS_HEATERS_RIGHT_POD_A_Cover;
+			StdSwitch2* pRCSOMS_HEATERS_RIGHT_POD_B;
+			StandardSwitchCover* pRCSOMS_HEATERS_RIGHT_POD_B_Cover;
+
+			StdSwitch2* pRCSOMS_HEATERS_FWD_RCS_JET_1;
+			StdSwitch2* pRCSOMS_HEATERS_FWD_RCS_JET_2;
+			StdSwitch2* pRCSOMS_HEATERS_FWD_RCS_JET_3;
+			StdSwitch2* pRCSOMS_HEATERS_FWD_RCS_JET_4;
+			StdSwitch2* pRCSOMS_HEATERS_FWD_RCS_JET_5;
+
+			StdSwitch2* pRCSOMS_HEATERS_AFT_RCS_JET_1;
+			StdSwitch2* pRCSOMS_HEATERS_AFT_RCS_JET_2;
+			StdSwitch2* pRCSOMS_HEATERS_AFT_RCS_JET_3;
+			StdSwitch2* pRCSOMS_HEATERS_AFT_RCS_JET_4;
+			StdSwitch2* pRCSOMS_HEATERS_AFT_RCS_JET_5;
+
+			StdSwitch3* pRCSOMS_HEATERS_OMS_KIT;
+			StdSwitch2* pRCSOMS_HEATERS_OMS_CRSFD_LINES_A;
+			StdSwitch2* pRCSOMS_HEATERS_OMS_CRSFD_LINES_B;
+
+			LockableLever2* pPYRO_KU_ANT_ARM;
+			LockableLever2* pPYRO_KU_ANT_JETT;
+
+			LockableLever3* pPYRO_STARBOARD_RMS_ARM;
+			LockableLever3* pPYRO_STARBOARD_RMS_SHLDR;
+			LockableLever3* pPYRO_STARBOARD_RMS_LATCHES_FWD;
+			LockableLever3* pPYRO_STARBOARD_RMS_LATCHES_MID;
+			LockableLever3* pPYRO_STARBOARD_RMS_LATCHES_AFT;
+
+			LockableLever3* pPYRO_PORT_RMS_ARM;
+			LockableLever3* pPYRO_PORT_RMS_SHLDR;
+			LockableLever3* pPYRO_PORT_RMS_LATCHES_FWD;
+			LockableLever3* pPYRO_PORT_RMS_LATCHES_MID;
+			LockableLever3* pPYRO_PORT_RMS_LATCHES_AFT;
+
+			LockableLever3* pRMS_LATCHES;
+
+			StandardSwitchCover* pPYRO_Cover;
+
+			StdSwitch3* pCARGO_COOLANT_LOOP_HEATERS_ORBITER_A;
+			StdSwitch3* pCARGO_COOLANT_LOOP_HEATERS_ORBITER_B;
+			StdSwitch3* pCARGO_COOLANT_LOOP_HEATERS_ORBITER_C;
+			StdSwitch2* pCARGO_COOLANT_LOOP_HEATERS_CARGO_LINE_A;
+			StdSwitch2* pCARGO_COOLANT_LOOP_HEATERS_CARGO_LINE_B;
+
+			SURFHANDLE hOV103105Texture;
+
+			bool mplm;// MPLM cargo loop controls
 
 		public:
-			explicit PanelA14( Atlantis* _sts );
-			virtual ~PanelA14();
+			explicit PanelA14( Atlantis* _sts, const std::string &orbiter );
+			virtual ~PanelA14( void );
 
-			void DefineVC() override;
-			void RegisterVC() override;
-			void Realize() override;
+			void DefineVC( void ) override;
+			void RegisterVC( void ) override;
+			void Realize( void ) override;
+			void VisualCreated( void ) override;
 	};
 }
 
-
-#endif// _VC_PANELA14_H_
+#endif// __VC_PANELA14_H

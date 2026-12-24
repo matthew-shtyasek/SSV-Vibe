@@ -31,7 +31,7 @@ for n in ('O8', 'O9', 'O13', 'O14', 'O15', 'O16', 'O17'):
     CHANNEL[n] = CH_RIGHT_OVHD
 for n in ('R10', 'R13L', 'R13U', 'R14'):
     CHANNEL[n] = CH_MS
-for n in ('A1U', 'A1L', 'A1R', 'A2', 'A3', 'A4', 'A6U', 'A7U', 'A7A3_ISS', 'A7A3_SPDS', 'A8A1', 'A8A2', 'A8A3', 'A11', 'A12', 'A12A1', 'A12A2', 'A13', 'A134', 'A14', 'A15'):
+for n in ('A1U', 'A1L', 'A1R', 'A2', 'A3', 'A4', 'A6U', 'A7U', 'A7A3_ISS', 'A7A3_SPDS', 'A8A1', 'A8A2', 'A8A3', 'A11', 'A11_099_103_104', 'A11_102', 'A11_104_EDO', 'A11_105', 'A12', 'A12A1', 'A12A2', 'A13', 'A13_102', 'A134', 'A14', 'A15', 'A15_EDO'):
     CHANNEL[n] = CH_OS
 
 

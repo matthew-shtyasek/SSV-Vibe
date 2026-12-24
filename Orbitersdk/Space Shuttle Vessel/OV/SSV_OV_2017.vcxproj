@@ -335,6 +335,7 @@
     <ClCompile Include="AirDataProbes.cpp" />
     <ClCompile Include="APU.cpp" />
     <ClCompile Include="RCSFeed.cpp" />
+    <ClCompile Include="VCAI.cpp" />
     <ClCompile Include="Atlantis.cpp" />
     <ClCompile Include="HandControllers.cpp" />
     <ClCompile Include="AtlantisSubsystem.cpp" />
@@ -372,6 +373,15 @@
     <ClCompile Include="vc\PanelA2.cpp" />
     <ClCompile Include="vc\PanelA3.cpp" />
     <ClCompile Include="vc\PanelA4.cpp" />
+    <ClCompile Include="vc\PanelA11_102.cpp" />
+    <ClCompile Include="vc\PanelA11_099_103_104.cpp" />
+    <ClCompile Include="vc\PanelA11_104_EDO.cpp" />
+    <ClCompile Include="vc\PanelA11_105.cpp" />
+    <ClCompile Include="vc\PanelA12.cpp" />
+    <ClCompile Include="vc\PanelA13.cpp" />
+    <ClCompile Include="vc\PanelA13_102.cpp" />
+    <ClCompile Include="vc\PanelA15.cpp" />
+    <ClCompile Include="vc\PanelA15_EDO.cpp" />
     <ClCompile Include="vc\PanelA14.cpp" />
     <ClCompile Include="vc\PanelAftStatic.cpp" />
     <ClCompile Include="vc\PanelA6U.cpp" />
@@ -687,6 +697,7 @@
     <ClInclude Include="APU.h" />
     <ClInclude Include="RCSFeed.h" />
     <ClInclude Include="RCSValves.h" />
+    <ClInclude Include="VCAI.h" />
     <ClInclude Include="Atlantis.h" />
     <ClInclude Include="HandControllers.h" />
     <ClInclude Include="Atlantis_vc_defs.h" />
@@ -730,6 +741,15 @@
     <ClInclude Include="vc\PanelA2.h" />
     <ClInclude Include="vc\PanelA3.h" />
     <ClInclude Include="vc\PanelA4.h" />
+    <ClInclude Include="vc\PanelA11_102.h" />
+    <ClInclude Include="vc\PanelA11_099_103_104.h" />
+    <ClInclude Include="vc\PanelA11_104_EDO.h" />
+    <ClInclude Include="vc\PanelA11_105.h" />
+    <ClInclude Include="vc\PanelA12.h" />
+    <ClInclude Include="vc\PanelA13.h" />
+    <ClInclude Include="vc\PanelA13_102.h" />
+    <ClInclude Include="vc\PanelA15.h" />
+    <ClInclude Include="vc\PanelA15_EDO.h" />
     <ClInclude Include="vc\PanelA14.h" />
     <ClInclude Include="vc\PanelAftStatic.h" />
     <ClInclude Include="vc\PanelA6U.h" />
