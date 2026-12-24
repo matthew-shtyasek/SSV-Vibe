@@ -4,7 +4,10 @@
 param(
 	[switch]$Tests,
 	[switch]$Asan,
-	[string]$SdkInclude = 'H:\!SSV\Orbiter2024\Orbitersdk\include'
+	[string]$SdkInclude = 'H:\!SSV\Orbiter2024\Orbitersdk\include',
+	[ValidateRange(1, 128)][int]$Workers = [Math]::Max(1, [Math]::Min(4, [Environment]::ProcessorCount - 1)),
+	[switch]$Sequential,
+	[switch]$Clean
 )
 
 $ErrorActionPreference = 'Continue'
@@ -28,7 +31,9 @@ try
 	Step 'gen-code-reference.py --check (descriptions of the files, to read)' { python tools/gen-code-reference.py --check | Select-Object -Last 1 }
 	if ($Tests)
 	{
-		$args = @('-SdkInclude', $SdkInclude)
+		$args = @('-SdkInclude', $SdkInclude, '-Workers', $Workers)
+		if ($Sequential) { $args += '-Sequential' }
+		if ($Clean) { $args += '-Clean' }
 		if ($Asan) { $args += '-Asan' }
 		Step 'run_tests.ps1 (math and harness)' { & (Join-Path $root 'Orbitersdk\Space Shuttle Vessel\tests\run_tests.ps1') @args; if (-not $?) { $global:LASTEXITCODE = 1 } }
 	}

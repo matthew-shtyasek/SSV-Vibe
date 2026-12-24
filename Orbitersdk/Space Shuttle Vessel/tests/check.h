@@ -36,18 +36,21 @@ struct TestCase
 inline constexpr unsigned TEST_SEED = 12345;
 
 /**
- * Runs the tests. Usage of the program: <program> [root of the repository] [--filter <text>] [--list]
+ * Runs the tests. Usage of the program: <program> [root of the repository] [--filter <text>] [--exact <name>] [--list]
  *  --filter: only the tests whose name contains the text; --list: the names of the tests. RCS_VERBOSE=1 in the environment prints the details.
  * A test that checks nothing fails. Returns the exit code of the program.
  */
 inline int RunTests( int argc, char** argv, const TestCase* tests, size_t count )
 {
 	g_verbose = (getenv( "RCS_VERBOSE" ) != NULL);
+	const bool progress = (getenv( "SSV_TEST_PROGRESS" ) != NULL);
 	const char* filter = NULL;
 	bool list = false;
+	bool exact = false;
 	for (int i = 1; i < argc; i++)
 	{
 		if ((strcmp( argv[i], "--filter" ) == 0) && ((i + 1) < argc)) filter = argv[++i];
+		else if ((strcmp( argv[i], "--exact" ) == 0) && ((i + 1) < argc)) { filter = argv[++i]; exact = true; }
 		else if (strcmp( argv[i], "--list" ) == 0) list = true;
 		else g_root = argv[i];
 	}
@@ -57,18 +60,20 @@ inline int RunTests( int argc, char** argv, const TestCase* tests, size_t count 
 	for (size_t t = 0; t < count; t++)
 	{
 		const TestCase& tc = tests[t];
-		if ((filter != NULL) && (strstr( tc.name, filter ) == NULL)) continue;
+		if ((filter != NULL) && (exact ? (strcmp( tc.name, filter ) != 0) : (strstr( tc.name, filter ) == NULL))) continue;
 		if (list)
 		{
 			printf( "%s\n", tc.name );
 			continue;
 		}
 		srand( TEST_SEED );
+		if (progress) { printf( "START %s\n", tc.name ); fflush( stdout ); }
 		const int checks = g_checks, failed = g_failed;
 		const clock_t t0 = clock();
 		tc.run();
 		run++;
-		if (g_verbose) printf( "test %s: %d checks, %.2f s\n", tc.name, g_checks - checks, (double)(clock() - t0) / CLOCKS_PER_SEC );
+		if (g_verbose || progress) printf( "test %s: %d checks, %.2f s\n", tc.name, g_checks - checks, (double)(clock() - t0) / CLOCKS_PER_SEC );
+		if (progress) fflush( stdout );
 		if (g_checks == checks)
 		{
 			// a test that checks nothing does not test anything

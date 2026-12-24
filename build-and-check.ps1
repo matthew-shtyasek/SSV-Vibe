@@ -2,7 +2,9 @@
 param(
 	[string]$Orbiter = $env:SSV_ORBITER,
 	[string]$Fdo = $env:SSV_FDO,
-	[int]$Threads = 1,
+	[ValidateRange(1, 128)][int]$Threads = [Math]::Max(1, [Environment]::ProcessorCount - 1),
+	[ValidateRange(1, 128)][int]$Workers = [Math]::Max(1, [Math]::Min(4, [Environment]::ProcessorCount - 1)),
+	[switch]$Clean,
 	[string]$Toolset = 'v145',
 	[string]$WinSdk = '10.0.22621.0'
 )
@@ -30,17 +32,17 @@ function Assert-OrbiterClosed {
 
 Write-Host '== BUILD SSV + FDO'
 $global:LASTEXITCODE = 0
-& (Join-Path $tools 'build.ps1') -Orbiter $Orbiter -Fdo $Fdo -Threads $Threads -Toolset $Toolset -WinSdk $WinSdk
+& (Join-Path $tools 'build.ps1') -Orbiter $Orbiter -Fdo $Fdo -Threads $Threads -Toolset $Toolset -WinSdk $WinSdk -Clean:$Clean
 if ($LASTEXITCODE -ne 0) { throw 'SSV or FDO build failed. Installation cancelled.' }
 
 Write-Host '== BUILD FLIGHT REPORT + SELF-TEST'
 $global:LASTEXITCODE = 0
-& (Join-Path $tools 'build-report-exe.ps1')
+& (Join-Path $tools 'build-report-exe.ps1') -Clean:$Clean
 if ($LASTEXITCODE -ne 0) { throw 'Flight report build or self-test failed. Installation cancelled.' }
 
 Write-Host '== FULL CHECKS + ASAN'
 $global:LASTEXITCODE = 0
-& (Join-Path $tools 'check-all.ps1') -Tests -Asan -SdkInclude $sdkInclude
+& (Join-Path $tools 'check-all.ps1') -Tests -Asan -SdkInclude $sdkInclude -Workers $Workers -Clean:$Clean
 if ($LASTEXITCODE -ne 0) { throw 'Checks failed. Installation cancelled.' }
 
 Write-Host '== CHECK ORBITER IS CLOSED'

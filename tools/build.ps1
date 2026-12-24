@@ -12,14 +12,17 @@
 # On a normal PC use the default of -Threads and -Priority (one thread, low priority): the PC stays usable. The pipeline uses all the cores.
 param(
 	[Parameter(Mandatory = $true)][string]$Orbiter,
-	[int]$Threads = 1,
+	[ValidateRange(1, 128)][int]$Threads = [Math]::Max(1, [Environment]::ProcessorCount - 1),
 	[ValidateSet('Idle', 'BelowNormal', 'Normal')][string]$Priority = 'BelowNormal',
 	[string]$Toolset = 'v145',
 	[string]$WinSdk = '10.0.22621.0',
 	[string]$Fdo = '',
 	[string]$Atl = '',
 	[string]$Configuration = 'Release',
-	[switch]$Tests
+	[switch]$Tests,
+	[switch]$Clean,
+	[switch]$HeadersOnly,
+	[ValidateRange(1, 128)][int]$Workers = [Math]::Max(1, [Math]::Min(4, [Environment]::ProcessorCount - 1))
 )
 
 $ErrorActionPreference = 'Stop'
@@ -58,7 +61,7 @@ else
 $props = Join-Path $build 'extra.props'
 # warnings that are always bugs are errors: C4129 unknown escape sequence (a path with single backslashes), C4700 uninitialized variable,
 # C4715 not all paths return a value, C4789 buffer overrun (the build has no other warnings)
-@"
+$propsContent = @"
 <Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemDefinitionGroup>
     <ClCompile>
@@ -69,11 +72,15 @@ $props = Join-Path $build 'extra.props'
     </Link>
   </ItemDefinitionGroup>
 </Project>
-"@ | Set-Content -Path $props -Encoding UTF8
+"@
+if (-not (Test-Path $props) -or (Get-Content $props -Raw).TrimEnd() -ne $propsContent.TrimEnd()) {
+	Set-Content -Path $props -Value $propsContent -Encoding UTF8
+}
 
 function Invoke-LowPriorityBuild( [string]$name, [string[]]$arguments )
 {
 	$out = Join-Path $build "$name.out"
+	$timer = [Diagnostics.Stopwatch]::StartNew()
 	$p = Start-Process -FilePath $msbuild.FullName -ArgumentList $arguments -PassThru -WindowStyle Hidden -RedirectStandardOutput $out
 	$null = $p.Handle # keeps the process handle, otherwise ExitCode can be empty after the wait
 	try { $p.PriorityClass = $Priority } catch { }
@@ -83,7 +90,7 @@ function Invoke-LowPriorityBuild( [string]$name, [string[]]$arguments )
 		if (Test-Path $out) { Get-Content $out | Select-String -Pattern 'error|fatal' | Select-Object -First 40 | ForEach-Object { Write-Host $_.Line } }
 		throw "Build of $name failed, see $out"
 	}
-	Write-Host "${name}: OK"
+	Write-Host ("{0}: OK ({1:F2}s)" -f $name, $timer.Elapsed.TotalSeconds)
 }
 
 $targets = 'SSV_OV;SSV_ET;SSV_SRB;SSV_LCC;SSV_LC39;SSV_MLP;SSV_CT;SSV_DragChute;SSV_XenonLights;SSV_Centaur;SSV_IUS_SRM1;SSV_IUS_SRM2;SSV_OBSS;SSV_SLC6;SSV_HST'
@@ -110,8 +117,10 @@ if (-not (Test-Path (Join-Path $ssv 'HST\SSV_HST_2017.vcxproj')))
 }
 try
 {
+	if ($HeadersOnly) { $targets = 'build utils\COMPOOL;build utils\meshres' }
+	if ($Clean) { $targets = (($targets -split ';' | ForEach-Object { "${_}:Rebuild" }) -join ';') }
 	Invoke-LowPriorityBuild 'ssv' @(
-		"`"$slnPath`"", "/t:$targets", "/p:Configuration=$Configuration", '/p:Platform=x86',
+		"`"$slnPath`"", "`"/t:$targets`"", "/p:Configuration=$Configuration", '/p:Platform=x86',
 		"/p:PlatformToolset=$Toolset", "/p:WindowsTargetPlatformVersion=$WinSdk", "/p:ForceImportAfterCppProps=`"$props`"",
 		"/m:$Threads", '/nr:false', '/nologo', '/v:minimal', "/flp:logfile=`"$(Join-Path $build 'ssv.log')`";verbosity=normal"
 	)
@@ -121,6 +130,7 @@ finally
 	if ($tempSln -ne '') { Remove-Item $tempSln -Force -ErrorAction SilentlyContinue }
 }
 
+if ($HeadersOnly) { return }
 if ($Fdo -ne '')
 {
 	$fdoproj = Join-Path $Fdo 'Orbitersdk\samples\ShuttleFDOMFD\ShuttleFDOMFD.vcxproj'
@@ -130,15 +140,16 @@ if ($Fdo -ne '')
 		$link = Join-Path $fdosdk $d
 		if (-not (Test-Path $link)) { New-Item -ItemType Junction -Path $link -Target (Join-Path $orbsdk $d) | Out-Null }
 	}
-	Invoke-LowPriorityBuild 'fdo' @(
+	$fdoTargets = if ($Clean) { @('/t:Rebuild') } else { @('/t:Build') }
+	Invoke-LowPriorityBuild 'fdo' (@(
 		"`"$fdoproj`"", "/p:Configuration=$Configuration", '/p:Platform=Win32', "/p:PlatformToolset=$Toolset",
 		"/p:WindowsTargetPlatformVersion=$WinSdk", "/m:$Threads", '/nr:false', '/nologo', '/v:minimal'
-	)
+	) + $fdoTargets)
 }
 
 if ($Tests)
 {
-	& (Join-Path $ssv 'tests\run_tests.ps1') -SdkInclude (Join-Path $orbsdk 'include')
+	& (Join-Path $ssv 'tests\run_tests.ps1') -SdkInclude (Join-Path $orbsdk 'include') -Workers $Workers -Clean:$Clean
 	if ($LASTEXITCODE -ne 0) { throw 'the tests failed' }
 }
 Write-Host 'Done.'

@@ -1,10 +1,5 @@
 name: Build
 
-# Builds the modules of SSV (Orbiter 2024, x86), runs the unit tests and makes the zip of the build.
-#  - every push and pull request: build, tests, zip as an artifact of the run (it is kept 30 days, a GitHub login is needed to download it)
-#  - dev/next runs checks without packaging or publishing
-#  - push to another branch "dev/*": the zip is also published in the pre-release "dev-latest" (public link, easy to send to others)
-#  - push of a tag "v*" (for example v1.17-dev.1): a release with the zip
 on:
   push:
     branches: ['**']
@@ -13,96 +8,115 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Attach the build to the release of this existing tag (for example v1.17-dev.1); leave empty to only build'
+        description: 'Existing tag at this exact commit to publish; leave empty for full CI'
         required: false
         default: ''
 
 permissions:
-  contents: write
+  contents: read
+  actions: read
 
 concurrency:
   group: build-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
-  build:
-    runs-on: windows-2022
+  scope:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    outputs:
+      suite: ${{ steps.scope.outputs.suite }}
+      full: ${{ steps.scope.outputs.full }}
+      release: ${{ steps.scope.outputs.release }}
+      version: ${{ steps.scope.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        shell: bash
+        run: |
+          python tools/ci-scope.py
 
-      - name: Cache the Orbiter SDK
+  build:
+    needs: scope
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
         id: sdk
-        uses: actions/cache@v4
         with:
           path: orbiter-sdk
           key: orbiter-sdk-2024-x86-1
-
-      - name: Get the Orbiter SDK
-        if: steps.sdk.outputs.cache-hit != 'true'
+      - if: steps.sdk.outputs.cache-hit != 'true'
         shell: pwsh
         run: ./tools/get-orbiter-sdk.ps1 -Out orbiter-sdk
-
-      - name: Check the data (meshes and the group indices of the code, scenarios)
+      - name: Static checks
         shell: pwsh
-        run: python tools/check-data.py
-
-      - name: Check that the list of subsystems of the test stand is the one of Atlantis.cpp
-        shell: pwsh
-        run: python tools/gen-harness-vessel.py --check
-
-      - name: Check the encoding of the sources (no Windows-1252 file that can be converted to UTF-8)
-        shell: pwsh
-        run: python tools/check-encoding.py
-
-      - name: Version
-        id: ver
-        shell: pwsh
-        env:
-          RELEASE_TAG: ${{ github.event.inputs.release_tag }}
         run: |
-          if ($env:GITHUB_REF -like 'refs/tags/*') { $v = $env:GITHUB_REF_NAME }
-          elseif ($env:RELEASE_TAG) { $v = $env:RELEASE_TAG }
-          else { $v = "v1.17-dev.$($env:GITHUB_RUN_NUMBER)" }
-          "version=$v" >> $env:GITHUB_OUTPUT
-          Write-Host "Version $v"
-
-      - name: Build the modules and run the tests
+          python tools/check-data.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python tools/gen-harness-vessel.py --check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python tools/check-encoding.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python tools/test-ci-tools.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Build modules
+        if: needs.scope.outputs.full == 'true'
         shell: pwsh
-        run: ./tools/build.ps1 -Orbiter "$PWD/orbiter-sdk" -Threads $env:NUMBER_OF_PROCESSORS -Priority Normal -Toolset v143 -WinSdk 10.0 -Tests
-
-      - name: Tests (the models and the subsystems without Orbiter) with the AddressSanitizer (reads and writes out of the arrays, use after free)
+        run: ./tools/build.ps1 -Orbiter "$PWD/orbiter-sdk" -Threads $env:NUMBER_OF_PROCESSORS -Priority Normal -Toolset v143 -WinSdk 10.0 -Clean:('${{ needs.scope.outputs.full }}' -eq 'true')
+      - name: Generate harness prerequisite headers for test-only changes
+        if: needs.scope.outputs.suite == 'harness'
         shell: pwsh
-        run: '& "./Orbitersdk/Space Shuttle Vessel/tests/run_tests.ps1" -SdkInclude "$PWD/orbiter-sdk/Orbitersdk/include" -Asan'
-
-      - name: Set up Python for the flight report
-        if: github.ref != 'refs/heads/dev/next' || (github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag != '')
-        uses: actions/setup-python@v5
+        run: ./tools/build.ps1 -Orbiter "$PWD/orbiter-sdk" -Threads $env:NUMBER_OF_PROCESSORS -Priority Normal -Toolset v143 -WinSdk 10.0 -HeadersOnly
+      - uses: actions/cache@v4
+        if: needs.scope.outputs.suite != 'none'
+        with:
+          path: build/tests/*-timings.json
+          key: test-timings-normal-${{ github.sha }}
+          restore-keys: test-timings-normal-
+      - name: Run normal tests
+        if: needs.scope.outputs.suite != 'none'
+        shell: pwsh
+        run: |
+          & './Orbitersdk/Space Shuttle Vessel/tests/run_tests.ps1' -SdkInclude "$PWD/orbiter-sdk/Orbitersdk/include" -Suite '${{ needs.scope.outputs.suite }}' -Workers $env:NUMBER_OF_PROCESSORS -Clean:('${{ needs.scope.outputs.full }}' -eq 'true')
+      - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-
-      - name: Build the flight report and run its self-tests
-        if: github.ref != 'refs/heads/dev/next' || (github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag != '')
+      - name: Flight Report source self-test
+        shell: pwsh
+        run: python tools/flight-report.py --self-test
+      - name: Cache Python packages
+        if: needs.scope.outputs.release == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~\AppData\Local\pip\Cache
+          key: pip-flight-report-windows-py312-1
+      - name: Build Flight Report
+        if: needs.scope.outputs.release == 'true'
         shell: pwsh
         run: |
           python -m pip install pyinstaller
-          if ($LASTEXITCODE -ne 0) { throw 'PyInstaller installation failed' }
-          ./tools/build-report-exe.ps1
-
+          if ($LASTEXITCODE) { throw 'PyInstaller installation failed' }
+          ./tools/build-report-exe.ps1 -Clean
       - name: Package
-        if: github.ref != 'refs/heads/dev/next' || (github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag != '')
+        if: needs.scope.outputs.release == 'true'
+        env:
+          VERSION: ${{ needs.scope.outputs.version }}
         shell: pwsh
         run: |
-          $params = @{ Version = '${{ steps.ver.outputs.version }}'; Public = $true }
+          $params = @{ Version = $env:VERSION; Public = $true }
           if (Test-Path "$PWD/third_party/HST_EX") { $params.HstEx = "$PWD/third_party/HST_EX" }
           ./tools/package.ps1 @params
-
       - name: Verify the archive and record SHA-256
-        if: github.ref != 'refs/heads/dev/next' || (github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag != '')
+        if: needs.scope.outputs.release == 'true'
         shell: pwsh
         run: |
-          $name = 'SSV-${{ steps.ver.outputs.version }}'
+          $name = 'SSV-${{ needs.scope.outputs.version }}'
           $zip = Join-Path "$PWD/dist" "$name.zip"
           $archive = [System.IO.Compression.ZipFile]::OpenRead($zip)
           try {
@@ -126,72 +140,94 @@ jobs:
           $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $name.zip" | Set-Content -Encoding ascii "$zip.sha256"
 
-      - name: Upload the build
-        if: github.ref != 'refs/heads/dev/next' || (github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag != '')
+      - name: Upload verified package
+        if: needs.scope.outputs.release == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: SSV-${{ steps.ver.outputs.version }}
+          name: release-${{ github.sha }}
           path: |
-            dist/SSV-${{ steps.ver.outputs.version }}.zip
-            dist/SSV-${{ steps.ver.outputs.version }}.zip.sha256
+            dist/SSV-${{ needs.scope.outputs.version }}.zip
+            dist/SSV-${{ needs.scope.outputs.version }}.zip.sha256
+          if-no-files-found: error
+          compression-level: 0
           retention-days: 30
-
-      - name: Upload the build logs of a failed build
-        if: failure()
+      - name: Upload build logs and timings
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: build-logs
-          path: build/*.out
+          name: normal-logs
+          path: |
+            build/*.out
+            build/tests/**/results.json
+            build/tests/link_*.txt
           retention-days: 7
 
-      - name: Prepare bilingual release notes
-        if: startsWith(github.ref, 'refs/tags/v')
+  asan:
+    needs: scope
+    if: needs.scope.outputs.full == 'true'
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        id: sdk
+        with:
+          path: orbiter-sdk
+          key: orbiter-sdk-2024-x86-1
+      - if: steps.sdk.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: ./tools/get-orbiter-sdk.ps1 -Out orbiter-sdk
+      - name: Generate harness prerequisite headers
+        shell: pwsh
+        run: ./tools/build.ps1 -Orbiter "$PWD/orbiter-sdk" -Threads $env:NUMBER_OF_PROCESSORS -Priority Normal -Toolset v143 -WinSdk 10.0 -HeadersOnly
+      - uses: actions/cache@v4
+        with:
+          path: build/tests-asan/*-timings.json
+          key: test-timings-asan-${{ github.sha }}
+          restore-keys: test-timings-asan-
+      - name: Full AddressSanitizer tests
         shell: pwsh
         run: |
-          @((Get-Content DEV_BUILD.md -Raw), '---', (Get-Content DEV_BUILD_RU.md -Raw)) |
-            Set-Content -Encoding utf8 dist/RELEASE_NOTES.md
-
-      - name: Release of a tag
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+          & './Orbitersdk/Space Shuttle Vessel/tests/run_tests.ps1' -SdkInclude "$PWD/orbiter-sdk/Orbitersdk/include" -Asan -Clean -Workers $env:NUMBER_OF_PROCESSORS
+      - name: Upload ASan logs and timings
+        if: always()
+        uses: actions/upload-artifact@v4
         with:
-          name: Space Shuttle Vessel ${{ steps.ver.outputs.version }}
-          prerelease: ${{ contains(github.ref_name, '-dev') }}
+          name: asan-logs
+          path: |
+            build/tests-asan/**/results.json
+            build/tests-asan/link_*.txt
+          retention-days: 7
+
+  publish:
+    needs: [scope, build, asan]
+    if: needs.scope.outputs.release == 'true' && needs.build.result == 'success' && needs.asan.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-${{ github.sha }}
+          path: dist
+      - name: Verify package checksum and prepare notes
+        shell: bash
+        env:
+          VERSION: ${{ needs.scope.outputs.version }}
+        run: |
+          tag_sha=$(git ls-remote origin "refs/tags/$VERSION^{}" | cut -f1)
+          if [ -z "$tag_sha" ]; then tag_sha=$(git ls-remote origin "refs/tags/$VERSION" | cut -f1); fi
+          test "$tag_sha" = "$(git rev-parse HEAD)"
+          (cd dist && sha256sum -c "SSV-$VERSION.zip.sha256")
+          { cat DEV_BUILD.md; printf '\n---\n'; cat DEV_BUILD_RU.md; } > dist/RELEASE_NOTES.md
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.scope.outputs.version }}
+          name: Space Shuttle Vessel ${{ needs.scope.outputs.version }}
+          prerelease: ${{ contains(needs.scope.outputs.version, '-dev') }}
           fail_on_unmatched_files: true
           body_path: dist/RELEASE_NOTES.md
           files: |
-            dist/SSV-${{ steps.ver.outputs.version }}.zip
-            dist/SSV-${{ steps.ver.outputs.version }}.zip.sha256
-
-      - name: Attach the build to an existing release (manual run)
-        if: github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag != ''
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ github.event.inputs.release_tag }}
-          prerelease: ${{ contains(github.event.inputs.release_tag, '-dev') }}
-          files: dist/SSV-${{ steps.ver.outputs.version }}.zip
-
-      - name: Move the tag of the rolling development release
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/dev/') && github.ref != 'refs/heads/dev/next'
-        shell: pwsh
-        run: |
-          git config user.name "github-actions"
-          git config user.email "github-actions@users.noreply.github.com"
-          git tag -f dev-latest
-          git push -f origin dev-latest
-
-      - name: Name of the zip of the rolling release
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/dev/') && github.ref != 'refs/heads/dev/next'
-        shell: pwsh
-        run: Copy-Item dist/SSV-${{ steps.ver.outputs.version }}.zip dist/SSV-dev-latest.zip
-
-      - name: Rolling development release (dev-latest)
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/dev/') && github.ref != 'refs/heads/dev/next'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: dev-latest
-          name: Development build (${{ github.ref_name }}, ${{ steps.ver.outputs.version }})
-          prerelease: true
-          make_latest: false
-          body_path: DEV_BUILD.md
-          files: dist/SSV-dev-latest.zip
+            dist/SSV-${{ needs.scope.outputs.version }}.zip
+            dist/SSV-${{ needs.scope.outputs.version }}.zip.sha256
