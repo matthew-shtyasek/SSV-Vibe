@@ -1263,9 +1263,12 @@ static void test_alarm_time_acceleration_edges( void )
 	s.Set( "CW_SW_2", 11, true );
 	s.Set( "CW_SW_2", 12, true );
 	for (unsigned short l = 0; l < 16; l++) s.Set( "MDM_Power", l, true );
+	for (int k = 0; k < 3; k++) EpsSwitch( s, epslines::SW_ESS_FC + k, true );
 	s.gncGpc->SetMajorMode( 201 );
 	fake::SetTimeAcceleration( 1.0 );
-	s.Run( 2.0 );
+	s.Run( FC_SETTLE_S );
+	CHECK( s.sts->GetPowerSystem()->BusPowered( epsmodel::N_ESS1BC ) );
+	CHECK( s.sts->GetPowerSystem()->BusPowered( epsmodel::N_ESS2CA ) );
 	CHECK( s.gncGpc->PostFault( rcsjets::OMSRCS_ALARM_MSG, 3 ) );
 	s.Run( 0.5 );
 	CHECK( s.Get( "GPC_CW_CMD_A", 8 ) > 2.5f );
@@ -1274,8 +1277,14 @@ static void test_alarm_time_acceleration_edges( void )
 	CHECK_NEAR( oapiGetTimeAcceleration(), 10.0, 0.0 );
 	s.Run( 2.0 );
 	CHECK( s.Get( "GPC_CW_CMD_A", 8 ) < 2.5f );
+	s.gncGpc->WriteCOMPOOL_IS( SCP_ACK_KEY, 1 );
+	s.Run( 0.5 );
+	s.gncGpc->WriteCOMPOOL_IS( SCP_ACK_KEY, 0 );
+	s.Run( 0.5 );
+	fake::SetTimeAcceleration( 10.0 );
 	CHECK( s.gncGpc->PostFault( "    NEW ALARM", 3 ) );
 	s.Run( 0.5 );
+	CHECK( s.Get( "GPC_CW_CMD_A", 8 ) > 2.5f );
 	CHECK_NEAR( oapiGetTimeAcceleration(), 1.0, 0.0 );
 }
 
