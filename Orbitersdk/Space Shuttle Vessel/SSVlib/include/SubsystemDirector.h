@@ -78,6 +78,7 @@ Date         Developer
 
 #include <vector>
 #include <OrbiterAPI.h>
+#include "StepProfiler.h"
 
 using namespace std;
 
@@ -104,8 +105,8 @@ public:
 	bool ParseScenarioLine(FILEHANDLE scn, char* line);
 	bool PlaybackEvent(double simt, double fEventT, const char* event_t, const char* event);
 	bool SaveState(FILEHANDLE scn);
-	bool PostStep(double simt, double simdt, double mjd);
-	bool PreStep(double simt, double simdt, double mjd);
+	bool PostStep(double simt, double simdt, double mjd, StepProfiler* profile = nullptr);
+	bool PreStep(double simt, double simdt, double mjd, StepProfiler* profile = nullptr);
 	bool Report() const;
 	bool WriteLog(const Subsystem<TVessel>* src, char* message);
 	void Animate( void );
@@ -297,7 +298,7 @@ bool SubsystemDirector<TVessel>::SaveState( FILEHANDLE scn )
 }
 
 template <class TVessel>
-bool SubsystemDirector<TVessel>::PostStep(double simt, double simdt, double mjd)
+bool SubsystemDirector<TVessel>::PostStep(double simt, double simdt, double mjd, StepProfiler* profile)
 {
 	//const double SUBSAMPLING_DELTAT = 0.0005;	//0.5 ms
 	/*const double SUBSAMPLING_DELTAT = 0.04;	//40 ms
@@ -334,15 +335,42 @@ bool SubsystemDirector<TVessel>::PostStep(double simt, double simdt, double mjd)
 	//sprintf_s(oapiDebugString(), 256, "%d SUBSAMPLING STEPS @ %5.2f us", lSubCount, tsf);
 
 	//Propagate subsystem states to the end of the discrete timestep
-	for (const auto& x : subsystems) x->OnPropagate( simt, simdt, mjd );
-	for (const auto& x : subsystems) x->OnPostStep( simt, simdt, mjd );
+	if (!profile)
+	{
+		for (const auto& x : subsystems) x->OnPropagate( simt, simdt, mjd );
+		for (const auto& x : subsystems) x->OnPostStep( simt, simdt, mjd );
+	}
+	else
+	{
+		for (const auto& x : subsystems)
+		{
+			StepProfiler::Scope timing( profile, x->GetIdentifier(), "propagate", simt );
+			x->OnPropagate( simt, simdt, mjd );
+		}
+		for (const auto& x : subsystems)
+		{
+			StepProfiler::Scope timing( profile, x->GetIdentifier(), "post", simt );
+			x->OnPostStep( simt, simdt, mjd );
+		}
+	}
 	return true;
 }
 
 template <class TVessel>
-bool SubsystemDirector<TVessel>::PreStep(double simt, double simdt, double mjd)
+bool SubsystemDirector<TVessel>::PreStep(double simt, double simdt, double mjd, StepProfiler* profile)
 {
-	for (const auto& x : subsystems) x->OnPreStep( simt, simdt, mjd );
+	if (!profile)
+	{
+		for (const auto& x : subsystems) x->OnPreStep( simt, simdt, mjd );
+	}
+	else
+	{
+		for (const auto& x : subsystems)
+		{
+			StepProfiler::Scope timing( profile, x->GetIdentifier(), "pre", simt );
+			x->OnPreStep( simt, simdt, mjd );
+		}
+	}
 	return true;
 }
 

@@ -210,6 +210,7 @@ Date         Developer
 #include "SSVOptions.h"
 #include "LaunchRecord.h"
 #include "RCSMath.h"
+#include "ETSepTelemetry.h"
 #include "Atlantis_vc_defs.h"
 #include "../SSVSound.h"
 #include "meshres.h"
@@ -914,6 +915,7 @@ Atlantis::~Atlantis()
 	LogEnd( navLogFile );
 	LogEnd( rcsLogFile );
 	if (hcNote) oapiDelAnnotation( hcNote );
+	if (nhCameraLabel) oapiDelAnnotation( nhCameraLabel );
 	delete pHC;
 
 	delete psubsystems;
@@ -1592,6 +1594,20 @@ void Atlantis::clbkPreStep( double simt, double simdt, double mjd )
 
 	try
 	{
+		StepProfiler* profile = (options->StepProfile() && options->FlightDataLog()) ? &stepProfiler : nullptr;
+		StepProfiler::Scope frameTiming( profile, "Atlantis", "pre", simt );
+		if (profile)
+		{
+			const double wallMs = profile->BeginFrame();
+			const double sysdt = oapiGetSysStep();
+			const double acc = oapiGetTimeAcceleration();
+			if (wallMs >= 100.0 || simdt >= 1.0)
+			{
+				if (flightlog::Writer* log = RotLog())
+					log->Line( "PERF_FRAME pre_simt=%.6f wall_ms=%.3f sysdt_s=%.6f simdt_s=%.6f acc=%.3f", simt, wallMs, sysdt, simdt, acc );
+			}
+		}
+		else stepProfiler.ResetFrame();
 		if (firstStep) {
 			UpdateMassAndCoG();// update visual before simulation starts
 
@@ -1647,15 +1663,20 @@ void Atlantis::clbkPreStep( double simt, double simdt, double mjd )
 		// scenarios after liftoff have no ignition of the boosters (RecordLaunch of the RSLS): the time of liftoff for other add-ons (Shuttle FDO MFD) is the current time minus the MET
 		if (!launchTimeFileWritten && (status != STATE_PRELAUNCH)) RecordLaunch( oapiGetSimMJD() - (met / 86400.0) );
 
+		StepProfiler::Scope controllerTiming( profile, "controllers", "pre", simt );
 		UpdateControllers( simdt );
 
 		UpdateRCSFlames();// the visible level of the flames of the RCS (with time acceleration)
+		controllerTiming.Finish();
 
 		//Stopwatch st, stSub;
 		//st.Start();
 
 		//stSub.Start();
-		psubsystems->PreStep( simt, simdt, mjd );
+		StepProfiler::Scope subsystemTiming( profile, "subsystems", "pre", simt );
+		psubsystems->PreStep( simt, simdt, mjd, profile );
+		subsystemTiming.Finish();
+		StepProfiler::Scope panelTiming( profile, "panels", "pre", simt );
 		pgForward->OnPreStep( simt, simdt, mjd );
 		pgLeft->OnPreStep( simt, simdt, mjd );
 		pgCenter->OnPreStep( simt, simdt, mjd );
@@ -1665,6 +1686,7 @@ void Atlantis::clbkPreStep( double simt, double simdt, double mjd )
 		pgAftPort->OnPreStep( simt, simdt, mjd );
 		pgAft->OnPreStep( simt, simdt, mjd );
 		pgAftStbd->OnPreStep( simt, simdt, mjd );
+		panelTiming.Finish();
 		//double subTime = stSub.Stop();
 
 		// disable all Orbitersim autopilots
@@ -1672,7 +1694,9 @@ void Atlantis::clbkPreStep( double simt, double simdt, double mjd )
 
 
 		// RCS: the commands of the DAP select the jets (real jets, valves with delays, tolerances and noise)
+		StepProfiler::Scope rcsTiming( profile, "RCS", "pre", simt );
 		UpdateRCSJets( simt, simdt );
+		rcsTiming.Finish();
 
 		// during launch, turn engine light source on
 		if (status <= STATE_STAGE2 && GetSSMEThrustLevel(0) > 1.0) {
@@ -1695,8 +1719,11 @@ void Atlantis::clbkPreStep( double simt, double simdt, double mjd )
 		//sprintf_s(oapiDebugString(), 256, "PreStep time: %f Subsystem time: %f", time, subTime);
 		//oapiWriteLog(oapiDebugString());
 
+		StepProfiler::Scope massTiming( profile, "mass_CG_PMI", "pre", simt );
 		if (status > STATE_PRELAUNCH) UpdateMassAndCoG(); // TODO: refine
+		massTiming.Finish();
 
+		StepProfiler::Scope logTiming( profile, "rotation_log", "pre", simt );
 		// log of the rotation: once a second of simulated time while the rate changes, or every 10 s
 		if (flightlog::Writer* rl = RotLog())
 		{
@@ -1734,9 +1761,14 @@ void Atlantis::clbkPostStep( double simt, double simdt, double mjd )
 
 	try
 	{
+		StepProfiler* profile = (options->StepProfile() && options->FlightDataLog()) ? &stepProfiler : nullptr;
+		StepProfiler::Scope frameTiming( profile, "Atlantis", "post", simt );
 		//Stopwatch st, stSub;
 		//st.Start();
 
+		StepProfiler::Scope etTiming( profile, "ET_telemetry", "post", simt );
+		if (etSepTelemetryTank) LogETSepRelativeState( simt, nullptr );
+		etTiming.Finish();
 		if (!___PostStep_flag)
 		{
 			oapiWriteLog("(SSV_OV) [INFO] (Atlantis::clbkPostStep) Entering.");
@@ -1752,8 +1784,12 @@ void Atlantis::clbkPostStep( double simt, double simdt, double mjd )
 			oapiWriteLog("(SSV_OV) [INFO] (Atlantis::clbkPostStep) Processing subsystems.");
 		}
 		//stSub.Start();
-		psubsystems->PostStep(simt, simdt, mjd);
+		StepProfiler::Scope subsystemTiming( profile, "subsystems", "post", simt );
+		psubsystems->PostStep( simt, simdt, mjd, profile );
+		subsystemTiming.Finish();
+		StepProfiler::Scope logTiming( profile, "flight_log", "post", simt );
 		LogFlightData( simt );
+		logTiming.Finish();
 		//double subTime = stSub.Stop();
 
 		if (!___PostStep_flag)
@@ -1762,6 +1798,7 @@ void Atlantis::clbkPostStep( double simt, double simdt, double mjd )
 		}
 
 		//Panel groups
+		StepProfiler::Scope panelTiming( profile, "panels", "post", simt );
 		pgForward->OnPostStep(simt, simdt, mjd);
 		pgLeft->OnPostStep(simt, simdt, mjd);
 		pgCenter->OnPostStep(simt, simdt, mjd);
@@ -1771,6 +1808,7 @@ void Atlantis::clbkPostStep( double simt, double simdt, double mjd )
 		pgAftPort->OnPostStep(simt, simdt, mjd);
 		pgAft->OnPostStep(simt, simdt, mjd);
 		pgAftStbd->OnPostStep(simt, simdt, mjd);
+		panelTiming.Finish();
 		//stSub.Stop();
 
 
@@ -1931,6 +1969,21 @@ void Atlantis::clbkPostStep( double simt, double simdt, double mjd )
 			oapiWriteLog("(SSV_OV) [INFO] (Atlantis::clbkPostStep) Leaving.");
 			___PostStep_flag = true;
 		}
+		frameTiming.Finish();
+		if (profile)
+		{
+			StepProfiler::Scope outputTiming( profile, "profile_output", "post", simt );
+			const auto records = profile->TakeRecords();
+			if (flightlog::Writer* log = RotLog())
+			{
+				for (const auto& record : records)
+				{
+					if (record.peak) log->Line( "PERF_PEAK simt=%.6f acc=%.1f subsystem=%s phase=%s ms=%.3f", record.simt, oapiGetTimeAcceleration(), record.name.c_str(), record.phase.c_str(), record.maximum );
+					else log->Line( "PERF_WINDOW simt=%.6f acc=%.1f subsystem=%s phase=%s n=%zu p50_ms=%.3f p95_ms=%.3f p99_ms=%.3f max_ms=%.3f", record.simt, oapiGetTimeAcceleration(), record.name.c_str(), record.phase.c_str(), record.count, record.p50, record.p95, record.p99, record.maximum );
+				}
+			}
+		}
+
 	}
 	catch (std::exception &e)
 	{
@@ -1986,6 +2039,8 @@ void Atlantis::clbkVisualCreated( VISHANDLE vis, int refcount )
 {
 	try
 	{
+		StepProfiler::Scope visualTiming( (options->StepProfile() && options->FlightDataLog()) ? &stepProfiler : nullptr,
+			"visual_create", "graphics", oapiGetSimTime() );
 		oapiWriteLog("(SSV_OV) [INFO] (Atlantis::clbkVisualCreated) Entered.");
 		if (refcount > 1) return; // we don't support more than one visual per object
 		this->vis = vis;
@@ -2104,6 +2159,8 @@ void Atlantis::clbkAnimate( double simt )
 {
 	try
 	{
+		StepProfiler::Scope animationTiming( (options->StepProfile() && options->FlightDataLog()) ? &stepProfiler : nullptr,
+			"animation", "graphics", simt );
 		// this will only be called if at least one subsystem calls RegisterAnimation()
 		psubsystems->Animate();
 		return;
@@ -2929,6 +2986,8 @@ bool Atlantis::clbkVCRedrawEvent( int id, int event, SURFHANDLE surf )
 {
 	try
 	{
+		StepProfiler* profile = (options->StepProfile() && options->FlightDataLog()) ? &stepProfiler : nullptr;
+		StepProfiler::Scope redrawTiming( profile, "VC_redraw", "graphics", profile ? oapiGetSimTime() : 0.0 );
 		if (pgForward->OnVCRedrawEvent(id, event, surf))
 			return true;
 		if (pgLeft->OnVCRedrawEvent(id, event, surf))
@@ -3196,18 +3255,7 @@ constexpr double RCS_THRUST_ROOM = 1.06;// the maximum thrust of a jet over the 
 
 void Atlantis::CreateAttControls_RCS(VECTOR3 center)
 {
-	// delete existing exhaust definitions and update positions
-	// we only need to define the thrusters once; after that ShiftCG should set up positions
-	while (!vExRCS.empty()) {
-		DelExhaust(vExRCS.back());
-		vExRCS.pop_back();
-	}
-	while (!vExStreamRCS.empty()) {
-		DelExhaustStream(vExStreamRCS.back());
-		vExStreamRCS.pop_back();
-	}
-	rcsFlames.clear();
-	rcsFlameLevel.clear();
+	// Exhausts follow their thruster handles. ShiftCG moves the references without rebuilding graphics.
 
 	// the 44 jets with the position, direction and thrust of the Orbiter Data Book, with the tolerances of their installation (option)
 	const rcsjets::Def* jets = rcsjets::Jets();
@@ -3223,14 +3271,14 @@ void Atlantis::CreateAttControls_RCS(VECTOR3 center)
 			const double isp0 = (jets[j].vernier ? rcsjets::VERNIER_ISP : rcsjets::PRIMARY_ISP) * 9.80665;
 			// the maximum thrust has room for the tolerances over the nominal one (the level is scaled)
 			th_rcs[j] = CreateThruster( pos, dir, jets[j].thrust * RCS_THRUST_ROOM, ph, isp0, isp0 * 0.75 );
+			if (jets[j].vernier) AddVRCSExhaust( th_rcs[j] );
+			else AddRCSExhaust( th_rcs[j] );
 		}
 		else
 		{
 			SetThrusterRef( th_rcs[j], pos );
 			SetThrusterDir( th_rcs[j], dir );
 		}
-		if (jets[j].vernier) AddVRCSExhaust( th_rcs[j], pos, -dir );
-		else AddRCSExhaust( th_rcs[j], pos, -dir );
 	}
 	bRCSDefined = true;
 	for (int j = 0; j < rcsjets::COUNT; j++) ApplyRCSFeed( j );
@@ -3238,24 +3286,24 @@ void Atlantis::CreateAttControls_RCS(VECTOR3 center)
 	ApplyRCSTolerances();
 }
 
-void Atlantis::AddRCSExhaust(THRUSTER_HANDLE thX, const VECTOR3& pos, const VECTOR3& dir)
+void Atlantis::AddRCSExhaust(THRUSTER_HANDLE thX)
 {
 	// the primary jets have only the particles; the flame is drawn with time acceleration, when the particles are not
 	const double eh = 1.2;             // exhaust length scale
 	const double ew1 = 0.18; // exhaust width scales
-	AddRCSFlame( thX, pos, dir, eh, ew1, false );
-	vExStreamRCS.push_back(AddExhaustStream(thX, pos, &RCS_PSSpec));
+	AddRCSFlame( thX, eh, ew1, false );
+	vExStreamRCS.push_back(AddExhaustStream(thX, &RCS_PSSpec));
 }
 
-void Atlantis::AddVRCSExhaust(THRUSTER_HANDLE thX, const VECTOR3& pos, const VECTOR3& dir)
+void Atlantis::AddVRCSExhaust(THRUSTER_HANDLE thX)
 {
 	const double eh = 0.5754;             // exhaust length scale
 	const double ew1 = 0.1; // exhaust width scales
-	AddRCSFlame( thX, pos, dir, eh, ew1, true );
-	vExStreamRCS.push_back(AddExhaustStream(thX, pos, &RCS_VPSSpec));
+	AddRCSFlame( thX, eh, ew1, true );
+	vExStreamRCS.push_back(AddExhaustStream(thX, &RCS_VPSSpec));
 }
 
-void Atlantis::AddRCSFlame( THRUSTER_HANDLE thX, const VECTOR3& pos, const VECTOR3& dir, double length, double width, bool followsLevel )
+void Atlantis::AddRCSFlame( THRUSTER_HANDLE thX, double length, double width, bool followsLevel )
 {
 	rcsFlameLevel.push_back( 0.0 );
 	RCSFlame f = {thX, followsLevel};
@@ -3265,14 +3313,11 @@ void Atlantis::AddRCSFlame( THRUSTER_HANDLE thX, const VECTOR3& pos, const VECTO
 	ZeroMemory( &es, sizeof( es ) );
 	es.th = thX;
 	es.level = &rcsFlameLevel.back();
-	es.lpos = const_cast<VECTOR3*>(&pos);
-	es.ldir = const_cast<VECTOR3*>(&dir);
 	es.lsize = length;
 	es.wsize = width;
 	es.lofs = 0.0;
 	es.modulate = 0.0;
 	es.tex = RCS_Exhaust_tex;
-	es.flags = EXHAUST_CONSTANTPOS | EXHAUST_CONSTANTDIR;
 	vExRCS.push_back( AddExhaust( &es ) );
 }
 
@@ -3380,6 +3425,8 @@ flightlog::Writer* Atlantis::RcsLog( void )
 		rcsLogFile.Line( "# SSV flight data log of the propellant of the RCS, built %s %s", __DATE__, __TIME__ );
 		rcsLogFile.Line( "# RCS: every minute of simulated time: propellant in the tanks of the forward, left and right RCS and of the left and right OMS [kg]; n_p/n_v: firings of the primary/vernier jets and on_p/on_v: time" );
 		rcsLogFile.Line( "#      that their valves were open [s], both counted from the load of the scenario; omsrcs_l/r: propellant taken from the OMS pods by the jets [kg]" );
+		rcsLogFile.Line( "# RCS_CMD/TRANS_CMD: source/axis/level changes; TRANS includes raw/predicted rate, limit and pending impulse. RCS_SELECT: selected jets on change." );
+		rcsLogFile.Line( "# RCS_VALVE: actual OPEN/CLOSE after the valve delay; requested/commanded/open are distinct; effective_thrust_n is the effective thrust of this step (nonzero CLOSE is possible)." );
 	}
 	return &rcsLogFile;
 }
@@ -3969,9 +4016,25 @@ void Atlantis::DetachSRB(SIDE side, double thrust, double prop)
 	pSRB->SetPostSeparationState(oapiGetSimTime() - met, thrust, prop);
 }
 
+constexpr double ETSEP_TELEMETRY_DURATION = 600.0;
+constexpr double ETSEP_TELEMETRY_DENSE_DURATION = 12.0;
+
 void Atlantis::SeparateTank(void)
 {
+	if (etSepReleased || !GetAttachmentStatus( ahET )) return;
+	etSepTelemetryTank = GetAttachmentStatus( ahET );
+	etSepTelemetryEnd = oapiGetSimTime() + ETSEP_TELEMETRY_DURATION;
+	etSepTelemetryNext = oapiGetSimTime();
+	etSepMinCenterDistance = etSepMinInterfaceGap = -1.0;
+	etSepMinReferenceDistance = -1.0;
+	LogETSepRelativeState( oapiGetSimTime(), "BEFORE_RELEASE" );
 	DetachChild( ahET );
+	if (GetAttachmentStatus( ahET ))
+	{
+		etSepTelemetryTank = nullptr;
+		return;
+	}
+	etSepReleased = true;
 
 	// create separate tanks for MPS dumps
 	// using remaining mass in manifold to estimate LO2 & LH2 masses
@@ -3994,6 +4057,64 @@ void Atlantis::SeparateTank(void)
 
 	// reconfigure
 	SetOrbiterConfiguration();
+	LogETSepRelativeState( oapiGetSimTime(), "RELEASE" );
+}
+
+void Atlantis::LogETSepRelativeState( double simt, const char* phase )
+{
+	const double denseEnd = etSepTelemetryEnd - ETSEP_TELEMETRY_DURATION + ETSEP_TELEMETRY_DENSE_DURATION;
+	if (!phase && (simt > denseEnd) && (simt < etSepTelemetryNext) && (simt < etSepTelemetryEnd)) return;
+	if (!oapiIsVessel( etSepTelemetryTank ))
+	{
+		if (flightlog::Writer* rcs = RcsLog()) rcs->Line( "ETSEP_REL_END simt=%.6f met=%.6f reason=tank_unavailable", simt, GetMET() );
+		etSepTelemetryTank = nullptr;
+		return;
+	}
+	VESSEL* tank = oapiGetVesselInterface( etSepTelemetryTank );
+	VECTOR3 ovPos, etPos, ovVel, etVel, ovOmega, etOmega;
+	MATRIX3 ovRot, etRot;
+	GetGlobalPos( ovPos );
+	tank->GetGlobalPos( etPos );
+	GetGlobalVel( ovVel );
+	tank->GetGlobalVel( etVel );
+	GetRotationMatrix( ovRot );
+	tank->GetRotationMatrix( etRot );
+	GetAngularVel( ovOmega );
+	tank->GetAngularVel( etOmega );
+	// The matching structural attachment points are geometric references, not mesh-surface clearance.
+	VECTOR3 ovAttach, etAttach, direction, rotation, ovJoint, etJoint;
+	GetAttachmentParams( ahET, ovAttach, direction, rotation );
+	tank->GetAttachmentParams( tank->GetAttachmentHandle( true, 0 ), etAttach, direction, rotation );
+	Local2Global( ovAttach, ovJoint );
+	tank->Local2Global( etAttach, etJoint );
+	const auto state = etseptelemetry::Measure( ovPos, etPos, ovVel, etVel, ovRot, etRot, ovJoint, etJoint, orbiter_ofs );
+	if (etSepReleased)
+	{
+		etseptelemetry::ObserveMinimum( state.centerDistance, etSepMinCenterDistance );
+		etseptelemetry::ObserveMinimum( state.interfaceGap, etSepMinInterfaceGap );
+		etseptelemetry::ObserveMinimum( state.referenceDistance, etSepMinReferenceDistance );
+	}
+	const bool end = simt >= etSepTelemetryEnd;
+	if (phase || end || (simt >= etSepTelemetryNext))
+	{
+		if (flightlog::Writer* rcs = RcsLog())
+			rcs->Line( "ETSEP_REL simt=%.6f met=%.6f phase=%s rel_pos_ov_m=%.6f,%.6f,%.6f rel_vel_ov_mps=%.6f,%.6f,%.6f et_axes_ov=%.9f,%.9f,%.9f,%.9f,%.9f,%.9f,%.9f,%.9f,%.9f ov_omega_body_radps=%.9f,%.9f,%.9f et_omega_body_radps=%.9f,%.9f,%.9f center_distance_m=%.6f interface_gap_m=%.6f min_center_distance_m=%.6f min_interface_gap_m=%.6f rel_ref_pos_ov_m=%.6f,%.6f,%.6f ref_distance_m=%.6f min_ref_distance_m=%.6f ov_cg_ref_m=%.6f,%.6f,%.6f",
+				simt, GetMET(), phase ? phase : (end ? "END" : "COAST"), state.position.x, state.position.y, state.position.z, state.velocity.x, state.velocity.y, state.velocity.z,
+				state.x.x, state.x.y, state.x.z, state.y.x, state.y.y, state.y.z, state.z.x, state.z.y, state.z.z, ovOmega.x, ovOmega.y, ovOmega.z, etOmega.x, etOmega.y, etOmega.z,
+				state.centerDistance, state.interfaceGap, etSepMinCenterDistance, etSepMinInterfaceGap,
+				state.referencePosition.x, state.referencePosition.y, state.referencePosition.z, state.referenceDistance, etSepMinReferenceDistance, currentCoG.x, currentCoG.y, currentCoG.z );
+		if (flightlog::Writer* rcs = RcsLog())
+		{
+			double mass[4], pressure[2], level[3];
+			const double tankStateSimt = static_cast<ET*>( tank )->GetVentTelemetry( mass, pressure, level );
+			VECTOR3 tankPMI;
+			tank->GetPMI( tankPMI );
+			rcs->Line( "ETSEP_TANK simt=%.6f met=%.6f tank_state_simt=%.6f mass_kg=%.6f pmi_m2=%.6f,%.6f,%.6f lox_kg=%.6f lh2_kg=%.6f gox_kg=%.6f gh2_kg=%.6f lox_pa=%.3f lh2_pa=%.3f vent_level=%.6f,%.6f,%.6f",
+				simt, GetMET(), tankStateSimt, tank->GetMass(), tankPMI.x, tankPMI.y, tankPMI.z, mass[0], mass[1], mass[2], mass[3], pressure[0], pressure[1], level[0], level[1], level[2] );
+		}
+		etSepTelemetryNext = simt + ((simt < denseEnd) ? 0.1 : 5.0);
+	}
+	if (end) etSepTelemetryTank = nullptr;
 }
 
 ET* Atlantis::GetTankInterface() const
@@ -4329,14 +4450,67 @@ uint64_t Atlantis::RCSRotationSet( int axis, int sign, int k, bool vernier )
 		if (!rcsNoseOn[axis]) excluded |= rcsjets::RegionMask( true );
 		if (!rcsAftOn[axis]) excluded |= rcsjets::RegionMask( false );
 	}
-	const std::tuple<int, int, int, int, uint64_t> key( axis, sign, k, vernier ? 1 : 0, excluded );
+	// The dynamic separation allocation belongs to the coordinated -Z manoeuvre.
+	// Ordinary rate nulling uses the existing rotation groups and pulse calibration.
+	const bool transition = (GetGPCMajorMode() == 103) && (TransThrusterCommands[2].GetVoltage() < -0.5);
+	const std::tuple<int, int, int, int, uint64_t> key( transition ? axis + 20 : axis, sign, k, vernier ? 1 : 0, excluded );
 	const auto it = rcsSelections.find( key );
 	if (it != rcsSelections.end()) return it->second;
-	const uint64_t set = rcsjets::SelectRotation( axis, sign, k, vernier, excluded, _V( 0.0, 0.0, 0.0 ) );
+	VECTOR3 pmi;
+	GetPMI( pmi );
+	const uint64_t set = transition ? rcsjets::SelectRotation( axis, sign, k, vernier, excluded, currentCoG, pmi ) :
+		rcsjets::SelectRotation( axis, sign, k, vernier, excluded, _V( 0.0, 0.0, 0.0 ) );
 	rcsSelections[key] = set;
 	// no set of the jets that are left turns the vehicle this way: the command is ignored (as in the real software, which warns); once for each set of jets that are left
 	if (set == 0) oapiWriteLogV( "(SSV_OV) [WARNING] RCS: the %s %s%s command is ignored, the jets that are left cannot do it", (axis == 0) ? "pitch" : ((axis == 1) ? "yaw" : "roll"), (sign > 0) ? "+" : "-", vernier ? " vernier" : "" );
 	return set;
+}
+
+double Atlantis::GetETSepThrustStart( void ) const
+{
+	return etSepThrustStart;
+}
+
+bool Atlantis::HasETSepReleased( void ) const
+{
+	return etSepReleased;
+}
+
+bool Atlantis::HasETSepAutoJets( void ) const
+{
+	return rcsjets::HasETSepAutoJets( rcsFailed | rcsUnfed | rcsDry );
+}
+
+double Atlantis::GetTransitionRCSTorque( int axis, int sign, double level )
+{
+	bool vernier;
+	const int k = rcsjets::RotationJetCount( axis, level, vernier );
+	VECTOR3 force, moment;
+	rcsjets::SetWrench( RCSRotationSet( axis, sign, k, vernier ), currentCoG, force, moment );
+	const VECTOR3 direction = rcsjets::RotationAxis( axis, sign );
+	if ((GetGPCMajorMode() == 103) && (TransThrusterCommands[2].GetVoltage() < -0.5))
+	{
+		VECTOR3 pmi;
+		GetPMI( pmi );
+		const VECTOR3 inertia = pmi * GetMass();
+		const double requested = (std::max)( 1.0, rcsjets::Dot3( moment, direction ) ) / inertia.data[axis];
+		const uint64_t set = rcsjets::SelectETSep( rcsFailed | rcsUnfed | rcsDry, currentCoG, inertia, direction * requested );
+		rcsjets::SetWrench( set, currentCoG, force, moment );
+	}
+	return (std::max)( 0.0, rcsjets::Dot3( moment, direction ) );
+}
+
+VECTOR3 Atlantis::GetETSepPendingRates( double simdt )
+{
+	VECTOR3 pmi;
+	GetPMI( pmi );
+	double delay[rcsjets::COUNT], thrust[rcsjets::COUNT];
+	for (int j = 0; j < rcsjets::COUNT; j++)
+	{
+		delay[j] = rcsTolDelay[j] * rcsFireDelay[j];
+		thrust[j] = rcsTolThrust[j] * rcsFireThrust[j];
+	}
+	return rcsjets::PredictETSepRateChange( rcsValve, rcsFailed | rcsUnfed | rcsDry, currentCoG, pmi * GetMass(), simdt, RCSThrustReduction(), delay, thrust );
 }
 
 uint64_t Atlantis::RCSTranslationSet( int axis, int sign )
@@ -4355,6 +4529,27 @@ uint64_t Atlantis::RCSTranslationSet( int axis, int sign )
  * jets, all divided by the reduction of the thrust with time acceleration); translation: sign. The jets are selected from their geometry
  * (the ones that work), and every jet has its valve: delays, minimum on-time, tolerances and noise of each firing.
  */
+void Atlantis::LogRCSCommand( const char* source, int axis, double level )
+{
+	if (flightlog::Writer* rcs = RcsLog())
+	{
+		VECTOR3 pmi;
+		GetPMI( pmi );
+		const VECTOR3& cog = GetOrbiterCoGOffset();
+		rcs->Line( "RCS_CMD simt=%.6f met=%.6f mm=%u source=%s axis=%d level=%.6f mass_kg=%.6f pmi=%.6f,%.6f,%.6f cog_m=%.6f,%.6f,%.6f",
+			oapiGetSimTime(), GetMET(), GetGPCMajorMode(), source, axis, level, GetMass(), pmi.x, pmi.y, pmi.z, cog.x, cog.y, cog.z );
+	}
+}
+
+void Atlantis::LogTransitionCommand( int axis, double level, double rate, double predicted, double limit, double pendingTime, double pendingAccel )
+{
+	if (flightlog::Writer* rcs = RcsLog())
+	{
+		rcs->Line( "TRANS_CMD simt=%.6f met=%.6f mm=%u source=TRANS_NULL axis=%d level=%.6f rate_dps=%.9f predicted_dps=%.9f limit_dps=%.9f pending_s=%.9f pending_accel_dps2=%.9f mass_kg=%.6f",
+			oapiGetSimTime(), GetMET(), GetGPCMajorMode(), axis, level, rate, predicted, limit, pendingTime, pendingAccel, GetMass() );
+	}
+}
+
 void Atlantis::UpdateRCSJets( double simt, double simdt )
 {
 	using namespace rcsjets;
@@ -4446,6 +4641,51 @@ void Atlantis::UpdateRCSJets( double simt, double simdt )
 		else lastTransCommand[i] = 0;
 	}
 
+	// The ascent ET separation table gives -Z priority. Allocate rotation and translation together.
+	const bool etSep = (GetGPCMajorMode() == 103) && (TransThrusterCommands[2].GetVoltage() < -0.5);
+	if (etSep)
+	{
+		VECTOR3 pmi, desired = _V( 0.0, 0.0, 0.0 );
+		GetPMI( pmi );
+		const VECTOR3 inertia = pmi * GetMass();
+		for (int i = 0; i < 3; i++)
+		{
+			const double cmd = RotThrusterCommands[rotAxis[i]].GetVoltage();
+			if (fabs( cmd ) <= 0.0001) continue;
+			const int sign = cmd > 0.0 ? 1 : -1;
+			desired = desired + RotationAxis( i, sign ) * (GetTransitionRCSTorque( i, sign, fabs( cmd ) * red ) / inertia.data[i]);
+		}
+		on = SelectETSep( rcsFailed | rcsUnfed | rcsDry, currentCoG, inertia, desired );
+	}
+	else etSepThrustStart = -1.0;
+
+	// the selected set is an event, not a frame dump: it ties the shared command lines to concrete jets
+	if (on != rcsLoggedSelection)
+	{
+		rcsLoggedSelection = on;
+		if (flightlog::Writer* rcs = RcsLog())
+		{
+			std::string names;
+			const rcsjets::Def* defs = rcsjets::Jets();
+			for (int j = 0; j < COUNT; j++) if (on & Bit( j ))
+			{
+				if (!names.empty()) names += ',';
+				names += defs[j].name;
+			}
+			rcs->Line( "RCS_SELECT simt=%.6f met=%.6f mm=%u rot=%.6f,%.6f,%.6f trans=%.6f,%.6f,%.6f serc=%.6f jets=%s",
+				simt, GetMET(), GetGPCMajorMode(), RotThrusterCommands[0].GetVoltage(), RotThrusterCommands[1].GetVoltage(), RotThrusterCommands[2].GetVoltage(),
+				TransThrusterCommands[0].GetVoltage(), TransThrusterCommands[1].GetVoltage(), TransThrusterCommands[2].GetVoltage(), RotThrusterCommands[3].GetVoltage(), names.c_str() );
+			if (etSep)
+			{
+				VECTOR3 force, moment, pmi;
+				GetPMI( pmi );
+				SetWrench( on, currentCoG, force, moment );
+				rcs->Line( "ETSEP_WRENCH simt=%.6f met=%.6f force_n=%.3f,%.3f,%.3f moment_nm=%.3f,%.3f,%.3f cg_m=%.6f,%.6f,%.6f pmi=%.6f,%.6f,%.6f",
+					simt, GetMET(), force.x, force.y, force.z, moment.x, moment.y, moment.z, currentCoG.x, currentCoG.y, currentCoG.z, pmi.x, pmi.y, pmi.z );
+			}
+		}
+	}
+
 	// the valves of the jets
 	const rcsjets::Def* jets = Jets();
 	const disp::Mode dm = GetRCSDispersion();
@@ -4466,11 +4706,26 @@ void Atlantis::UpdateRCSJets( double simt, double simdt )
 		const double delayFactor = rcsTolDelay[j] * rcsFireDelay[j];
 		const double onDelay = (jets[j].vernier ? VERNIER_DELAY_ON : PRIMARY_DELAY_ON) * delayFactor;
 		const double offDelay = (jets[j].vernier ? VERNIER_DELAY_OFF : PRIMARY_DELAY_OFF) * delayFactor;
+		const bool wasOpen = rcsValve[j].open;
 		const double share = StepValve( rcsValve[j], command, simdt, onDelay, offDelay );
+		if (etSep && command && (share > 0.0))
+		{
+			const double onset = simt + simdt * (1.0 - share);
+			if ((etSepThrustStart < 0.0) || (onset < etSepThrustStart)) etSepThrustStart = onset;
+		}
 		if (jets[j].vernier) rcsUse.onTimeVernier += share * simdt;
 		else rcsUse.onTimePrimary += share * simdt;
 		const double level = share * rcsTolThrust[j] * rcsFireThrust[j] / (RCS_THRUST_ROOM * red);
 		SetThrusterLevel( th_rcs[j], (level > 1.0) ? 1.0 : level );
+		if (wasOpen != rcsValve[j].open)
+		{
+			if (flightlog::Writer* rcs = RcsLog())
+			{
+				rcs->Line( "RCS_VALVE simt=%.6f met=%.6f mm=%u jet=%s event=%s requested=%d commanded=%d open=%d share=%.9f effective_thrust_n=%.6f mass_kg=%.6f frcs_kg=%.6f lrcs_kg=%.6f rrcs_kg=%.6f",
+					simt, GetMET(), GetGPCMajorMode(), jets[j].name, rcsValve[j].open ? "OPEN" : "CLOSE", rcsValve[j].requested ? 1 : 0, rcsValve[j].commanded ? 1 : 0, rcsValve[j].open ? 1 : 0,
+					share, GetThrusterLevel( th_rcs[j] ) * GetThrusterMax( th_rcs[j] ), GetMass(), GetPropellantMass( ph_frcs ), GetPropellantMass( ph_lrcs ), GetPropellantMass( ph_rrcs ) );
+			}
+		}
 	}
 
 	// what the jets take from an OMS pod (interconnect): the software gauges it, with a class 3 alarm above 1000 lb of a pod
@@ -5470,18 +5725,12 @@ void Atlantis::CreateOrbiterTanks()
 
 void Atlantis::AddPrimaryRCSExhaust(THRUSTER_HANDLE thX)
 {
-	VECTOR3 pos, dir;
-	GetThrusterRef(thX, pos);
-	GetThrusterDir(thX, dir);
-	AddRCSExhaust(thX, pos, -dir);
+	AddRCSExhaust( thX );
 }
 
 void Atlantis::AddVernierRCSExhaust(THRUSTER_HANDLE thX)
 {
-	VECTOR3 pos, dir;
-	GetThrusterRef(thX, pos);
-	GetThrusterDir(thX, dir);
-	AddVRCSExhaust(thX, pos, -dir);
+	AddVRCSExhaust( thX );
 }
 
 void Atlantis::DisplayCameraLabel(const char* pszLabel)
@@ -6003,6 +6252,12 @@ void Atlantis::SetOMSThrustLevel( unsigned short usEng, double level )
 	return;
 }
 
+double Atlantis::GetOMSThrustLevel( unsigned short usEng ) const
+{
+	assert( (usEng < 2) && "Atlantis::GetOMSThrustLevel.usEng" );
+	return (th_oms[usEng] != NULL) ? GetThrusterLevel( th_oms[usEng] ) : 0.0;
+}
+
 void Atlantis::ETPressurization(double GOXmass, double GH2mass)
 {
 	ET* et = GetTankInterface();
@@ -6169,6 +6424,7 @@ void Atlantis::SetCabinBrightness( double scale, double middeckScale )
 
 void Atlantis::SetConfigurationPMI( const VECTOR3& pmi )
 {
+	rcsSelections.clear();
 	basePMI = pmi;
 	appliedPMI = pmi;
 	SetPMI( pmi );
@@ -6399,6 +6655,7 @@ void Atlantis::UpdateMassAndCoG( bool bUpdateAttachedVessels )
 			GetAngularVel( w0 );
 			GetGlobalVel( v0 );
 			SetPMI( newPMI );
+			rcsSelections.clear();
 			GetAngularVel( w1 );
 			GetGlobalVel( v1 );
 			if (flightlog::Writer* rl = RotLog())
@@ -6415,32 +6672,36 @@ void Atlantis::UpdateMassAndCoG( bool bUpdateAttachedVessels )
 		const auto tStart = std::chrono::steady_clock::now();
 		GetAngularVel( w0 );
 		GetGlobalVel( v0 );
+		const auto tShiftStart = std::chrono::steady_clock::now();
 		ShiftCG( CoGShift );
+		const auto tShiftEnd = std::chrono::steady_clock::now();
 		GetAngularVel( w1 );
 		GetGlobalVel( v1 );
-		if (flightlog::Writer* rl = RotLog())
-			rl->Line( "COG simt=%.2f acc=%.1f w0=%.5f,%.5f,%.5f w1=%.5f,%.5f,%.5f dv=%.6f shift=%.3f,%.3f,%.3f old=%.3f,%.3f,%.3f new=%.3f,%.3f,%.3f", oapiGetSimTime(), oapiGetTimeAcceleration(),
+		flightlog::Writer* rl = RotLog();
+		if (rl)
+			rl->Line( "COG simt=%.2f acc=%.1f mass_kg=%.3f w0=%.5f,%.5f,%.5f w1=%.5f,%.5f,%.5f dv=%.6f shift=%.3f,%.3f,%.3f old=%.3f,%.3f,%.3f new=%.3f,%.3f,%.3f", oapiGetSimTime(), oapiGetTimeAcceleration(), totalMass,
 				w0.x * DEG, w0.y * DEG, w0.z * DEG, w1.x * DEG, w1.y * DEG, w1.z * DEG, length( v1 - v0 ), CoGShift.x, CoGShift.y, CoGShift.z, currentCoG.x, currentCoG.y, currentCoG.z, newCoG.x, newCoG.y, newCoG.z );
 		currentCoG = newCoG;
+		rcsSelections.clear();
 		orbiter_ofs = -currentCoG;
-		oapiWriteLogV( "(SSV_OV) [INFO] OV Mass: %flbs CoG: Xo%+f Yo%+f Zo%+f", totalMass * KG2LBM, (24.239 - newCoG.z) / IN2M, newCoG.x / IN2M, (newCoG.y + 10.5871) / IN2M );
+		if (!rl) oapiWriteLogV( "(SSV_OV) [INFO] OV Mass: %flbs CoG: Xo%+f Yo%+f Zo%+f", totalMass * KG2LBM, (24.239 - newCoG.z) / IN2M, newCoG.x / IN2M, (newCoG.y + 10.5871) / IN2M );
 
-		const auto tShift = std::chrono::steady_clock::now();
+		const auto tReport = std::chrono::steady_clock::now();
 		DefineTouchdownPoints();
 		const auto tTouch = std::chrono::steady_clock::now();
 
-		CreateAttControls_RCS( orbiter_ofs ); // update RCS thruster positions
-		const auto tRCS = std::chrono::steady_clock::now();
+		// ShiftCG has already moved all thruster references, including their linked exhausts.
+		const auto tRCS = tTouch;
 
 		psubsystems->ShiftCG( -CoGShift );
 		const auto tSub = std::chrono::steady_clock::now();
 
 		if (hStackAirfoil) EditAirfoil( hStackAirfoil, 1, CoGShift, NULL, 0.0, 0.0, 0.0 );
-		if (flightlog::Writer* rl = RotLog())
+		if (rl)
 		{
 			// wall time of the parts of the change of the c.g. (a freeze of the simulation when the arm moves would show here)
 			const auto ms = []( std::chrono::steady_clock::time_point a, std::chrono::steady_clock::time_point b ) { return std::chrono::duration<double, std::milli>( b - a ).count(); };
-			rl->Line( "COGTIME simt=%.2f ms: ShiftCG=%.2f touchdown=%.2f rcs=%.2f subsystems=%.2f total=%.2f", oapiGetSimTime(), ms( tStart, tShift ), ms( tShift, tTouch ), ms( tTouch, tRCS ), ms( tRCS, tSub ), ms( tStart, std::chrono::steady_clock::now() ) );
+			rl->Line( "COGTIME simt=%.2f ms: ShiftCG=%.2f bookkeeping=%.2f touchdown=%.2f rcs=%.2f subsystems=%.2f total=%.2f", oapiGetSimTime(), ms( tShiftStart, tShiftEnd ), ms( tStart, tShiftStart ) + ms( tShiftEnd, tReport ), ms( tReport, tTouch ), ms( tTouch, tRCS ), ms( tRCS, tSub ), ms( tStart, std::chrono::steady_clock::now() ) );
 		}
 		//if (hOVAirfoilV) EditAirfoil( hOVAirfoilV, 1, orbiter_ofs, NULL, 0.0, 0.0, 0.0 );
 		//if (hOVAirfoilH) EditAirfoil( hOVAirfoilH, 1, orbiter_ofs, NULL, 0.0, 0.0, 0.0 );

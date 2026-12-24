@@ -109,7 +109,7 @@ class MasterEventsController:public AtlantisSubsystem
 		static bool PIC_SRM_IGNITION;// and also HDP, ETVAS and ETVAS lanyard
 		static bool PIC_T0_UMB;
 		static bool PIC_SRB_SEP;
-		static bool PIC_ET_SEP;
+		bool PIC_ET_SEP = false;// latch for this MEC; actual ET release is owned by its vessel
 
 		short ID;
 		DiscInPort power;

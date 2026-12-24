@@ -19,7 +19,6 @@ Date         Developer
 bool MasterEventsController::PIC_SRM_IGNITION = false;
 bool MasterEventsController::PIC_T0_UMB = false;
 bool MasterEventsController::PIC_SRB_SEP = false;
-bool MasterEventsController::PIC_ET_SEP = false;
 
 
 MasterEventsController::MasterEventsController( AtlantisSubsystemDirector* _director, const string& _ident, short nID ):AtlantisSubsystem( _director, _ident )
@@ -93,9 +92,13 @@ void MasterEventsController::OnPreStep( double simt, double simdt, double mjd )
 	{
 		if (!PIC_ET_SEP)
 		{
-			STS()->SeparateTank();
 			PIC_ET_SEP = true;
-			oapiWriteLog( "MEC: ET SEP PICs fired" );
+			// The redundant MECs belong to one vessel, while another vessel may perform its own separation.
+			if (!STS()->HasETSepReleased())
+			{
+				STS()->SeparateTank();
+				oapiWriteLog( "MEC: ET SEP PICs fired" );
+			}
 		}
 	}
 	return;

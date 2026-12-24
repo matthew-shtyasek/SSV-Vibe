@@ -5,6 +5,7 @@
 #include <map>// (the standard headers first: the macro below must not change them)
 #include <string>
 #include <vector>
+#include <StepProfiler.h>
 // Atlantis keeps the flight state and the pointers to its systems in private members and has no setters (the real constructor and the real sequence of the flight set
 // them). The stand sets them: the members are public only in this file (the layout of the class does not change with the access of the members).
 #define private public
@@ -14,6 +15,7 @@
 #include "../../OV/AtlantisSubsystemDirector.h"
 #include "../../OV/CabinLighting.h"
 #include "../../OV/RCSFeed.h"
+#include "../../OV/RCSMath.h"
 #include "../../OV/RMS.h"
 #include "../../OV/SSVOptions.h"
 #include "../../OV/WSB.h"
@@ -425,6 +427,9 @@ double Atlantis::RCSPropellantTotal( void ) const
 	return fake::Outputs().rcsPropellantTotal;
 }
 
+void Atlantis::LogRCSCommand( const char*, int, double ) {}
+void Atlantis::LogTransitionCommand( int, double, double, double, double, double, double ) {}
+
 bool Atlantis::SetSSMEThrustLevel( unsigned short engine, double level )
 {
 	fake::Outputs().ssmeThrust[engine] = level;
@@ -473,6 +478,12 @@ void Atlantis::SetOMSThrustLevel( unsigned short engine, double level )
 	fake::Outputs().omsThrust[engine] = level;
 }
 
+double Atlantis::GetOMSThrustLevel( unsigned short engine ) const
+{
+	const auto it = fake::Outputs().omsThrust.find( engine );
+	return (it != fake::Outputs().omsThrust.end()) ? it->second : 0.0;
+}
+
 void Atlantis::GimbalOMS( unsigned int engine, double pitch, double yaw )
 {
 	fake::Outputs().omsGimbal[(int)engine] = std::make_pair( pitch, yaw );
@@ -494,7 +505,56 @@ void Atlantis::SeparateBoosters( double )
 
 void Atlantis::SeparateTank( void )
 {
+	fake::VesselData& d = fake::Data( this );
+	if (d.etSepReleaseTime >= 0.0) return;
 	fake::Outputs().tankSeparations++;
+	d.etSepReleaseTime = oapiGetSimTime();
+	if (d.etSepPostMass > 0.0)
+	{
+		d.mass = d.etSepPostMass;
+		d.pmi = d.etSepPostPMI;
+		d.rcsCG = d.etSepPostCG;
+	}
+}
+
+double Atlantis::GetETSepThrustStart( void ) const
+{
+	return fake::Data( this ).etSepThrustStart;
+}
+
+bool Atlantis::HasETSepReleased( void ) const
+{
+	return fake::Data( this ).etSepReleaseTime >= 0.0;
+}
+
+bool Atlantis::HasETSepAutoJets( void ) const
+{
+	return rcsjets::HasETSepAutoJets( fake::Data( this ).rcsExcluded );
+}
+
+VECTOR3 Atlantis::GetETSepPendingRates( double simdt )
+{
+	const auto& d = fake::Data( this );
+	return rcsjets::PredictETSepRateChange( d.etSepValves, d.rcsExcluded, d.rcsCG, d.pmi * d.mass, simdt, rcsmath::ThrustReduction( oapiGetTimeAcceleration() ) );
+}
+
+double Atlantis::GetTransitionRCSTorque( int axis, int sign, double level )
+{
+	const auto& d = fake::Data( this );
+	bool vernier;
+	const int k = rcsjets::RotationJetCount( axis, level, vernier );
+	VECTOR3 force, moment;
+	rcsjets::SetWrench( rcsjets::SelectRotation( axis, sign, k, vernier, d.rcsExcluded, d.rcsCG, d.pmi ), d.rcsCG, force, moment );
+	const VECTOR3 direction = rcsjets::RotationAxis( axis, sign );
+	const auto* bundle = BundleManager()->FindBundle( "THRUSTER_CMD" );
+	if (bundle && (bundle->GetVoltage( 5 ) < -0.5))
+	{
+		const VECTOR3 inertia = d.pmi * d.mass;
+		const double requested = (std::max)( 1.0, rcsjets::Dot3( moment, direction ) ) / inertia.data[axis];
+		const uint64_t set = rcsjets::SelectETSep( d.rcsExcluded, d.rcsCG, inertia, direction * requested );
+		rcsjets::SetWrench( set, d.rcsCG, force, moment );
+	}
+	return (std::max)( 0.0, rcsjets::Dot3( moment, direction ) );
 }
 
 void Atlantis::ETPressurization( double, double )

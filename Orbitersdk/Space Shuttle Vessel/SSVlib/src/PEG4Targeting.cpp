@@ -62,7 +62,7 @@ void LTVC_TSK(double C1, double C2, double EARTH_MU, double EP_TRANSFER, VECTOR3
 }
 
 PEG4Targeting::PEG4Targeting()
-: currentState(ERR)
+: currentState(ERR), iterationCounter(0)
 {
 }
 
@@ -97,6 +97,7 @@ void PEG4Targeting::SetPEG4Targets(double C1, double C2, const VECTOR3& _RGD, co
 	LAMDXZ = 0.0;
 	TGO = 0.0;
 	VGO = _V(0, 0, 0);
+	iterationCounter = 0;
 
 	if (VelocityToBeGainedSubtask())
 	{
@@ -106,7 +107,6 @@ void PEG4Targeting::SetPEG4Targets(double C1, double C2, const VECTOR3& _RGD, co
 
 	ATR = FT / M;
 
-	iterationCounter = 0;
 	currentState = BURN_PROP;
 }
 

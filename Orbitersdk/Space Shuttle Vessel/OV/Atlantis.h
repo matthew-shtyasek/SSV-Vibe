@@ -161,6 +161,7 @@ Date         Developer
 #include "Dispersion.h"
 #include "RCSJets.h"
 #include "FlightLog.h"
+#include <StepProfiler.h>
 #include <map>
 #include <tuple>
 
@@ -499,6 +500,13 @@ class Atlantis: public VESSEL4
 		void ApplyRCSTolerances( void );
 		uint64_t RCSRotationSet( int axis, int sign, int k, bool vernier );
 		uint64_t RCSTranslationSet( int axis, int sign );
+		double etSepThrustStart = -1.0;// first actual delivery of an ET separation down jet
+		bool etSepReleased = false;
+		OBJHANDLE etSepTelemetryTank = nullptr;
+		double etSepTelemetryEnd = -1.0, etSepTelemetryNext = -1.0;
+		double etSepMinCenterDistance = -1.0, etSepMinInterfaceGap = -1.0;
+		double etSepMinReferenceDistance = -1.0;
+		void LogETSepRelativeState( double simt, const char* phase );
 
 		bool bSSMEsDefined, bOMSDefined, bRCSDefined;
 
@@ -751,9 +759,9 @@ class Atlantis: public VESSEL4
 		//
 		void AddPrimaryRCSExhaust(THRUSTER_HANDLE thX);
 		void AddVernierRCSExhaust(THRUSTER_HANDLE thX);
-		void AddRCSExhaust(THRUSTER_HANDLE thX, const VECTOR3& pos, const VECTOR3& dir);
-		void AddVRCSExhaust(THRUSTER_HANDLE thX, const VECTOR3& pos, const VECTOR3& dir);
-		void AddRCSFlame( THRUSTER_HANDLE thX, const VECTOR3& pos, const VECTOR3& dir, double length, double width, bool followsLevel );
+		void AddRCSExhaust(THRUSTER_HANDLE thX);
+		void AddVRCSExhaust(THRUSTER_HANDLE thX);
+		void AddRCSFlame( THRUSTER_HANDLE thX, double length, double width, bool followsLevel );
 
 
 		//-------------------------------------------------
@@ -1001,6 +1009,14 @@ class Atlantis: public VESSEL4
 		flightlog::Writer* NavLog( void );
 		/** @return file of the log of the propellant of the RCS and of the OMS (a line every minute of simulated time), NULL if the option FlightDataLog is off */
 		flightlog::Writer* RcsLog( void );
+		/** Event diagnostics in the RCS log: source of a command and the full TransitionDAP decision state. */
+		void LogRCSCommand( const char* source, int axis, double level );
+		double GetETSepThrustStart( void ) const;
+		bool HasETSepReleased( void ) const;
+		bool HasETSepAutoJets( void ) const;
+		double GetTransitionRCSTorque( int axis, int sign, double level );
+		VECTOR3 GetETSepPendingRates( double simdt );
+		void LogTransitionCommand( int axis, double level, double rate, double predicted, double limit, double pendingTime, double pendingAccel );
 		/** Writes a fault message of the software (class 2 or 3) and a caution and warning alarm (kind: "PRI", "BU", "SM") in the log of the flight */
 		void LogFaultMessage( unsigned int cwclass, const char* text );
 		void LogAlarm( const char* kind );
@@ -1015,6 +1031,7 @@ class Atlantis: public VESSEL4
 	private:
 		flightlog::Writer hydLogFile;
 		flightlog::Writer rotLogFile;
+		StepProfiler stepProfiler;
 		flightlog::Writer epsLogFile;
 		flightlog::Writer navLogFile;
 		flightlog::Writer rcsLogFile;
@@ -1034,6 +1051,7 @@ class Atlantis: public VESSEL4
 		int rcsFeed[rcsjets::COUNT];// source of the propellant of every jet (rcsvalves::Source), set by the valves of the panels O7 and O8
 		uint64_t rcsUnfed = 0;// jets without propellant (their valves are closed): they do not work
 		uint64_t rcsDry = 0;// jets whose tank is empty: they do not work, and the jets are selected again without them (the deselection of the jets)
+		uint64_t rcsLoggedSelection = 0;// last selected set written as an RCS_SELECT event
 		double rcsCmdTime[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};// [s] time that the DAP commanded the rotation (pitch, yaw, roll) and the translation (x, y, z), total
 		double omsRcsUsed[2] = {0.0, 0.0};// [kg] taken from the left and right OMS pods by the jets
 		bool omsRcsAlarm[2] = {false, false};
@@ -1151,6 +1169,7 @@ class Atlantis: public VESSEL4
 		 * @param level OMS engine thrust level (0, 1)
 		 */
 		void SetOMSThrustLevel( unsigned short usEng, double level );
+		double GetOMSThrustLevel( unsigned short usEng ) const;
 
 		void DefineTouchdownPoints();
 };

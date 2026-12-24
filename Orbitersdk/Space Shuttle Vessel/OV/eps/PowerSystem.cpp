@@ -11,6 +11,8 @@
 #include "../EPSItems.h"
 #include "../dps/SimpleMDM.h"
 #include <OrbiterAPI.h>
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdarg>
 #include <cstdlib>
@@ -829,13 +831,13 @@ namespace eps
 			for (int k = 0; k < 3; k++)
 				if (model.fc[k].on) running++;
 			const bool over = (running >= 1) && (running < 3) && (model.LoadPower() > loads::TWO_CELL_LIMIT_W);
-			twoCellOverTime = over ? (twoCellOverTime + simdt) : 0.0;
+			twoCellOverTime = over ? (std::min)( twoCellOverTime + simdt, loads::TWO_CELL_HOLD_S ) : 0.0;
 			if ((twoCellOverTime >= loads::TWO_CELL_HOLD_S) && !twoCellOverLogged)
 			{
 				twoCellOverLogged = true;
 				Event( simt, "POWERDOWN REQUIRED: the load is %.1f kW with %d fuel cells running, over the %.0f kW of the rule", model.LoadPower() * 1.0e-3, running, loads::TWO_CELL_LIMIT_W * 1.0e-3 );
 			}
-			if (!over && (twoCellOverTime == 0.0)) twoCellOverLogged = false;
+			if (!over) twoCellOverLogged = false;
 		}
 		PublishTalkbacks();
 		LogStep( simt );
@@ -1020,10 +1022,27 @@ namespace eps
 			cn += sprintf_s( cab + cn, sizeof( cab ) - cn, "%s%.1f:%d%d%d", (k > 0) ? " " : "", b.tempC, b.smoke ? 1 : 0, b.fire ? 1 : 0, b.burnt ? 1 : 0 );
 		}
 		oapiWriteScenario_string( scn, "CABLES", cab );
+		if (twoCellOverTime > 0.0 || twoCellOverLogged)
+		{
+			sprintf_s( buf, sizeof( buf ), "%.17g %d", twoCellOverTime, twoCellOverLogged ? 1 : 0 );
+			oapiWriteScenario_string( scn, "POWERDOWN", buf );
+		}
 	}
 
 	bool PowerSystem::OnParseLine( const char* line )
 	{
+		if (!_strnicmp( line, "POWERDOWN ", 10 ))
+		{
+			double elapsed = 0.0;
+			int logged = 0;
+			if ((sscanf_s( line + 10, "%lf %d", &elapsed, &logged ) == 2) &&
+				std::isfinite( elapsed ) && (elapsed >= 0.0) && ((logged == 0) || (logged == 1)))
+			{
+				twoCellOverTime = (std::min)( elapsed, loads::TWO_CELL_HOLD_S );
+				twoCellOverLogged = (logged == 1) && (twoCellOverTime >= loads::TWO_CELL_HOLD_S);
+			}
+			return true;
+		}
 		if (!_strnicmp( line, "FC ", 3 ))
 		{
 			int k = 0, on = 0, fault = 0;

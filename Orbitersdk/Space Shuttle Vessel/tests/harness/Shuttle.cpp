@@ -193,11 +193,17 @@ namespace fake
 		if (director->GetSubsystemByName( "SimpleGPC1" ) == NULL) return;
 		using namespace rcsjets;
 		VesselData& d = Data( sts );
+		d.etSepValves = rcsValves ? rcsValve : nullptr;
 		const int axes[3] = {ROT_PITCH, ROT_YAW, ROT_ROLL};
-		const double inertia[3] = {INERTIA_X, INERTIA_Y, INERTIA_Z};
+		// Match the inertia that the DAP reads through GetMass/GetPMI, including an attached ET or a payload.
+		const double inertia[3] = {d.mass*d.pmi.x, d.mass*d.pmi.y, d.mass*d.pmi.z};
 		double w[3] = {d.angularVel.x, d.angularVel.y, d.angularVel.z};
 		// with the time acceleration the DAP divides the level of the jets by it (the vessel multiplies it back to choose the jets) and the thrust is as many times smaller
 		const double red = rcsmath::ThrustReduction( oapiGetTimeAcceleration() );
+		d.rcsThrust = _V( 0.0, 0.0, 0.0 );
+		const bool transition = gncGpc->GetMajorMode() == 103;
+		const bool etSep = transition && (Get( "THRUSTER_CMD", 5 ) < -0.5);
+		VECTOR3 requested = _V( 0.0, 0.0, 0.0 );
 		uint64_t on = 0;
 		for (int i = 0; i < 3; i++)
 		{
@@ -206,20 +212,24 @@ namespace fake
 			const int sign = (cmd > 0.0) ? 1 : -1;
 			bool vernier;
 			const int k = RotationJetCount( i, fabs( cmd ) * red, vernier );
-			const uint64_t set = SelectRotation( i, sign, k, vernier, 0, _V( 0.0, 0.0, 0.0 ) );
+			const uint64_t set = etSep ? SelectRotation( i, sign, k, vernier, d.rcsExcluded, d.rcsCG, d.pmi ) :
+				SelectRotation( i, sign, k, vernier, d.rcsExcluded, _V( 0.0, 0.0, 0.0 ) );
+			if (etSep) requested = requested + RotationAxis( i, sign ) * (sts->GetTransitionRCSTorque( i, sign, fabs( cmd ) * red ) / inertia[i]);
 			if (rcsValves)
 			{
 				on |= set;
 				continue;
 			}
 			VECTOR3 force, moment;
-			SetWrench( set, _V( 0.0, 0.0, 0.0 ), force, moment );
+			SetWrench( set, transition ? d.rcsCG : _V( 0.0, 0.0, 0.0 ), force, moment );
 			// the moment about the axis of the command accelerates that rotation (the cross-couplings of the geometry are small, and the DAP corrects them)
 			const double m[3] = {moment.x, moment.y, moment.z};
 			for (int a = 0; a < 3; a++) w[a] += LEFT_HANDED * (m[a] / inertia[a]) * (dt / red);
 		}
 		if (rcsValves)
 		{
+			if (etSep) on = SelectETSep( d.rcsExcluded, d.rcsCG, d.pmi * d.mass, requested );
+			else d.etSepThrustStart = -1.0;
 			// the jets through their valves (as Atlantis::UpdateRCSJets: the command is kept for the minimum on-time, the valve opens and closes after its delay)
 			const Def* jets = Jets();
 			for (int j = 0; j < COUNT; j++)
@@ -228,12 +238,23 @@ namespace fake
 				if (command && !rcsValve[j].requested) rcsFirings++;
 				const double share = StepValve( rcsValve[j], command, dt, jets[j].vernier ? VERNIER_DELAY_ON : PRIMARY_DELAY_ON, jets[j].vernier ? VERNIER_DELAY_OFF : PRIMARY_DELAY_OFF );
 				if (share <= 0.0) continue;
+				if (etSep && command)
+				{
+					const double onset = simt + dt * (1.0 - share);
+					if ((d.etSepThrustStart < 0.0) || (onset < d.etSepThrustStart)) d.etSepThrustStart = onset;
+				}
 				rcsPropellantKg += share * dt * jets[j].thrust / ((jets[j].vernier ? VERNIER_ISP : PRIMARY_ISP) * 9.80665);
 				VECTOR3 force, moment;
-				SetWrench( Bit( j ), _V( 0.0, 0.0, 0.0 ), force, moment );
+				SetWrench( Bit( j ), transition ? d.rcsCG : _V( 0.0, 0.0, 0.0 ), force, moment );
+				d.rcsThrust = d.rcsThrust + force * (share / red);
 				const double m[3] = {moment.x, moment.y, moment.z};
 				for (int a = 0; a < 3; a++) w[a] += LEFT_HANDED * (m[a] / inertia[a]) * share * (dt / red);
 			}
+		}
+		if (d.etSepPostMass > 0.0)
+		{
+			d.gvel = d.gvel + mul( d.grot, d.rcsThrust ) * (dt / d.mass);
+			d.etSepIntegratedDV += d.rcsThrust.y * dt / d.mass;
 		}
 		if (gravityGradient)
 		{

@@ -133,7 +133,7 @@ namespace dps
 					(PD1_CL_Ind_B.IsSet() == true) &&
 					(PD2_CL_Ind_A.IsSet() == true) &&
 					(PD2_CL_Ind_B.IsSet() == true) &&
-					(PD3_CL_Ind.IsSet() == true))
+					(PD3_CL_Ind.IsSet() == true) && ((GetMajorMode() != 103) || STS()->HasETSepAutoJets()))
 				{
 					WriteCOMPOOL_IS( SCP_ET_SEP_CMD, 1 );
 
@@ -150,26 +150,48 @@ namespace dps
 
 			if (ReadCOMPOOL_IS( SCP_ET_SEP_CMD ) == 1)
 			{
+				if ((GetMajorMode() == 103) && !sepFired && (ReadCOMPOOL_IS( SCP_ET_SEPARATION_MANUAL_ENABLE_CMD ) == 0) && !STS()->HasETSepAutoJets())
+				{
+					pTransitionDAP->CancelETSepTranslation();
+					WriteCOMPOOL_IS( SCP_ET_SEP_CMD, 0 );
+					WriteCOMPOOL_IS( SCP_ET_AUTO_SEP_INHIBIT_CREW_ALERT, 1 );
+					timerSEP = -1.0;
+					t_last = simt;
+					return;
+				}
 				if (timerSEP == -1)// first run
 				{
 					// -Z translation cmd
-					pTransitionDAP->MinusZTranslationCommand();
-					timerSEP = simt + ET_SEP_DELAY_MINUSZ;
+					pTransitionDAP->MinusZTranslationCommand( simt );
+					timerSEP = simt;
 				}
-				else if (((timerSEP + ET_SEP_DELAY_MINUSZ) <= simt) && ((timerSEP + ET_SEP_DELAY_MINUSZ) > t_last))
-				//else if (timerSEP <= SimT)
+				else if (!sepFired && ((GetMajorMode() == 103) ?
+					((STS()->GetETSepThrustStart() >= 0.0) && (simt >= STS()->GetETSepThrustStart() + ET_SEP_DELAY_MINUSZ)) :
+					(simt >= timerSEP + ET_SEP_DELAY_MINUSZ)))
 				{
 					// sep cmd
 					pMEC_SOP->SetETSepSequencerFlag( MECSOP_ETSEP_ETORB_STR_SEPN_FIRE_1 );
 					pMEC_SOP->SetETSepSequencerFlag( MECSOP_ETSEP_ETORB_STR_SEPN_FIRE_2 );
 					WriteCOMPOOL_IS( SCP_ET_AUTO_SEP_INHIBIT_CREW_ALERT, 0 );
+					sepFired = true;
+					timerSEP = simt;
 
 					oapiWriteLogV( "ET SEP @ MET %.2f", STS()->GetMET() );
 				}
-				else if (((timerSEP + 0.5) <= simt) && ((timerSEP + 0.5) > t_last))// HACK using 0.5 but apparently it should be 23 seconds
+				else if (sepFired && ((timerSEP + 0.5) <= simt))// HACK using 0.5 but apparently it should be 23 seconds
 				{
+					if ((GetMajorMode() == 103) && !STS()->HasETSepReleased())
+					{
+						WriteCOMPOOL_IS( SCP_ET_AUTO_SEP_INHIBIT_CREW_ALERT, 1 );
+						return;
+					}
 					pMEC_SOP->SetMECMasterResetFlag();
 					done = true;
+				}
+				else if (!sepFired && (simt >= timerSEP + ET_SEP_DELAY_MINUSZ) && (STS()->GetETSepThrustStart() < 0.0))
+				{
+					// No -Z thrust was delivered. Keep the hardware attached and signal inhibit.
+					WriteCOMPOOL_IS( SCP_ET_AUTO_SEP_INHIBIT_CREW_ALERT, 1 );
 				}
 			}
 

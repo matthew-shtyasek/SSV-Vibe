@@ -97,6 +97,9 @@ public:
 	 * Returns true if complete, false if running or error
 	 */
 	bool Converged() const;
+
+	/** Number of completed correction iterations; diagnostic output only. */
+	int GetIterationCount() const {return iterationCounter;}
 private:
 	void PREDICTOR(VECTOR3 R_INIT, VECTOR3 V_INIT, double T_INIT, double T_FINAL, double DT_MAX, VECTOR3 &R_FINAL, VECTOR3 &V_FINAL) const;
 	void CENTRAL(VECTOR3 R, VECTOR3 &ACCEL, double &R_INV) const;

@@ -53,6 +53,7 @@ class SSVOptions
 {
 	private:
 		double values[settings::COUNT];
+		bool stepProfile = false;
 
 		static constexpr const char* USER_FILE = "SSV\\Settings.cfg";// in the folder Config
 		// the file that the versions up to 1.17-dev.4 wrote by mistake (the backslash was not escaped): read if there is no file yet
@@ -60,6 +61,8 @@ class SSVOptions
 
 		void ReadItems( FILEHANDLE cfg )
 		{
+			bool profile = stepProfile;
+			if (oapiReadItem_bool( cfg, const_cast<char*>("StepProfile"), profile )) stepProfile = profile;
 			for (int i = 0; i < settings::COUNT; i++)
 			{
 				const settings::Item& it = settings::ITEMS[i];
@@ -129,6 +132,7 @@ class SSVOptions
 				else if ((it.kind == settings::KIND_INT) || (it.kind == settings::KIND_CHOICE)) oapiWriteItem_int( f, const_cast<char*>(it.key), (int)values[i] );
 				else oapiWriteItem_float( f, const_cast<char*>(it.key), values[i] );
 			}
+			oapiWriteItem_bool( f, const_cast<char*>("StepProfile"), stepProfile );
 			oapiCloseFile( f, FILE_OUT );
 			return true;
 		}
@@ -150,6 +154,8 @@ class SSVOptions
 		{
 			return values[settings::FLIGHT_DATA_LOG] != 0.0;
 		}
+
+		bool StepProfile( void ) const { return stepProfile; }
 
 		/** @return true if the report of the run is made when the scenario is left (needs the flight data log) */
 		bool FlightReportOnExit( void ) const

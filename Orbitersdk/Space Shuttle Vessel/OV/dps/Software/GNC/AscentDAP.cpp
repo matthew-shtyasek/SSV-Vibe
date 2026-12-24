@@ -1024,6 +1024,11 @@ void AscentDAP::OnPreStep( double simt, double simdt, double mjd )
 				{
 					// stop any SERC firing, TransDAP takes over now
 					SERC.ResetLine();
+					if (lastLoggedSERCCommand != 0.0f)
+					{
+						lastLoggedSERCCommand = 0.0f;
+						STS()->LogRCSCommand( "ASCENT_SERC_ZERO_THRUST", 6, 0.0 );
+					}
 				}
 			}
 
@@ -1109,6 +1114,7 @@ bool AscentDAP::OnMajorModeChange(unsigned int newMajorMode)
 			InitializeAutopilot();
 		}
 		else if (newMajorMode == 103) tSRBSep = STS()->GetMET();
+		else if (newMajorMode == 104) STS()->LogRCSCommand( "ASCENT_SERC_LATCHED", 6, lastLoggedSERCCommand );
 		return true;
 	}
 	return false;
@@ -1406,8 +1412,18 @@ void AscentDAP::GimbalSSMEs( double simdt, const VECTOR3& degReqdRates, const VE
 	// SERC
 	if (enaSERC == true)
 	{
+		float command = 0.0f;
 		if (abs( degRateError.data[ROLL] ) < 0.1) SERC.ResetLine();
-		else SERC.SetLine( static_cast<float>(-range( -1, 0.5 * degRateError.data[ROLL], 1 )) );
+		else
+		{
+			command = static_cast<float>(-range( -1, 0.5 * degRateError.data[ROLL], 1 ));
+			SERC.SetLine( command );
+		}
+		if (command != lastLoggedSERCCommand)
+		{
+			lastLoggedSERCCommand = command;
+			STS()->LogRCSCommand( "ASCENT_SERC", 6, command );
+		}
 	}
 }
 void AscentDAP::FirstStageRateCommand()

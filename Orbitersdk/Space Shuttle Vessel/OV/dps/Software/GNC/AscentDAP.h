@@ -454,6 +454,7 @@ private:
 	double dt_thrt_glim;// timer for g limiting throttle cmds
 
 	bool enaSERC;
+	float lastLoggedSERCCommand = 0.0f;// diagnostic only: source of the shared SERC line
 	bool MEFail[3];
 	int NSSME;
 	bool finecount;

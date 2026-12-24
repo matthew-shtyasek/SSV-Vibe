@@ -84,8 +84,7 @@ namespace fake
 	{
 		std::vector<std::string> lines;
 		auto it = g_writers.find( kind );
-		if (it == g_writers.end()) return lines;
-		it->second->Close();
+		if (it != g_writers.end()) it->second->Close();
 		std::vector<std::filesystem::path> files;
 		char folder[96];
 		flightlog::RunFolder( folder, sizeof( folder ), TEST_RUN_ID );
@@ -702,7 +701,17 @@ bool VESSEL::GetGroundspeedVector( REFFRAME, VECTOR3& v ) const
 bool VESSEL::GetDragVector( VECTOR3& v ) const { v = fake::Data( this ).drag; return true; }
 bool VESSEL::GetForceVector( VECTOR3& v ) const { v = fake::Data( this ).force; return true; }
 bool VESSEL::GetLiftVector( VECTOR3& v ) const { v = fake::Data( this ).lift; return true; }
-bool VESSEL::GetThrustVector( VECTOR3& v ) const { v = _V( 0.0, 0.0, 0.0 ); return true; }
+bool VESSEL::GetThrustVector( VECTOR3& v ) const
+{
+	// The real Orbiter API returns the current engine thrust in vessel coordinates; OMS guidance integrates it into VS/VGO.
+	constexpr double OMS_THRUST_N = 26689.0;
+	double thrust = 0.0;
+	for (const auto& e : fake::Outputs().omsThrust) thrust += e.second * OMS_THRUST_N;
+	const auto& d = fake::Data( this );
+	v = _V( 0.0, 0.0, thrust );
+	if (d.etSepPostMass > 0.0) v = v + d.rcsThrust;
+	return true;
+}
 bool VESSEL::GetWeightVector( VECTOR3& v ) const { v = _V( 0.0, -fake::Data( this ).mass * 9.80665, 0.0 ); return true; }
 bool VESSEL::NonsphericalGravityEnabled( void ) const { return false; }
 bool VESSEL::Playback( void ) const { return false; }

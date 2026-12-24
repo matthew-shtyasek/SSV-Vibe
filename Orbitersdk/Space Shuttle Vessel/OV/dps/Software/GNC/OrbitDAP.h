@@ -235,6 +235,7 @@ public:
 	double GetDAPDeadband() const;
 	VECTOR3 Get_RATE_EST() const;
 	bool Get_Preburn_Mnvr_In_Progress() const;
+	bool IsManeuverComplete() const {return ManeuverStatus == MNVR_COMPLETE;}
 
 	/**
 	 * Starts maneuver to INRTL attitude.

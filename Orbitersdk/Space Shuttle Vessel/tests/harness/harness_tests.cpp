@@ -1,11 +1,15 @@
 // Tests of the subsystems with the real sources and a fake of Orbiter (see OrbiterFake.h). Build and run with tests\run_tests.ps1 -Suite harness.
 #include "Shuttle.h"
+#include <MathSSV.h>
 #include <PIDControl.h>
 #include "../check.h"
 #include "../../OV/PDRSLogic.h"
 #include "../../OV/EPSLines.h"
 #include "../../OV/dps/Software/GNC/OMSBurnSoftware.h"
 #include "../../OV/dps/Software/GNC/OrbitDAP.h"
+#include "../../OV/dps/Software/GNC/UniversalPointing.h"
+#include "../../OV/dps/Software/GNC/TransitionDAP.h"
+#include "../../OV/dps/Software/GNC/SSME_Operations.h"
 #include "../../OV/dps/Software/COMPOOL.h"
 #include "../../OV/APUModel.h"
 #include "../../OV/dps/SimpleMDM.h"
@@ -13,6 +17,9 @@
 #include "../../OV/vc/vc_defs.h"
 #include "../../OV/EPSItems.h"
 #include "../../OV/RCSJets.h"
+#include "../../OV/ETSepTelemetry.h"
+#include "../../ET/ETVentModel.h"
+#include <StepProfiler.h>
 #include "../../OV/oms/OMSTVCLoop.h"
 #include "../../OV/LaunchRecord.h"
 #include "../../OV/SSVOptions.h"
@@ -336,6 +343,102 @@ namespace
 		f.text = text;
 		char* line;
 		while (oapiReadScenario_nextline( &f, line )) s.director->ParseScenarioLine( &f, line );
+	}
+
+	VECTOR3 ReadAdiAngles( dps::UniversalPointing* up, adimath::Reference reference )
+	{
+		double roll, pitch, yaw;
+		up->GetADIAttitude( reference, roll, pitch, yaw );
+		return _V( roll, pitch, yaw );
+	}
+
+	double MaxMatrixDifference( const MATRIX3& a, const MATRIX3& b )
+	{
+		const double av[] = {a.m11, a.m12, a.m13, a.m21, a.m22, a.m23, a.m31, a.m32, a.m33};
+		const double bv[] = {b.m11, b.m12, b.m13, b.m21, b.m22, b.m23, b.m31, b.m32, b.m33};
+		double result = 0.0;
+		for (int i = 0; i < 9; i++) result = (std::max)( result, fabs( av[i] - bv[i] ) );
+		return result;
+	}
+
+	std::string ScenarioValue( const std::string& text, const char* keyword )
+	{
+		const size_t pos = text.find( keyword );
+		if (pos == std::string::npos) return "";
+		size_t begin = pos + strlen( keyword );
+		while ((begin < text.size()) && (text[begin] == ' ')) begin++;
+		const size_t end = text.find( '\n', begin );
+		return text.substr( begin, end - begin );
+	}
+
+	std::string WithoutScenarioLine( std::string text, const char* keyword )
+	{
+		const size_t pos = text.find( keyword );
+		if (pos == std::string::npos) return text;
+		const size_t previousNewline = text.rfind( '\n', pos );
+		const size_t begin = (previousNewline == std::string::npos) ? 0 : previousNewline + 1;
+		const size_t end = text.find( '\n', pos );
+		text.erase( begin, (end == std::string::npos) ? end : end - begin + 1 );
+		return text;
+	}
+}
+
+// REF belongs to the ADI in MM104 even though the cyclic UniversalPointing software is inactive there. The matrix and the relative angles
+// survive destruction and reload; an old scenario without ADI_REF keeps the previous behaviour (REF follows INRTL until ATT REF is pressed).
+static void test_adi_ref_roundtrip_in_mm104( void )
+{
+	const MATRIX3 reference = GetRotationMatrixYZX( _V( 17.0, 23.0, 31.0 ) * RAD );
+	const MATRIX3 current = mul( reference, GetRotationMatrixYZX( _V( 12.0, 18.0, 22.0 ) * RAD ) );
+	std::string saved, savedReference;
+	VECTOR3 expected;
+	{
+		Shuttle a;
+		a.AddVessel();
+		dps::UniversalPointing* up = dynamic_cast<dps::UniversalPointing*>( a.gncGpc->FindSoftware( "UniversalPointing" ) );
+		CHECK( up != NULL );
+		if (up == NULL) return;
+		a.Realize();
+		a.gncGpc->SetMajorMode( 103 );
+		a.Step( 0.05 );
+		fake::Data( a.sts ).grot = reference;
+		up->SetADIReference();
+		a.gncGpc->SetMajorMode( 104 );
+		a.Step( 0.05 );
+		CHECK( MaxMatrixDifference( fake::Data( a.sts ).grot, reference ) < 1e-12 );// MM103 -> MM104 does not move the vehicle
+		CHECK( length( ReadAdiAngles( up, adimath::REF_REF ) ) < 1e-8 );// nor reset the reference
+		fake::Data( a.sts ).grot = current;
+		expected = ReadAdiAngles( up, adimath::REF_REF );
+		CHECK( length( expected ) > 1.0 );
+		saved = SaveScenario( a );
+		savedReference = ScenarioValue( saved, "ADI_REF" );
+		CHECK( !savedReference.empty() );
+	}
+	{
+		Shuttle b;
+		b.AddVessel();
+		fake::Data( b.sts ).grot = current;
+		LoadScenario( b, saved );
+		b.Realize();
+		b.Step( 0.05 );
+		dps::UniversalPointing* up = dynamic_cast<dps::UniversalPointing*>( b.gncGpc->FindSoftware( "UniversalPointing" ) );
+		CHECK( up != NULL );
+		if (up == NULL) return;
+		const VECTOR3 restored = ReadAdiAngles( up, adimath::REF_REF );
+		CHECK( length( restored - expected ) < 1e-5 );
+		CHECK( ScenarioValue( SaveScenario( b ), "ADI_REF" ) == savedReference );// the matrix survives another save unchanged
+	}
+	{
+		Shuttle old;
+		old.AddVessel();
+		fake::Data( old.sts ).grot = current;
+		LoadScenario( old, WithoutScenarioLine( saved, "ADI_REF" ) );
+		old.Realize();
+		old.Step( 0.05 );
+		dps::UniversalPointing* up = dynamic_cast<dps::UniversalPointing*>( old.gncGpc->FindSoftware( "UniversalPointing" ) );
+		CHECK( up != NULL );
+		if (up == NULL) return;
+		CHECK( length( ReadAdiAngles( up, adimath::REF_REF ) - ReadAdiAngles( up, adimath::REF_INRTL ) ) < 1e-9 );
+		CHECK( ScenarioValue( SaveScenario( old ), "ADI_REF" ).empty() );
 	}
 }
 
@@ -819,24 +922,76 @@ static void test_step_time_of_the_vessel( void )
 	constexpr int STEPS = 2000;
 	constexpr double STEP_S = 0.05;
 	constexpr double LIMIT_MS = 5.0;// [ms] a step; a frame at 60 per second is 16.7 ms
-	Shuttle s;
-	s.AddVessel();
-	s.Realize();
-	s.Run( 5.0 );
-	auto ms = [&]( bool operate ) {
-		const auto t0 = std::chrono::steady_clock::now();
-		for (int i = 0; i < STEPS; i++)
+	{
+		Shuttle s;
+		s.AddVessel();
+		s.Realize();
+		s.Run( 5.0 );
+		auto ms = [&]( bool operate ) {
+			const auto t0 = std::chrono::steady_clock::now();
+			for (int i = 0; i < STEPS; i++)
+			{
+				if (operate && (i % 20 == 0)) EpsSwitch( s, (i / 20) % epslines::SW_LINES, ((i / 20) % 2) == 0 );
+				s.Step( STEP_S );
+			}
+			return std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - t0 ).count() / STEPS;
+		};
+		const double quiet = ms( false );
+		const double busy = ms( true );
+		printf( "  step of the vessel: %.3f ms (%.3f ms with a switch of the panel R1 every second)\n", quiet, busy );
+		CHECK( quiet < LIMIT_MS );
+		CHECK( busy < LIMIT_MS );
+	}
+
+	StepProfiler known;
+	for (size_t i = 0; i < StepProfiler::WINDOW; i++) known.Observe( "test", "step", 0.0, static_cast<double>(i) * 0.001 );
+	auto knownRecords = known.TakeRecords();
+	CHECK( knownRecords.size() == 1 );
+	if (knownRecords.size() == 1)
+	{
+		CHECK_NEAR( knownRecords[0].p50, 0.255, 1e-10 );
+		CHECK_NEAR( knownRecords[0].p95, 0.486, 1e-10 );
+		CHECK_NEAR( knownRecords[0].p99, 0.506, 1e-10 );
+		CHECK_NEAR( knownRecords[0].maximum, 0.511, 1e-10 );
+	}
+	known.Observe( "test", "step", 1.0, 10.0 );
+	knownRecords = known.TakeRecords();
+	CHECK( knownRecords.size() == 1 && knownRecords[0].peak );
+
+	// Compare the same number of subsystem callbacks at x1 and x10. The stand has
+	// no graphics or physical ShiftCG, so these numbers isolate subsystem work.
+	for (const double acceleration : {1.0, 10.0})
+	{
+		Shuttle benchmark;
+		benchmark.AddVessel();
+		benchmark.Realize();
+		oapiSetTimeAcceleration( acceleration );
+		benchmark.Run( 5.0, STEP_S * acceleration );
+		StepProfiler profile;
+		for (size_t step = 0; step < StepProfiler::WINDOW; step++)
 		{
-			if (operate && (i % 20 == 0)) EpsSwitch( s, (i / 20) % epslines::SW_LINES, ((i / 20) % 2) == 0 );
-			s.Step( STEP_S );
+			StepProfiler::Scope timing( &profile, "vessel", "step", static_cast<double>(step) * STEP_S * acceleration );
+			benchmark.Step( STEP_S * acceleration, &profile );
 		}
-		return std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - t0 ).count() / STEPS;
-	};
-	const double quiet = ms( false );
-	const double busy = ms( true );
-	printf( "  step of the vessel: %.3f ms (%.3f ms with a switch of the panel R1 every second)\n", quiet, busy );
-	CHECK( quiet < LIMIT_MS );
-	CHECK( busy < LIMIT_MS );
+		auto records = profile.TakeRecords();
+		std::sort( records.begin(), records.end(), [](const auto& a, const auto& b) { return a.p99 > b.p99; } );
+		unsigned int printed = 0;
+		bool found = false;
+		for (const auto& record : records)
+		{
+			if (record.peak) continue;
+			if (record.name == "vessel")
+			{
+				found = true;
+				CHECK( record.count == StepProfiler::WINDOW );
+				CHECK( record.p50 <= record.p95 && record.p95 <= record.p99 && record.p99 <= record.maximum );
+			}
+			if (printed++ < 6)
+				printf( "  x%.0f %s/%s p50 %.3f p95 %.3f p99 %.3f max %.3f ms\n", acceleration, record.name.c_str(), record.phase.c_str(), record.p50, record.p95, record.p99, record.maximum );
+		}
+		CHECK( found );
+	}
+	oapiSetTimeAcceleration( 1.0 );
 }
 
 // the record of the liftoff for the Shuttle FDO MFD (LaunchRecord.h): the date and the time from the Modified Julian Date, and the file of the FDO (the time and the name of the vessel are set, the
@@ -1229,6 +1384,86 @@ static void test_loads_follow_the_phase_of_the_flight( void )
 	bool event = false;
 	for (const std::string& l : fake::FlightLogLines( "eps" )) event |= (l.find( "POWERDOWN REQUIRED" ) != std::string::npos);
 	CHECK( event );
+	fake::SetMajorMode( 201 );
+}
+
+static void test_eps_powerdown_roundtrip( void )
+{
+	const auto prepare = []( Shuttle& s, const std::string& scenario )
+	{
+		s.AddVessel();
+		// AddVessel already registers the single EPS subsystem used by scenario loading.
+		if (!scenario.empty()) LoadScenario( s, scenario );
+		s.Realize();
+		for (unsigned short l = 0; l < 16; l++) s.Set( "MDM_Power", l, true );
+		for (int g = 1; g <= 5; g++)
+		{
+			const std::string name = "O6_GPC" + std::to_string( g );
+			s.Set( name.c_str(), 0, true );
+			s.Set( name.c_str(), 5, true );
+		}
+		for (int k = 0; k < 3; k++) EpsSwitch( s, epslines::SW_ESS_FC + k, true );
+		fake::SetMajorMode( 102 );
+	};
+	const auto stopThirdCell = []( Shuttle& s )
+	{
+		EpsSwitch( s, epslines::SW_FC_STOP + 2, true );
+		s.Step( 0.05 );
+		EpsSwitch( s, epslines::SW_FC_STOP + 2, false );
+	};
+	const auto warningCount = []()
+	{
+		const auto lines = fake::FlightLogLines( "eps" );
+		return std::count_if( lines.begin(), lines.end(), []( const std::string& line )
+			{ return line.find( "POWERDOWN REQUIRED" ) != std::string::npos; } );
+	};
+
+	std::string normal, pending, warned;
+	{
+		Shuttle s;
+		prepare( s, {} );
+		s.Run( 30.0 );
+		normal = SaveScenario( s );
+		stopThirdCell( s );
+		s.Run( 30.0 );
+		CHECK( warningCount() == 0 );
+		pending = SaveScenario( s );
+		const size_t eps = pending.find( "@SUBSYSTEM EPS" );
+		CHECK( eps != std::string::npos );
+		CHECK( pending.find( "@SUBSYSTEM EPS", eps == std::string::npos ? 0 : eps + 1 ) == std::string::npos );
+		CHECK( !ScenarioValue( pending, "POWERDOWN" ).empty() );
+	}
+	{
+		Shuttle s;
+		prepare( s, pending );
+		s.Run( 28.0 );
+		CHECK( warningCount() == 0 );
+		s.Run( 3.0 );
+		CHECK( warningCount() == 1 );
+		warned = SaveScenario( s );
+	}
+	{
+		Shuttle s;
+		prepare( s, warned );
+		CHECK( ScenarioValue( SaveScenario( s ), "POWERDOWN" ) == "60 1" );
+		s.Run( 65.0 );
+		CHECK( warningCount() == 0 );
+		CHECK( ScenarioValue( SaveScenario( s ), "POWERDOWN" ) == "60 1" );
+		LoadScenario( s, normal );// restore the third fuel cell
+		s.Step( 0.05 );
+		CHECK( ScenarioValue( SaveScenario( s ), "POWERDOWN" ).empty() );
+		stopThirdCell( s );
+		s.Run( 61.0 );
+		CHECK( warningCount() == 1 );
+	}
+	{
+		Shuttle s;
+		prepare( s, WithoutScenarioLine( pending, "POWERDOWN" ) );
+		s.Run( 59.0 );
+		CHECK( warningCount() == 0 );
+		s.Run( 2.0 );
+		CHECK( warningCount() == 1 );
+	}
 	fake::SetMajorMode( 201 );
 }
 
@@ -1807,6 +2042,19 @@ static void test_mps_tvc_gimbals_with_hydraulics( void )
 		s.tvc->Command( 0, TVC_PITCH_CMD_DEG, TVC_YAW_CMD_DEG );
 		s.Run( TVC_SETTLE_S );
 		alive = fake::Outputs().gimbal[0];
+
+		// Isolate the TVC actuator from the attitude dynamics, which Orbiter integrates.
+		s.tvc->Command( 0, -5.0, 3.0 );
+		s.Step( 0.05 );
+		CHECK_NEAR( fake::Outputs().gimbal[0].first, TVC_PITCH_CMD_DEG - 0.75, 0.01 );
+		CHECK_NEAR( fake::Outputs().gimbal[0].second, TVC_YAW_CMD_DEG + 0.75, 0.01 );
+		s.Step( 5.52 );
+		CHECK_NEAR( fake::Outputs().gimbal[0].first, -5.0, 0.01 );
+		CHECK_NEAR( fake::Outputs().gimbal[0].second, 3.0, 0.01 );
+		s.tvc->Command( 0, -4.0, 2.0 );
+		for (double dt : {0.016, 0.024, 0.06}) s.Step( dt );
+		CHECK_NEAR( fake::Outputs().gimbal[0].first, -4.0, 0.01 );
+		CHECK_NEAR( fake::Outputs().gimbal[0].second, 2.0, 0.01 );
 	}
 	CHECK_NEAR( dead.first, 0.0, 1.0e-9 );
 	CHECK_NEAR( dead.second, 0.0, 1.0e-9 );
@@ -3472,15 +3720,355 @@ static void test_autoland_speed_brake_with_the_wind_and_at_start( void )
 	CHECK_NEAR( windy - settled, 85.714286 * 10.0 * 0.0124776, 1.0 );
 }
 
+// MM103 nulls the rates without a limit cycle of minimum-length RCS pulses. The cases cross axes and initial rates,
+// masses with and without the ET, frame rates around the observed session, and real/accelerated time.
+static void test_transition_dap_nulls_rates_without_a_minimum_pulse_limit_cycle( void )
+{
+	struct Case { VECTOR3 rateDeg; double mass; double fps; double acc; };
+	const Case cases[] = {
+		{_V( 0.12, -0.08, 0.05 ), 101000.0, 20.0, 1.0},
+		{_V( -0.20, 0.15, -0.10 ), 140000.0, 180.0, 1.0},
+		{_V( 0.05, 0.0, 0.0 ), 100000.0, 60.0, 1.0},
+		{_V( 0.0, 0.20, 0.0 ), 140000.0, 60.0, 10.0},
+		{_V( 0.0, 0.0, -0.15 ), 100000.0, 20.0, 10.0},
+		{_V( 0.0, 0.12, 0.0 ), 140000.0, 180.0, 10.0},// the minimum pulse spans several accelerated frames
+		{_V( 1.0, 0.0, 0.0 ), 100000.0, 60.0, 1.0}
+	};
+	for (const Case& c : cases)
+	{
+		Shuttle s;
+		s.AddVessel();
+		s.Realize();
+		for (unsigned short l = 0; l < 16; l++) s.Set( "MDM_Power", l, true );
+		// Isolate rate nulling from the automatic ET separation manoeuvre.
+		s.Set( "C3_SEP", 4, true );// ET SEPARATION MAN; no initiate command
+		s.gncGpc->SetMajorMode( 103 );
+		s.Run( 4.0 );// MECO is confirmed on the first pass; Zero Thrust follows its 3.75 s I-load delay
+		dps::SSME_Operations* ssme = dynamic_cast<dps::SSME_Operations*>(s.gncGpc->FindSoftware( "SSME_Operations" ));
+		CHECK( ssme != NULL );
+		if (ssme == NULL) return;
+		CHECK( ssme->GetZeroThrustFlag() );
+		CHECK( s.gncGpc->ReadCOMPOOL_IS( SCP_ET_SEPARATION_MANUAL_ENABLE_CMD ) == 1 );
+		fake::VesselData& v = fake::Data( s.sts );
+		v.mass = c.mass;
+		v.pmi = (c.mass > 120000.0) ? _V( 131.82, 131.49, 59.28 ) : _V( 120.2, 108.8, 13.5 );
+		v.angularVel = c.rateDeg*RAD;
+		s.rcsDynamics = true;
+		s.rcsValves = true;
+		oapiSetTimeAcceleration( c.acc );
+		const double dt = c.acc/c.fps;
+		const unsigned int first = s.rcsFirings;
+		const int steps = static_cast<int>(30.0/dt);
+		for (int i = 0; i < steps; i++) s.Step( dt );// 30 s of simulated time at 20/60/180 FPS
+		const unsigned int firings = s.rcsFirings-first;
+		CHECK( s.gncGpc->ReadCOMPOOL_IS( SCP_ET_SEP_CMD ) == 0 );
+		CHECK( firings > 0 );
+		CHECK( firings < 250 );// the defective loop produces thousands of minimum pulses, not a bounded nulling
+		CHECK( length( v.angularVel )*DEG <= 0.25 );
+		printf( "  TRANS nulling: mass %.0f, x%.0f at %.0f FPS: %u firings, final rate %.4f deg/s\n", c.mass, c.acc, c.fps, firings, length( v.angularVel )*DEG );
+		oapiSetTimeAcceleration( 1.0 );
+	}
+}
+
+static void test_et_separation_jet_selection_and_sequence( void )
+{
+	using namespace rcsjets;
+	// A quarter turn of the Orbiter resolves inertial relative position, velocity and ET axes.
+	const MATRIX3 ovRot = _M( 0, -1, 0, 1, 0, 0, 0, 0, 1 );
+	const MATRIX3 etRot = _M( 1, 0, 0, 0, 1, 0, 0, 0, 1 );
+	const auto relative = etseptelemetry::Measure( _V( 1, 2, 3 ), _V( 4, 6, 3 ), _V( 0, 1, 0 ), _V( 2, 1, 0 ), ovRot, etRot, _V( 1, 1, 1 ), _V( 1, 1, 3 ) );
+	CHECK_NEAR( length( relative.position - _V( 4, -3, 0 ) ), 0.0, 1e-10 );
+	CHECK_NEAR( length( relative.velocity - _V( 0, -2, 0 ) ), 0.0, 1e-10 );
+	CHECK_NEAR( length( relative.x - _V( 0, -1, 0 ) ), 0.0, 1e-10 );
+	CHECK_NEAR( length( relative.y - _V( 1, 0, 0 ) ), 0.0, 1e-10 );
+	CHECK_NEAR( length( relative.z - _V( 0, 0, 1 ) ), 0.0, 1e-10 );
+	CHECK_NEAR( relative.centerDistance, 5.0, 1e-10 );
+	CHECK_NEAR( relative.interfaceGap, 2.0, 1e-10 );
+	// Shift the Orbiter CG by four metres while leaving the mesh and ET fixed.
+	const VECTOR3 cgShift = _V( 0, 4, 0 );
+	const auto shifted = etseptelemetry::Measure( _V( 1, 2, 3 ) + mul( ovRot, cgShift ), _V( 4, 6, 3 ), _V( 0, 1, 0 ), _V( 2, 1, 0 ),
+		ovRot, etRot, _V( 1, 1, 1 ), _V( 1, 1, 3 ), -cgShift );
+	CHECK_NEAR( length( shifted.referencePosition - relative.referencePosition ), 0.0, 1e-10 );
+	CHECK_NEAR( shifted.referenceDistance, relative.referenceDistance, 1e-10 );
+	CHECK( fabs( shifted.centerDistance - relative.centerDistance ) > 1.0 );
+	CHECK_NEAR( shifted.interfaceGap, relative.interfaceGap, 1e-10 );
+	double minimum = -1.0;
+	etseptelemetry::ObserveMinimum( relative.interfaceGap, minimum );
+	etseptelemetry::ObserveMinimum( 3.0, minimum );
+	etseptelemetry::ObserveMinimum( 1.0, minimum );
+	CHECK_NEAR( minimum, 1.0, 1e-10 );
+	const VECTOR3 cg = _V( -0.006, -0.910, -4.386 );
+	const VECTOR3 inertia = _V( 120.2, 108.8, 13.497 ) * 101500.0;
+	const VECTOR3 noRotation = _V( 0.0, 0.0, 0.0 );
+	uint64_t expected = 0;
+	for (const char* name : {"F1D", "F2D", "F3D", "F4D", "L2D", "L3D", "L4D", "R2D", "R3D", "R4D"}) expected |= Bit( Find( name ) );
+	CHECK( Count( expected ) == 10 );
+	CHECK( SelectETSep( 0, cg, inertia, noRotation ) == expected );
+	const uint64_t failed = Bit( Find( "L3D" ) );
+	CHECK( SelectETSep( failed, cg, inertia, noRotation ) == (expected & ~failed) );
+	CHECK( HasETSepAutoJets( failed ) );
+	CHECK( !HasETSepAutoJets( RegionMask( true ) ) );
+	CHECK( !HasETSepAutoJets( expected ) );
+	CHECK( !HasETSepAutoJets( Bit( Find( "L1U" ) ) | Bit( Find( "L2U" ) ) | Bit( Find( "L4U" ) ) ) );
+	VECTOR3 force, moment;
+	SetWrench( expected, cg, force, moment );
+	CHECK( force.y > 32000.0 );
+	// The residual impulse follows the shared valve states, including the down group's own torque.
+	Valve valves[COUNT];
+	const VECTOR3 predicted = PredictETSepRateChange( valves, 0, cg, inertia, 0.01, 1.0 );
+	const VECTOR3 expectedImpulse = moment * (ETSEP_DAP_PERIOD - PRIMARY_DELAY_ON);
+	CHECK_NEAR( predicted.x, -expectedImpulse.x * DEG / inertia.x, 1e-8 );
+	CHECK_NEAR( predicted.y, expectedImpulse.y * DEG / inertia.y, 1e-8 );
+	CHECK_NEAR( predicted.z, -expectedImpulse.z * DEG / inertia.z, 1e-8 );
+	for (int j = 0; j < COUNT; j++) CHECK( !valves[j].requested && !valves[j].open );
+	const int correctionJet = Find( "F1U" );
+	Valve& correction = valves[correctionJet];
+	correction.requested = correction.commanded = correction.open = true;
+	correction.held = MIN_ON_TIME;
+	correction.delay = PRIMARY_DELAY_ON;
+	const VECTOR3 tail = PredictETSepRateChange( valves, 0, cg, inertia, 0.01, 1.0 ) - predicted;
+	const VECTOR3 tailImpulse = Moment( correctionJet, cg ) * PRIMARY_DELAY_OFF;
+	CHECK_NEAR( tail.x, -tailImpulse.x * DEG / inertia.x, 1e-8 );
+	CHECK_NEAR( tail.y, tailImpulse.y * DEG / inertia.y, 1e-8 );
+	CHECK_NEAR( tail.z, -tailImpulse.z * DEG / inertia.z, 1e-8 );
+	CHECK( correction.requested && correction.commanded && correction.open );
+	CHECK_NEAR( correction.held, MIN_ON_TIME, 1e-10 );
+	CHECK_NEAR( correction.delay, PRIMARY_DELAY_ON, 1e-10 );
+	const VECTOR3 unavailable = PredictETSepRateChange( valves, ~uint64_t{0}, cg, inertia, 0.01, 1.0 );
+	CHECK_NEAR( length( unavailable ), 0.0, 1e-10 );
+	// NASA table 4.4.4.2.2.1-1A: both pitch signs and both roll signs, and yaw table -2.
+	for (int sign : {-1, 1})
+	{
+		const uint64_t pitch = SelectETSep( 0, cg, inertia, _V( sign * 0.007, 0.0, 0.0 ) );
+		CHECK( Count( pitch ) == (sign < 0 ? 6 : 8) );
+		CHECK( Count( pitch & RegionMask( true ) ) == (sign < 0 ? 4 : 2) );
+		SetWrench( pitch, cg, force, moment );
+		CHECK( force.y > 0.0 );
+		CHECK( moment.x * sign > 0.0 );
+		const uint64_t degraded = SelectETSep( failed, cg, inertia, _V( sign * 0.007, 0.0, 0.0 ) );
+		CHECK( (degraded & failed) == 0 );
+		SetWrench( degraded, cg, force, moment );
+		CHECK( force.y > 0.0 );
+		CHECK( moment.x * sign > 0.0 );
+		const uint64_t roll = SelectETSep( 0, cg, inertia, _V( 0.0, 0.0, sign * 0.01 ) );
+		CHECK( Count( roll ) == 6 );
+		SetWrench( roll, cg, force, moment );
+		CHECK( force.y > 0.0 );
+		CHECK( moment.z * sign > 0.0 );
+		const uint64_t yaw = SelectETSep( 0, cg, inertia, _V( 0.0, sign * 0.007, 0.0 ) );
+		CHECK( Count( yaw ) == 12 );
+		CHECK( (yaw & expected) == expected );
+		SetWrench( yaw, cg, force, moment );
+		CHECK( force.y > 0.0 );
+		CHECK( moment.y * sign > 0.0 );
+	}
+
+	struct DriftCase { uint64_t excluded; double drift; bool mecPowered; };
+	const DriftCase cases[] = {{0, -1.0, true}, {0, 0.10, true}, {failed, 0.45, true}, {0, 8.0, true}, {0, 8.0, false}};
+	for (const DriftCase& c : cases)
+	{
+		const uint64_t excluded = c.excluded;
+		Shuttle s;
+		s.AddVessel();
+		s.Realize();
+		// Missing I-load, then synthetic durations: before release, after release, and longer than the entire burn.
+		const double drift = c.drift;
+		auto* transition = dynamic_cast<dps::TransitionDAP*>(s.gncGpc->FindSoftware( "TransitionDAP" ));
+		CHECK( transition != nullptr );
+		if (!transition) return;
+		if (drift >= 0.0) transition->ReadILOADs( {{"DRIFT_TIME", std::to_string( drift )}} );
+		for (unsigned short l = 0; l < 16; l++) s.Set( "MDM_Power", l, true );
+		s.Set( "O17_MEC", 0, c.mecPowered );
+		s.Set( "O17_MEC", 1, c.mecPowered );
+		s.Set( "C3_SEP", 3, true );// ET SEPARATION AUTO
+		constexpr unsigned short feedlineA[] = {13, 14, 15};
+		constexpr unsigned short feedlineB[] = {0, 7};
+		for (unsigned short l : feedlineA) s.Set( "MPS_CLInd_A", l, true );
+		for (unsigned short l : feedlineB) s.Set( "MPS_CLInd_B", l, true );
+		s.gncGpc->SetMajorMode( 103 );
+		fake::VesselData& v = fake::Data( s.sts );
+		v.mass = 140638.0;
+		v.pmi = _V( 131.82, 131.49, 59.28 );
+		v.rcsCG = _V( 0.008, -3.059, -0.124 );
+		v.rcsExcluded = excluded;
+		v.etSepPostMass = 101500.0;
+		v.etSepPostPMI = _V( 120.2, 108.8, 13.497 );
+		v.etSepPostCG = cg;
+		s.rcsDynamics = true;
+		s.rcsValves = true;
+		constexpr double dt = 0.01;
+		// SetMajorMode writes SCP_NEW_MM. The first GPC cycle accepts the request and sets SCP_MM.
+		s.Step( dt );
+		CHECK( s.gncGpc->GetMajorMode() == 103 );
+		double onset = -1.0;
+		double commandTime = -1.0;
+		unsigned int rotationChanges = 0;
+		VECTOR3 previousRotation = _V( 0.0, 0.0, 0.0 );
+		for (int step = 0; (step < 3000) && (s.gncGpc->GetMajorMode() == 103); step++)
+		{
+			s.Step( dt );
+			if ((commandTime < 0.0) && (s.Get( "THRUSTER_CMD", 5 ) < -0.5))
+			{
+				CHECK( s.gncGpc->ReadCOMPOOL_IS( SCP_MECO_CONFIRMED ) == 1 );
+				CHECK( s.gncGpc->ReadCOMPOOL_IS( SCP_ET_SEP_CMD ) == 1 );
+				CHECK( s.gncGpc->ReadCOMPOOL_IS( SCP_ET_SEPARATION_MANUAL_ENABLE_CMD ) == 0 );
+				commandTime = oapiGetSimTime() + dt;
+				if (drift < 0.0) v.angularVel.x = -0.02 * RAD;// representative small residual pitch rate from DD6A3AE38D67
+			}
+			if ((onset < 0.0) && (v.etSepThrustStart >= 0.0)) onset = v.etSepThrustStart;
+			if ((commandTime >= 0.0) && (s.Get( "THRUSTER_CMD", 5 ) < -0.5))
+			{
+				const VECTOR3 rotation = _V( s.Get( "THRUSTER_CMD", 0 ), s.Get( "THRUSTER_CMD", 1 ), s.Get( "THRUSTER_CMD", 2 ) );
+				if (length( rotation - previousRotation ) > 0.0001) rotationChanges++;
+				previousRotation = rotation;
+			}
+			if ((s.gncGpc->GetMajorMode() == 103) && (commandTime >= 0.0) && (oapiGetSimTime() + dt < commandTime + drift))
+				for (unsigned short a = 0; a < 3; a++) CHECK_NEAR( s.Get( "THRUSTER_CMD", a ), 0.0, 0.0001 );
+			if (!c.mecPowered && (commandTime >= 0.0) && (s.Get( "THRUSTER_CMD", 5 ) >= -0.5)) break;
+		}
+		if (commandTime < 0.0)
+		{
+			printf( "  ET separation inhibit: MM=%u MECO=%u manual=%u SEP_CMD=%u inhibit=%u availability=%d feedline=%.1f,%.1f,%.1f,%.1f,%.1f\n",
+				(unsigned int)s.gncGpc->GetMajorMode(), (unsigned int)s.gncGpc->ReadCOMPOOL_IS( SCP_MECO_CONFIRMED ),
+				(unsigned int)s.gncGpc->ReadCOMPOOL_IS( SCP_ET_SEPARATION_MANUAL_ENABLE_CMD ), (unsigned int)s.gncGpc->ReadCOMPOOL_IS( SCP_ET_SEP_CMD ),
+				(unsigned int)s.gncGpc->ReadCOMPOOL_IS( SCP_ET_AUTO_SEP_INHIBIT_CREW_ALERT ), s.sts->HasETSepAutoJets() ? 1 : 0,
+				s.Get( "MPS_CLInd_A", 13 ), s.Get( "MPS_CLInd_A", 14 ), s.Get( "MPS_CLInd_A", 15 ), s.Get( "MPS_CLInd_B", 0 ), s.Get( "MPS_CLInd_B", 7 ) );
+		}
+		CHECK( commandTime >= 0.0 );
+		if (drift < 0.0) CHECK( fake::LogContains( "ETSEP_DRIFT_UNKNOWN" ) );
+		CHECK( rotationChanges <= static_cast<unsigned int>(ceil( (oapiGetSimTime() + dt - commandTime) / ETSEP_DAP_PERIOD )) + 3u );
+		CHECK( onset >= commandTime + PRIMARY_DELAY_ON - dt );
+		if (!c.mecPowered)
+		{
+			// With neither MEC powered, the measured velocity still terminates translation.
+			// Do not enter MM104 until physical detachment is confirmed.
+			CHECK( v.etSepReleaseTime < 0.0 );
+			CHECK( fake::Outputs().tankSeparations == 0 );
+			CHECK( s.gncGpc->GetMajorMode() == 103 );
+			CHECK( fake::LogContains( "ETSEP_DV_COMPLETE_WITHOUT_RELEASE" ) );
+			CHECK( s.gncGpc->ReadCOMPOOL_IS( SCP_ET_AUTO_SEP_INHIBIT_CREW_ALERT ) == 1 );
+			CHECK_NEAR( s.Get( "THRUSTER_CMD", 5 ), 0.0, 0.0001 );
+			s.Run( 0.12, dt );
+			CHECK_NEAR( v.etSepIntegratedDV, 1.2192, 0.04 );
+			CHECK_NEAR( s.Get( "THRUSTER_CMD", 5 ), 0.0, 0.0001 );
+			CHECK( !s.sts->HasETSepReleased() );
+			continue;
+		}
+		CHECK( v.etSepReleaseTime >= onset + 0.16 - dt );
+		CHECK( v.etSepReleaseTime <= onset + 0.16 + 3.0*dt );
+		CHECK( v.mass == v.etSepPostMass );
+		CHECK( fake::Outputs().tankSeparations == 1 );
+		CHECK( s.gncGpc->GetMajorMode() == 104 );
+		if (drift > 5.0)
+		{
+			CHECK( oapiGetSimTime() + dt < commandTime + drift );// velocity cutoff must not wait for drift
+			CHECK( fake::LogContains( "ETSEP_DRIFT_INTERRUPTED reason=translation complete" ) );
+		}
+		CHECK_NEAR( s.Get( "THRUSTER_CMD", 5 ), 0.0, 0.0001 );
+		// Include the final valve delay and minimum impulse after the software cutoff.
+		s.Run( 0.12, dt );
+		CHECK_NEAR( v.etSepIntegratedDV, 1.2192, 0.04 );
+		CHECK( s.rcsPropellantKg > 40.0 );
+		CHECK( s.rcsPropellantKg < 70.0 );
+		CHECK( length( v.angularVel )*DEG < 0.7 );
+		printf( "  ET separation: failed=%llu, command %.3f, onset %.3f, release %.3f, DV %.4f, fuel %.3f kg\n",
+			static_cast<unsigned long long>(excluded), commandTime, onset, v.etSepReleaseTime, v.etSepIntegratedDV, s.rcsPropellantKg );
+	}
+}
+
+static void test_et_vent_pressure_and_mass( void )
+{
+	bool loxOpen = false, lh2Open = false;
+	CHECK_NEAR( etvent::ReliefLevel( 30.0, 31.0, 29.0, loxOpen ), 0.0, 1e-10 );
+	CHECK_NEAR( etvent::ReliefLevel( 31.0, 31.0, 29.0, loxOpen ), 1.0, 1e-10 );
+	CHECK( loxOpen );
+	CHECK_NEAR( etvent::ReliefLevel( 29.5, 31.0, 29.0, loxOpen ), 0.5, 1e-10 );
+	CHECK_NEAR( etvent::ReliefLevel( 29.0, 31.0, 29.0, loxOpen ), 0.0, 1e-10 );
+	CHECK( !loxOpen );
+	CHECK_NEAR( etvent::ReliefLevel( 35.0, 36.0, 34.0, lh2Open ), 0.0, 1e-10 );
+	CHECK_NEAR( etvent::ReliefLevel( 36.0, 36.0, 34.0, lh2Open ), 1.0, 1e-10 );
+	CHECK_NEAR( etvent::ReliefLevel( 34.0, 36.0, 34.0, lh2Open ), 0.0, 1e-10 );
+	CHECK( !lh2Open );
+	double liquid = 0.4, gas = 1.0;
+	gas += etvent::Vaporize( liquid, 0.3 );
+	CHECK_NEAR( liquid + gas, 1.4, 1e-10 );
+	gas += etvent::Vaporize( liquid, 10.0 );
+	CHECK_NEAR( liquid, 0.0, 1e-10 );
+	CHECK_NEAR( gas, 1.4, 1e-10 );
+	CHECK_NEAR( etvent::Vaporize( liquid, 1.0 ), 0.0, 1e-10 );
+}
+
+static void test_transition_dap_et_sep_drift_iload( void )
+{
+	// This test uses synthetic durations. No test value represents the STS-101 I-load.
+	for (const char* iload : {"0.25", "0.10", "0.00", "nan", "0.25x", "-0.1", ""})
+	{
+		Shuttle s;
+		s.AddVessel();
+		s.Realize();
+		for (unsigned short l = 0; l < 16; l++) s.Set( "MDM_Power", l, true );
+		auto* transition = dynamic_cast<dps::TransitionDAP*>(s.gncGpc->FindSoftware( "TransitionDAP" ));
+		CHECK( transition != nullptr );
+		if (!transition) return;
+		if (*iload) transition->ReadILOADs( {{"DRIFT_TIME", iload}} );
+		else transition->ReadILOADs( {} );
+		s.gncGpc->SetMajorMode( 103 );
+		s.Run( 4.0 );
+		fake::VesselData& v = fake::Data( s.sts );
+		v.angularVel = _V( 0.3, 0.0, 0.0 ) * RAD;
+		constexpr double dt = 0.01;
+		s.Step( dt );
+		CHECK( fabs( s.Get( "THRUSTER_CMD", 0 ) ) > 0.1 );
+		const double requestTime = oapiGetSimTime() + dt;
+		transition->MinusZTranslationCommand( requestTime );
+		if ((strcmp( iload, "0.25" ) == 0) || (strcmp( iload, "0.10" ) == 0))
+		{
+			CHECK( fake::LogContains( "ETSEP_DRIFT_BEGIN" ) );
+			const bool releaseDuringDrift = strcmp( iload, "0.25" ) == 0;
+			for (unsigned short a = 0; a < 3; a++) CHECK_NEAR( s.Get( "THRUSTER_CMD", a ), 0.0, 0.0001 );
+			if (releaseDuringDrift)
+			{
+				s.Run( 0.10, dt );
+				s.sts->SeparateTank();// release occurs during the configured interval
+				s.Run( 0.14, dt );
+			}
+			else s.Run( 0.09, dt );// no physical release before the timer expires
+			for (unsigned short a = 0; a < 3; a++) CHECK_NEAR( s.Get( "THRUSTER_CMD", a ), 0.0, 0.0001 );
+			CHECK( s.Get( "THRUSTER_CMD", 5 ) < -0.5 );
+			s.Run( 0.02, dt );
+			CHECK( fake::LogContains( "ETSEP_DRIFT_END" ) );
+			CHECK( s.sts->HasETSepReleased() == releaseDuringDrift );
+			CHECK( fabs( s.Get( "THRUSTER_CMD", 0 ) ) > 0.1 );
+			CHECK( s.Get( "THRUSTER_CMD", 5 ) < -0.5 );// translation has not met the velocity target
+		}
+		else
+		{
+			// Zero is an explicit I-load; absent and invalid values retain stabilization with diagnostics.
+			if (strcmp( iload, "0.00" ) == 0) CHECK( fake::LogContains( "ETSEP_DRIFT_ZERO" ) );
+			else CHECK( fake::LogContains( "ETSEP_DRIFT_UNKNOWN" ) );
+			s.Step( dt );
+			CHECK( fabs( s.Get( "THRUSTER_CMD", 0 ) ) > 0.1 );
+			CHECK( s.Get( "THRUSTER_CMD", 5 ) < -0.5 );
+		}
+		transition->CancelETSepTranslation();
+		CHECK_NEAR( s.Get( "THRUSTER_CMD", 5 ), 0.0, 0.0001 );
+		for (unsigned short a = 0; a < 3; a++) CHECK_NEAR( s.Get( "THRUSTER_CMD", a ), 0.0, 0.0001 );
+		s.Step( dt );
+		CHECK( fabs( s.Get( "THRUSTER_CMD", 0 ) ) > 0.1 );
+	}
+}
+
 // the OMS burn on the real GPC (OPS 2, MM 202, the OMS burn software): the engines are commanded at TIG once EXEC is pressed, push the vessel, and the software shuts them down when
 // the delta V is reached (5 ft/s from two engines of 6000 lbf, 100 t: 1.5 m/s in a few seconds); before TIG nothing burns
 static void test_oms_burn_on_the_real_gpc( void )
 {
+	{
 	constexpr double DV_FPS = 5.0;
 	constexpr double MPS_PER_FPS = 0.3048;
 	constexpr double TIG_AFTER_S = 20.0;
 	Shuttle s;
 	s.AddVessel();
+	s.sts->GetOptions()->Set( settings::FLIGHT_DATA_LOG, 1.0 );
 	s.Realize();
 	for (unsigned short l = 0; l < 16; l++)
 	{
@@ -3525,6 +4113,319 @@ static void test_oms_burn_on_the_real_gpc( void )
 	for (const auto& e : fake::Outputs().omsThrust) last = (std::max)( last, e.second );
 	CHECK_NEAR( last, 0.0, 1.0e-9 );// and shut down
 	CHECK_NEAR( length( v.gvel - v0 ), DV_FPS * MPS_PER_FPS, 0.4 );
+	}// close the instance-owned OMS log before reading it
+	bool ignition = false, detected = false, cutoff = false, telemetry = false;
+	for (const std::string& l : fake::FlightLogLines( "Atlantis_oms" ))
+	{
+		ignition |= l.find( "op=IGNITION_COMMAND reason=EXEC_AT_TIG" ) != std::string::npos;
+		detected |= l.find( "op=IGNITION_DETECTED" ) != std::string::npos;
+		cutoff |= l.find( "op=CUTOFF reason=GUIDANCE_CUTOFF" ) != std::string::npos;
+		telemetry |= (l.find( "OMS " ) == 0) && (l.find( "tig=" ) != std::string::npos) && (l.find( "exec=1" ) != std::string::npos)
+			&& (l.find( "att_err=" ) != std::string::npos) && (l.find( "complete=" ) != std::string::npos)
+			&& (l.find( "vgo=" ) != std::string::npos) && (l.find( "tgo=" ) != std::string::npos);
+	}
+	CHECK( ignition && detected && cutoff && telemetry );
+}
+
+// The complete OPS 1 handoff: Transition DAP after MECO, then Orbit DAP in MM104. MNVR pressed before the PEG-4 solution is ready,
+// and repeated after its convergence, must replace the stale target before the normal OMS-1 burn. OMS Assist remains at its default setting.
+static void test_oms1_meco_to_burn_reloads_the_current_burn_attitude( void )
+{
+	Shuttle s;
+	s.AddVessel();
+	s.Realize();
+	for (unsigned short l = 0; l < 16; l++)
+	{
+		s.Set( "MDM_Power", l, true );
+		s.Set( "DDU_POWER", l, true );
+	}
+	fake::VesselData& v = fake::Data( s.sts );
+	v.gpos = _V( 6.678e6, 0.0, 0.0 );
+	v.gvel = _V( 0.0, 0.0, 7700.0 );
+	v.mass = 106000.0;
+	v.pmi = _V( 120.2, 108.8, 13.5 );
+	s.omsDynamics = true;
+	s.rcsDynamics = true;
+	s.rcsValves = true;
+	for (const char* engine : {"LOMS", "ROMS"})
+	{
+		s.Set( engine, 0, true );
+		s.Set( engine, 3, true );
+	}
+	s.gncGpc->SetMajorMode( 103 );
+	s.Run( 4.0 );// MECO confirmation and the 3.75 s Zero Thrust delay
+	dps::SSME_Operations* ssme = dynamic_cast<dps::SSME_Operations*>(s.gncGpc->FindSoftware( "SSME_Operations" ));
+	CHECK( ssme != NULL );
+	if (ssme == NULL) return;
+	CHECK( ssme->GetZeroThrustFlag() );
+	s.gncGpc->SetMajorMode( 104 );
+	s.Run( 1.0 );// Orbit DAP initializes its current-attitude hold; Ascent DAP no longer commands rotation
+	dps::OMSBurnSoftware* oms = dynamic_cast<dps::OMSBurnSoftware*>(s.gncGpc->FindSoftware( "OMSBurnSoftware" ));
+	dps::OrbitDAP* dap = dynamic_cast<dps::OrbitDAP*>(s.gncGpc->FindSoftware( "OrbitDAP" ));
+	CHECK( oms != NULL );
+	CHECK( dap != NULL );
+	if ((oms == NULL) || (dap == NULL)) return;
+	CHECK( oms->ItemInput( 22, "" ) );// LOAD: start PEG-4
+	CHECK( oms->ItemInput( 27, "" ) );// MNVR before PEG-4 has converged
+	s.gncGpc->WriteCOMPOOL_IS( SCP_FWD_DAP_AUTO, 1 );
+	s.Step( 0.05 );
+	s.gncGpc->WriteCOMPOOL_IS( SCP_FWD_DAP_AUTO, 0 );
+	s.Run( 2.0 );// PEG-4 converges and PRE_MAN_DISP_SUPT_TSK2 computes a new BurnAtt
+	CHECK( oms->ItemInput( 23, "" ) );// TIMER requires MnvrLoad, which the converged solution sets
+
+	const VECTOR3 burnAtt = oms->GetBurnAttitude();
+	const MATRIX3 current = ConvertOrbitersimRotationMatrixToM50( v.grot );
+	const MATRIX3 target = GetRotationMatrixYZX( _V( burnAtt.z, burnAtt.x, burnAtt.y )*RAD );
+	VECTOR3 axis;
+	const double expectedError = CalcEulerAngle( GetRotationErrorMatrix( current, target ), axis )*DEG;
+	CHECK( expectedError > 1.0 );
+	const unsigned int firingsBefore = s.rcsFirings;
+	CHECK( oms->ItemInput( 27, "" ) );// repeated MNVR must load the new solution, not be ignored
+	s.Step( 0.05 );
+	CHECK_NEAR( dap->GetAttitudeErrorAngle(), expectedError, 0.1 );
+	CHECK( s.rcsFirings > firingsBefore );
+	for (int i = 0; (i < 24000) && !dap->IsManeuverComplete(); i++) s.Step( 0.05 );
+	CHECK( dap->IsManeuverComplete() );
+
+	const VECTOR3 v0 = v.gvel;
+	oms->ExecPressed( 18 );
+	bool leftBurning = false, rightBurning = false, leftEnded = false, rightEnded = false;
+	for (int i = 0; i < 12000; i++)
+	{
+		s.Step( 0.05 );
+		const auto left = fake::Outputs().omsThrust.find( 0 );
+		const auto right = fake::Outputs().omsThrust.find( 1 );
+		const double leftThrust = (left != fake::Outputs().omsThrust.end()) ? left->second : 0.0;
+		const double rightThrust = (right != fake::Outputs().omsThrust.end()) ? right->second : 0.0;
+		if (leftThrust > 0.0) leftBurning = true;
+		else if (leftBurning) leftEnded = true;
+		if (rightThrust > 0.0) rightBurning = true;
+		else if (rightBurning) rightEnded = true;
+		if (leftEnded && rightEnded) break;
+	}
+	CHECK( leftBurning );
+	CHECK( rightBurning );
+	CHECK( leftEnded );
+	CHECK( rightEnded );// no major-mode change: the running OMS guidance issued the cutoff
+	CHECK( length( v.gvel-v0 ) > 0.0 );
+}
+
+// The PEG-4 event snapshots contain every input and all frames needed to reproduce the solution independently. Events, not frames: LOAD, ITEM 27,
+// convergence and the single TIG crossing share an id across their control, state and solution lines.
+static void test_oms1_peg4_targeting_event_log( void )
+{
+	{
+	Shuttle s;
+	s.AddVessel();
+	s.sts->GetOptions()->Set( settings::FLIGHT_DATA_LOG, 1.0 );
+	s.Realize();
+	for (unsigned short l = 0; l < 16; l++)
+	{
+		s.Set( "MDM_Power", l, true );
+		s.Set( "DDU_POWER", l, true );
+	}
+	fake::VesselData& v = fake::Data( s.sts );
+	v.gpos = _V( 6.678e6, 0.0, 0.0 );
+	v.gvel = _V( 0.0, 0.0, 7700.0 );
+	s.gncGpc->SetMajorMode( 103 );
+	s.Run( 1.0 );// leave the initial MM0: MM104 initializes OPS 1 only from an existing major mode
+	s.gncGpc->SetMajorMode( 104 );
+	s.Run( 1.0 );
+	dps::OMSBurnSoftware* oms = dynamic_cast<dps::OMSBurnSoftware*>(s.gncGpc->FindSoftware( "OMSBurnSoftware" ));
+	CHECK( oms != NULL );
+	if (oms == NULL) return;
+	CHECK( oms->ItemInput( 22, "" ) );// LOAD: original propagated state and PEG-4 inputs
+	CHECK( oms->ItemInput( 27, "" ) );// also exercise an event before convergence
+	s.Run( 2.0 );// normal PEG-4 completion; no extra targeting calls
+	CHECK( oms->ItemInput( 27, "" ) );
+	s.Run( 105.0 );// one TIG event, without EXEC or a burn
+	}
+	typedef std::map<std::string, std::string> EventTriplet;
+	std::map<std::string, std::map<unsigned int, EventTriplet>> events;
+	std::vector<std::string> order;
+	for (const std::string& line : fake::FlightLogLines( "Atlantis_oms" ))
+	{
+		if (line.find( "PEG4_" ) != 0) continue;
+		const size_t op = line.find( "op=" ), idPos = line.find( "id=" ), firstSpace = line.find( ' ' );
+		if ((op == std::string::npos) || (idPos == std::string::npos) || (firstSpace == std::string::npos)) continue;
+		const size_t end = line.find( ' ', op + 3 );
+		unsigned int id = 0;
+		CHECK( sscanf_s( line.c_str() + idPos, "id=%u", &id ) == 1 );
+		const std::string name = line.substr( op + 3, end - op - 3 ), kind = line.substr( 0, firstSpace );
+		CHECK( events[name][id][kind].empty() );// no duplicate line in a triplet
+		events[name][id][kind] = line;
+		if (kind == "PEG4_EVENT") order.push_back( name );
+	}
+	const char* expectedOrder[] = {"LOAD", "ITEM27", "PEG4_COMPLETE", "ITEM27", "TIG"};
+	CHECK( order.size() == 5 );
+	for (size_t i = 0; (i < order.size()) && (i < 5); i++) CHECK( order[i] == expectedOrder[i] );
+	CHECK( events["LOAD"].size() == 1 );
+	CHECK( events["ITEM27"].size() == 2 );
+	CHECK( events["PEG4_COMPLETE"].size() == 1 );
+	CHECK( events["TIG"].size() == 1 );// exactly one TIG triplet
+	const char* names[] = {"LOAD", "ITEM27", "PEG4_COMPLETE", "TIG"};
+	const char* fields[] = {
+		"met_s=", "gmt_s=", "mm=104", "tig_gmt_s=", "target_source=MISSION_OMS1_ILOAD", "target_type=PEG4", "engine=BOTH_OMS", "peg4_status=", "peg4_iterations=",
+		"t_state_gmt_s=", "r_avgg_m50_ft=", "v_avgg_m50_fps=", "rgd_epoch_gmt_s=", "rgd_m50_ft=", "vgd_m50_fps=", "rls_epoch=LIFTOFF", "rls_m50_ft=",
+		"rt_epoch_valid=", "rt_epoch_gmt_s=", "rt_m50_ft=", "cur_ha_nmi=", "cur_hp_nmi=", "pred_epoch_gmt_s=", "pred_ha_nmi=", "pred_hp_nmi=",
+		"htgt_nmi=", "htgt_ft=", "theta_rad=", "c1_fps=", "c2_nd=", "tvr_roll_deg=", "vgo_m50_fps=", "vgo_lvlh_at_rgd_fps=", "vgo_body_at_event_fps=",
+		"vgo_norm_fps=", "vgo_along_vgd_fps=", "vgo_vgd_angle_deg=", "burn_att_rpy_deg=", "actual_att_rpy_deg=", "att_err_deg=",
+		"m_slugs=", "ft_lbf=", "vex_fps=", "mbo_slugs=", "sfueld=", "nmax="
+	};
+	for (const char* name : names)
+	{
+		for (const auto& event : events[name])
+		{
+			const EventTriplet& triplet = event.second;
+			CHECK( triplet.size() == 3 );
+			const std::string& control = triplet.at( "PEG4_EVENT" );
+			const std::string& state = triplet.at( "PEG4_STATE" );
+			const std::string& solution = triplet.at( "PEG4_SOLUTION" );
+			const std::string all = control + "\n" + state + "\n" + solution;
+			for (const char* field : fields) CHECK( all.find( field ) != std::string::npos );
+			double tig = 0.0, rgdEpoch = 0.0;
+			CHECK( sscanf_s( control.c_str() + control.find( "tig_gmt_s=" ), "tig_gmt_s=%lf", &tig ) == 1 );
+			CHECK( sscanf_s( state.c_str() + state.find( "rgd_epoch_gmt_s=" ), "rgd_epoch_gmt_s=%lf", &rgdEpoch ) == 1 );
+			if (std::string( name ) == "TIG")
+			{
+				double tState = 0.0, eventGMT = 0.0;
+				CHECK( sscanf_s( state.c_str() + state.find( "t_state_gmt_s=" ), "t_state_gmt_s=%lf", &tState ) == 1 );
+				CHECK( sscanf_s( control.c_str() + control.find( "gmt_s=" ), "gmt_s=%lf", &eventGMT ) == 1 );
+				CHECK_NEAR( rgdEpoch, tState, 1.0e-6 );// guidance has replaced the TIG prediction with the latest available UPP state
+				CHECK( eventGMT >= tig );// the event itself is triggered by current GMT
+				CHECK( tState <= eventGMT );// the independent UPP cycle may leave its last epoch just before TIG
+			}
+			else CHECK_NEAR( rgdEpoch, tig, 1.0e-6 );// before TIG, RGD/VGD are the ONORBIT_PREDICT result at TIG
+			const bool solved = all.find( "solution_valid=1" ) != std::string::npos;
+			if (solved)
+			{
+				double rtEpoch = 0.0, predictedEpoch = 0.0;
+				CHECK( all.find( "rt_epoch_valid=1" ) != std::string::npos );
+				CHECK( sscanf_s( state.c_str() + state.find( "rt_epoch_gmt_s=" ), "rt_epoch_gmt_s=%lf", &rtEpoch ) == 1 );
+				CHECK( sscanf_s( state.c_str() + state.find( "pred_epoch_gmt_s=" ), "pred_epoch_gmt_s=%lf", &predictedEpoch ) == 1 );
+				CHECK_NEAR( rtEpoch, predictedEpoch, 1.0e-6 );
+			}
+			else
+			{
+				CHECK( all.find( "rt_epoch_valid=0 rt_epoch_gmt_s=NA" ) != std::string::npos );
+				CHECK( all.find( "pred_valid=0 pred_epoch_gmt_s=NA" ) != std::string::npos );
+			}
+			double x = 0.0, y = 0.0, z = 0.0, norm = 0.0;
+			CHECK( sscanf_s( solution.c_str() + solution.find( "vgo_m50_fps=" ), "vgo_m50_fps=%lf,%lf,%lf", &x, &y, &z ) == 3 );
+			CHECK( sscanf_s( solution.c_str() + solution.find( "vgo_norm_fps=" ), "vgo_norm_fps=%lf", &norm ) == 1 );
+			CHECK_NEAR( norm, sqrt( x*x + y*y + z*z ), 1.0e-6 );
+		}
+	}
+	CHECK( events["LOAD"].begin()->second.at( "PEG4_EVENT" ).find( "peg4_status=RUNNING" ) != std::string::npos );
+	CHECK( events["PEG4_COMPLETE"].begin()->second.at( "PEG4_EVENT" ).find( "peg4_status=CONVERGED" ) != std::string::npos );
+	CHECK( events["PEG4_COMPLETE"].begin()->second.at( "PEG4_SOLUTION" ).find( "solution_valid=1" ) != std::string::npos );
+	CHECK( events["TIG"].begin()->second.at( "PEG4_SOLUTION" ).find( "vgo_angle_valid=1" ) != std::string::npos );
+}
+
+// Crew Operations Manual, 7.3: guidance cuts off on VGOX; an out-of-attitude burn can end early with residuals.
+// Do not invent an MNVR_COMPLETE ignition inhibit: record the error and verify that the real early-cutoff path is exercised.
+static void test_oms_out_of_attitude_burn_has_an_early_cutoff_and_full_telemetry( void )
+{
+	double dv = 0.0;
+	{
+	Shuttle s;
+	s.AddVessel();
+	s.sts->GetOptions()->Set( settings::FLIGHT_DATA_LOG, 1.0 );
+	s.Realize();
+	for (unsigned short l = 0; l < 16; l++)
+	{
+		s.Set( "MDM_Power", l, true );
+		s.Set( "DDU_POWER", l, true );
+	}
+	fake::VesselData& v = fake::Data( s.sts );
+	v.gpos = _V( 6.678e6, 0.0, 0.0 );
+	v.gvel = _V( 0.0, 0.0, 7700.0 );
+	s.omsDynamics = true;
+	for (const char* engine : {"LOMS", "ROMS"})
+	{
+		s.Set( engine, 0, true );
+		s.Set( engine, 3, true );
+	}
+	s.gncGpc->SetMajorMode( 202 );
+	s.Run( 3.0 );
+	dps::OMSBurnSoftware* oms = dynamic_cast<dps::OMSBurnSoftware*>(s.gncGpc->FindSoftware( "OMSBurnSoftware" ));
+	CHECK( oms != NULL );
+	if (oms == NULL) return;
+	const VECTOR3 v0 = v.gvel;
+	const double tig = s.gncGpc->ReadClock()+20.0;
+	CHECK( oms->ItemInput( 1, "" ) );
+	oms->SetManeuverData( tig-s.gncGpc->ReadCOMPOOL_SD( SCP_T_MET_REF ), _V( 60.0, 0.0, 0.0 ) );
+	s.Run( 1.0 );
+	CHECK( oms->ItemInput( 22, "" ) );
+	s.Run( 8.0 );
+	CHECK( oms->ItemInput( 27, "" ) );// MNVR: LOAD alone does not put BurnAtt into CurManeuver
+	s.gncGpc->WriteCOMPOOL_IS( SCP_FWD_DAP_AUTO, 1 );// AUTO: the loaded burn attitude becomes an active maneuver
+	s.Step( 0.05 );
+	s.gncGpc->WriteCOMPOOL_IS( SCP_FWD_DAP_AUTO, 0 );
+	const double a = 74.0*RAD, c = cos( a ), sn = sin( a );
+	v.grot = _M( c, 0.0, sn, 0.0, 1.0, 0.0, -sn, 0.0, c );
+	s.Step( 0.05 );// propagate the disturbed attitude to attErrorMatrix and Q_B_I before EXEC
+	oms->ExecPressed( 18 );
+	for (int i = 0; i < 1200; i++) s.Step( 0.05 );
+	dv = length( v.gvel-v0 );
+	}// close the instance-owned OMS log before reading it
+	bool ignited = false, cutoff = false, largeError = false, notComplete = false;
+	bool projectionRead = false, projectedTgoRead = false, cutoffTelemetry = false;
+	double ignitionGmt = 0.0, ignitionAttError = 0.0, ignitionTgo = 0.0, thrustProjection = 0.0, projectedTgo = 0.0;
+	double cutoffGmt = 0.0, cutoffTgo = 0.0;
+	VECTOR3 ignitionVgo = _V( 0.0, 0.0, 0.0 ), cutoffVgo = _V( 0.0, 0.0, 0.0 );
+	std::string cutoffReason = "NONE";
+	const std::vector<std::string> omsLines = fake::FlightLogLines( "Atlantis_oms" );
+	for (const std::string& l : omsLines)
+	{
+		const char* c = strstr( l.c_str(), "op=CUTOFF reason=" );
+		if (c != NULL)
+		{
+			c += 17;
+			const char* end = strchr( c, ' ' );
+			cutoffReason = (end != NULL) ? std::string( c, end ) : std::string( c );
+			cutoff |= cutoffReason == "GUIDANCE_CUTOFF";
+			const char* gmt = strstr( l.c_str(), "gmt=" );
+			const bool gmtRead = (gmt != NULL) && (sscanf_s( gmt+4, "%lf", &cutoffGmt ) == 1);
+			const char* vgo = strstr( l.c_str(), "vgo=" );
+			const bool vgoRead = (vgo != NULL) && (sscanf_s( vgo+4, "%lf,%lf,%lf", &cutoffVgo.x, &cutoffVgo.y, &cutoffVgo.z ) == 3);
+			const char* tgo = strstr( l.c_str(), "tgo=" );
+			const bool tgoRead = (tgo != NULL) && (sscanf_s( tgo+4, "%lf", &cutoffTgo ) == 1);
+			cutoffTelemetry |= gmtRead && vgoRead && tgoRead;
+		}
+		if (l.find( "op=IGNITION_COMMAND" ) == std::string::npos) continue;
+		ignited = true;
+		const char* gmt = strstr( l.c_str(), "gmt=" );
+		if (gmt != NULL) ignitionGmt = strtod( gmt+4, NULL );
+		const char* e = strstr( l.c_str(), "att_err=" );
+		if (e != NULL) ignitionAttError = strtod( e+8, NULL );
+		largeError |= (e != NULL) && (ignitionAttError > 40.0);
+		notComplete |= l.find( "complete=0" ) != std::string::npos;
+		const char* vgo = strstr( l.c_str(), "vgo=" );
+		if (vgo != NULL) sscanf_s( vgo+4, "%lf,%lf,%lf", &ignitionVgo.x, &ignitionVgo.y, &ignitionVgo.z );
+		const char* tgo = strstr( l.c_str(), "tgo=" );
+		if (tgo != NULL) ignitionTgo = strtod( tgo+4, NULL );
+		const char* proj = strstr( l.c_str(), "proj=" );
+		projectionRead |= (proj != NULL) && (sscanf_s( proj+5, "%lf", &thrustProjection ) == 1);
+		const char* ptgo = strstr( l.c_str(), "tgo_proj=" );
+		projectedTgoRead |= (ptgo != NULL) && (sscanf_s( ptgo+9, "%lf", &projectedTgo ) == 1);
+	}
+	printf( "  OMS out-of-attitude: ignited=%d large_error=%d not_complete=%d cutoff=%d\n", ignited ? 1 : 0, largeError ? 1 : 0, notComplete ? 1 : 0, cutoff ? 1 : 0 );
+	printf( "  OMS ignition: gmt=%.3f att_err=%.3f VGO=%.3f,%.3f,%.3f ft/s TGO=%.3f s actual_projection=%.6f projected_TGO=%.3f s\n",
+		ignitionGmt, ignitionAttError, ignitionVgo.x, ignitionVgo.y, ignitionVgo.z, ignitionTgo, thrustProjection, projectedTgo );
+	printf( "  OMS cutoff: reason=%s gmt=%.3f residual_VGO=%.3f,%.3f,%.3f ft/s residual_TGO=%.3f s; dv=%.6f m/s (%.3f ft/s)\n",
+		cutoffReason.c_str(), cutoffGmt, cutoffVgo.x, cutoffVgo.y, cutoffVgo.z, cutoffTgo, dv, dv/0.3048 );
+	CHECK( ignited );
+	CHECK( largeError );
+	CHECK( notComplete );
+	CHECK( cutoff );
+	CHECK( projectionRead );
+	CHECK( projectedTgoRead );
+	CHECK_NEAR( projectedTgo, ignitionTgo*thrustProjection, 0.002 );
+	CHECK( cutoffTelemetry );
+	CHECK( cutoffGmt > ignitionGmt );
+	CHECK( dv > 0.0 );
+	CHECK( dv < 0.9*60.0*0.3048 );// early cutoff: the requested 60 ft/s was not delivered
 }
 
 namespace
@@ -3543,7 +4444,7 @@ namespace
 	OmsHold RunOmsBurn( double acc, double fps, double dvFps, bool verbose = false, int* commandDelaySteps = NULL )
 	{
 		constexpr double TIG_AFTER_S = 20.0;
-		constexpr double DISTURB_AFTER_S = 40.0;// [s] of the burn: a turn of the vessel about the pitch axis, to see when the gimbal answers
+		constexpr double DISTURB_AFTER_S = 5.0;// [s] of the burn: before the 60 ft/s cutoff, with the gimbal already at its trim
 		constexpr double DISTURB_DEG = 4.0;
 		constexpr double GIMBAL_MOVED_DEG = 0.1;
 		constexpr int MAX_WAIT_STEPS = 40;
@@ -4248,9 +5149,18 @@ static void test_hand_controller_commands_the_jets_through_the_gpc( void )
 }
 
 static const TestCase TESTS[] = {
+		{"adi_ref_roundtrip_in_mm104", test_adi_ref_roundtrip_in_mm104},
 		{"hand_controller_commands_the_jets_through_the_gpc", test_hand_controller_commands_the_jets_through_the_gpc},
 		{"eps_heat_roundtrip", test_eps_heat_roundtrip},
+		{"eps_powerdown_roundtrip", test_eps_powerdown_roundtrip},
 		{"oms_burn_on_the_real_gpc", test_oms_burn_on_the_real_gpc},
+		{"oms1_meco_to_burn_reloads_the_current_burn_attitude", test_oms1_meco_to_burn_reloads_the_current_burn_attitude},
+		{"oms1_peg4_targeting_event_log", test_oms1_peg4_targeting_event_log},
+		{"oms_out_of_attitude_burn_has_an_early_cutoff_and_full_telemetry", test_oms_out_of_attitude_burn_has_an_early_cutoff_and_full_telemetry},
+		{"transition_dap_nulls_rates_without_a_minimum_pulse_limit_cycle", test_transition_dap_nulls_rates_without_a_minimum_pulse_limit_cycle},
+		{"et_separation_jet_selection_and_sequence", test_et_separation_jet_selection_and_sequence},
+		{"et_vent_pressure_and_mass", test_et_vent_pressure_and_mass},
+		{"transition_dap_et_sep_drift_iload", test_transition_dap_et_sep_drift_iload},
 		{"eps_survives_random_switching", test_eps_survives_random_switching},
 		{"orbit_dap_nulls_rates_and_holds_attitude", test_orbit_dap_nulls_rates_and_holds_attitude},
 		{"orbit_dap_holds_lvlh_at_every_time_acceleration", test_orbit_dap_holds_lvlh_at_every_time_acceleration},

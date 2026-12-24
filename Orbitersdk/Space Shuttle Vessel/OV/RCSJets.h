@@ -36,8 +36,10 @@
 
 
 #include <cstdint>
+#include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <vector>
 #include "ParameterValues.h"
 #include "Dispersion.h"
 
@@ -236,7 +238,7 @@ namespace rcsjets
 	 * @param excluded the jets that do not work or that are not selected (bits)
 	 * @return the bits of the jets (0 if there is none, or if the primary jets that are left do more harm than good about the axis)
 	 */
-	inline uint64_t SelectRotation( int axis, int sign, int k, bool vernier, uint64_t excluded, const VECTOR3& cg )
+	inline uint64_t SelectRotation( int axis, int sign, int k, bool vernier, uint64_t excluded, const VECTOR3& cg, const VECTOR3& pmi = _V( INERTIA_X, INERTIA_Y, INERTIA_Z ) )
 	{
 		const VECTOR3 a = RotationAxis( axis, sign );
 		int list[14];
@@ -249,7 +251,8 @@ namespace rcsjets
 		for (int i = 0; i < n; i++)
 		{
 			F[i] = Force( list[i] );
-			M[i] = Weighted( Moment( list[i], cg ) );
+			const VECTOR3 moment = Moment( list[i], cg );
+			M[i] = _V( moment.x, moment.y * (pmi.x / pmi.y), moment.z * (pmi.x / pmi.z) );
 		}
 		uint32_t bestMask = 0;
 		double bestValue = -1e300;
@@ -333,6 +336,109 @@ namespace rcsjets
 		for (int i = 0; i < n; i++)
 		{
 			if ((bestMask >> i) & 1u) best |= Bit( list[i] );
+		}
+		return best;
+	}
+
+	/** Nominal ET separation, STS 83-0008B vol. 2, tables 4.4.4.2.2.1-1A and -4 (groups 5, 6, 13, 14). */
+	inline uint64_t ETSepDownJets( void )
+	{
+		uint64_t mask = 0;
+		for (int i = 0; i < COUNT; i++)
+			if (!Jets()[i].vernier && (Jets()[i].name[2] == 'D')) mask |= Bit( i );
+		return mask;
+	}
+
+	/** Minimum nominal ET separation availability (NASA TD0340, p. 4-19).
+	 * Forward down, aft left/right, and up/down on each aft pod must all be available.
+	 */
+	inline bool HasETSepAutoJets( uint64_t excluded )
+	{
+		bool down[3] = {false, false, false};
+		bool up[3] = {false, false, false};
+		bool aftLeft = false, aftRight = false;
+		for (int i = 0; i < COUNT; i++)
+		{
+			const Def& jet = Jets()[i];
+			if (jet.vernier || (excluded & Bit( i ))) continue;
+			if (jet.name[2] == 'D') down[jet.tank] = true;
+			if (jet.name[2] == 'U') up[jet.tank] = true;
+			if (jet.tank == TANK_FWD) continue;
+			if (jet.name[2] == 'L') aftLeft = true;
+			if (jet.name[2] == 'R') aftRight = true;
+		}
+		return down[TANK_FWD] && down[TANK_LEFT] && down[TANK_RIGHT] && up[TANK_LEFT] && up[TANK_RIGHT] && aftLeft && aftRight;
+	}
+
+	/** Coordinate ET separation rotation with translation.
+	 * STS 83-0008B vol. 2 tables 4.4.4.2.2.1-1A, -2 and -4 give the group counts
+	 * for combined -Z/pitch/roll and the accompanying yaw pair. JET_MAP ordering and
+	 * all degraded combinations are mission dependent; select available individuals by
+	 * the total wrench about the current CG rather than adding independent rotation masks.
+	 * rotation is the requested angular acceleration in Orbiter local axes [rad/s^2].
+	 */
+	inline uint64_t SelectETSep( uint64_t excluded, const VECTOR3& cg, const VECTOR3& inertia, const VECTOR3& rotation )
+	{
+		const uint64_t available = ETSepDownJets() & ~excluded;
+		if (Len3( rotation ) == 0.0) return available;
+		if ((inertia.x <= 0.0) || (inertia.y <= 0.0) || (inertia.z <= 0.0)) return available;
+		// Columns: G5, G6, G13, G14. Positive pitch/roll commands have negative local x/z moments.
+		static constexpr int counts[3][3][4] = {
+			{{0, 0, 1, 3}, {1, 1, 3, 3}, {0, 0, 3, 1}},// -pitch, roll -/0/+
+			{{1, 1, 1, 3}, {2, 2, 3, 3}, {1, 1, 3, 1}},// no pitch
+			{{2, 2, 1, 3}, {2, 2, 1, 1}, {2, 2, 3, 1}} // +pitch
+		};
+		const int pitch = rotation.x < 0.0 ? 2 : (rotation.x > 0.0 ? 0 : 1);
+		const int roll = rotation.z < 0.0 ? 2 : (rotation.z > 0.0 ? 0 : 1);
+		const int yaw = rotation.y > 0.0 ? 1 : (rotation.y < 0.0 ? -1 : 0);
+		static const uint64_t groups[] = {
+			Bit( Find( "F2D" ) ) | Bit( Find( "F4D" ) ),
+			Bit( Find( "F1D" ) ) | Bit( Find( "F3D" ) ),
+			Bit( Find( "L2D" ) ) | Bit( Find( "L3D" ) ) | Bit( Find( "L4D" ) ),
+			Bit( Find( "R2D" ) ) | Bit( Find( "R3D" ) ) | Bit( Find( "R4D" ) ),
+			Bit( Find( "F1L" ) ) | Bit( Find( "F3L" ) ),
+			Bit( Find( "R1R" ) ) | Bit( Find( "R2R" ) ) | Bit( Find( "R3R" ) ) | Bit( Find( "R4R" ) ),
+			Bit( Find( "F2R" ) ) | Bit( Find( "F4R" ) ),
+			Bit( Find( "L1L" ) ) | Bit( Find( "L2L" ) ) | Bit( Find( "L3L" ) ) | Bit( Find( "L4L" ) )
+		};
+		std::vector<uint64_t> candidates = {0};
+		for (int group = 0; group < 8; group++)
+		{
+			const uint64_t mask = groups[group] & ~excluded;
+			int required = 0;
+			if (group < 4) required = counts[pitch][roll][group];
+			else if ((yaw > 0) && (group < 6) && (groups[4] & ~excluded) && (groups[5] & ~excluded)) required = 1;
+			else if ((yaw < 0) && (group >= 6) && (groups[6] & ~excluded) && (groups[7] & ~excluded)) required = 1;
+			int usable = 0;
+			for (uint64_t bits = mask; bits; bits &= bits - 1) usable++;
+			if (required > usable) required = usable;
+			if (required == 0) continue;
+			std::vector<uint64_t> next;
+			for (uint64_t subset = mask; subset; subset = (subset - 1) & mask)
+			{
+				int count = 0;
+				for (uint64_t bits = subset; bits; bits &= bits - 1) count++;
+				if (count != required) continue;
+				for (uint64_t set : candidates) next.push_back( set | subset );
+			}
+			candidates.swap( next );
+		}
+		// Convert angular acceleration error to force units using the pitch inertia and a reference lever.
+		const double scale = inertia.x / LEVER;
+		uint64_t best = available;
+		double bestValue = -1e300;
+		for (uint64_t set : candidates)
+		{
+			VECTOR3 f, m;
+			SetWrench( set, cg, f, m );
+			if (f.y <= 0.0) continue;
+			const VECTOR3 accel = _V( m.x / inertia.x, m.y / inertia.y, m.z / inertia.z );
+			const double value = f.y - sqrt( f.x*f.x + f.z*f.z ) - scale * Len3( accel - rotation );
+			if (value > bestValue)
+			{
+				bestValue = value;
+				best = set;
+			}
 		}
 		return best;
 	}
@@ -511,6 +617,41 @@ namespace rcsjets
 		}
 		else onShare = was ? 1.0 : 0.0;
 		return (onShare < 0.0) ? 0.0 : ((onShare > 1.0) ? 1.0 : onShare);
+	}
+
+	// Transition DAP cycle, STS 83-0008B vol. 2 (TDAP).
+	inline constexpr double ETSEP_DAP_PERIOD = 0.08;
+
+	/** Forecast body rate change if the ET separation allocator returns to the down-only group.
+	 * Includes the shared valves' residual impulse and the translation group's own moment.
+	 * The live valve states are never advanced by this prediction.
+	 */
+	inline VECTOR3 PredictETSepRateChange( const Valve* valves, uint64_t excluded, const VECTOR3& cg, const VECTOR3& inertia,
+		double simdt, double reduction, const double* delayScale = nullptr, const double* thrustScale = nullptr )
+	{
+		VECTOR3 impulse = _V( 0.0, 0.0, 0.0 );
+		if ((inertia.x <= 0.0) || (inertia.y <= 0.0) || (inertia.z <= 0.0) || (reduction <= 0.0)) return impulse;
+		const uint64_t base = ETSepDownJets() & ~excluded;
+		const double horizon = (std::max)( ETSEP_DAP_PERIOD, simdt );
+		const double step = simdt > 0.0 ? simdt : horizon;
+		for (int j = 0; j < COUNT; j++)
+		{
+			if (excluded & Bit( j )) continue;
+			Valve valve = valves ? valves[j] : Valve{};
+			const bool command = (base & Bit( j )) != 0;
+			const double delay = delayScale ? delayScale[j] : 1.0;
+			const double on = (Jets()[j].vernier ? VERNIER_DELAY_ON : PRIMARY_DELAY_ON) * delay;
+			const double off = (Jets()[j].vernier ? VERNIER_DELAY_OFF : PRIMARY_DELAY_OFF) * delay;
+			double delivered = 0.0;
+			for (double remaining = horizon; remaining > 0.0;)
+			{
+				const double dt = (std::min)( step, remaining );
+				delivered += StepValve( valve, command, dt, on, off ) * dt;
+				remaining -= dt;
+			}
+			impulse = impulse + Moment( j, cg ) * (delivered * (thrustScale ? thrustScale[j] : 1.0));
+		}
+		return _V( -impulse.x / inertia.x, impulse.y / inertia.y, -impulse.z / inertia.z ) * (DEG / reduction);
 	}
 
 	// ---- dispersions (1 sigma): the real ones are not published (estimates, see the notes of the page REALISM) ----

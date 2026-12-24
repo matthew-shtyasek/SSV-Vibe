@@ -1520,9 +1520,18 @@ void SimpleGPCSystem::OnSaveState(FILEHANDLE scn) const
 	oapiWriteScenario_int( scn, "COMMFAULT_WORD_COUNTER_10", ReadCOMPOOL_ID( SCP_COMMFAULT_WORD_COUNTER_10 ) );
 
 
+	SimpleGPCSoftware* pUniversalPointing = FindSoftware( "UniversalPointing" );
+	bool universalPointingSaved = false;
 	for(unsigned int i=0;i<vActiveSoftware.size();i++) {
 		oapiWriteScenario_string(scn, "@BEGINSOFTWARE", const_cast<char*>(vActiveSoftware[i]->GetIdentifier().c_str()));
 		vActiveSoftware[i]->OnSaveState(scn);
+		oapiWriteLine( scn, "  @ENDSOFTWARE" );
+		if (vActiveSoftware[i] == pUniversalPointing) universalPointingSaved = true;
+	}
+	// The ADI also uses UniversalPointing in the major modes where its cyclic software is inactive. Its REF matrix must survive a save there too.
+	if ((pUniversalPointing != NULL) && !universalPointingSaved) {
+		oapiWriteScenario_string(scn, "@BEGINSOFTWARE", const_cast<char*>(pUniversalPointing->GetIdentifier().c_str()));
+		pUniversalPointing->OnSaveState(scn);
 		oapiWriteLine( scn, "  @ENDSOFTWARE" );
 	}
 }

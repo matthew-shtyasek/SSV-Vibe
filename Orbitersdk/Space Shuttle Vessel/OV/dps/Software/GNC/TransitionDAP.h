@@ -82,9 +82,22 @@ namespace dps
 			DiscOutPort RotThrusterCommands[3];
 
 			bool MinusZTranslation;
+			double driftTime = -1.0;// mission I-load DRIFT_TIME [s]; negative means unknown
+			double etSepDriftUntil = -1.0;// absolute simulation time, independent of physical ET release
+			double etSepNextRotation = -1.0;// next ET separation DAP cycle
+			bool etSepReleaseSeen = false;
+			bool etSepDVComplete = false;// translation has stopped; MM104 still requires physical release
 
 			double ETSepMinusZDV;
 			double ETSepMinusZDT;
+
+			// impulse of the shortest firing that is still being delivered (the same prediction as the orbit DAP)
+			double rotPendingAccel[3] = {0.0, 0.0, 0.0};// [deg/s^2]
+			double rotPendingTime[3] = {0.0, 0.0, 0.0};// [s]
+			double rotOnTime[3] = {0.0, 0.0, 0.0};// [s]
+			double lastLoggedCommand[3] = {0.0, 0.0, 0.0};// diagnostic only: last level emitted as an event
+			void ClearRotationPrediction();
+			void ResetETSepRotation( const char* reason );
 		public:
 			explicit TransitionDAP( SimpleGPCSystem* _gpc );
 			~TransitionDAP( void );
@@ -94,8 +107,10 @@ namespace dps
 			void Realize( void ) override;
 
 			bool OnMajorModeChange( unsigned int newMajorMode ) override;
+			void ReadILOADs( const std::map<std::string,std::string>& ILOADs ) override;
 
-			void MinusZTranslationCommand();
+			void MinusZTranslationCommand( double simt );
+			void CancelETSepTranslation();
 
 			void NullRates( double simdt );
 	};

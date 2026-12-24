@@ -44,6 +44,7 @@ Date         Developer
 
 #define ORBITER_MODULE
 #include "ET.h"
+#include "ETVentModel.h"
 #include "meshres_SLWT.h"
 #include "../OV/Atlantis.h"
 #include "../CommonDefs.h"
@@ -210,6 +211,8 @@ void ET::clbkSetClassCaps (FILEHANDLE cfg)
 		SetSize (24.0);
 
 		phET = CreatePropellantResource( TANK_MAX_PROPELLANT_MASS );
+		phGOX = CreatePropellantResource( LOX_MAX_PROPELLANT_MASS, 0.0 );
+		phGH2 = CreatePropellantResource( LH2_MAX_PROPELLANT_MASS, 0.0 );
 
 		SetCW (0.2, 0.3, 1.2, 1.2);
 		VECTOR3 cs = {412.1,411.8,72.7};
@@ -286,6 +289,40 @@ void ET::clbkSetClassCaps (FILEHANDLE cfg)
 	}
 }
 
+void ET::ConfigureDetachedVents()
+{
+	SetThrusterResource( thGOXventNE, phGOX );
+	SetThrusterResource( thGOXventSW, phGOX );
+	SetThrusterResource( thGH2vent, phGH2 );
+	SetThrusterIsp( thGOXventNE, 100, 100 );
+	SetThrusterIsp( thGOXventSW, 100, 100 );
+	SetThrusterIsp( thGH2vent, 300, 300 );
+}
+
+void ET::UpdateUllagePressure()
+{
+	ventStateSimt = oapiGetSimTime();
+	double LOXullagevol = ((1 - (LOXmass / LOX_MAX_PROPELLANT_MASS)) * LOX_MAX_VOLUME) + LOX_MIN_ULLAGE_VOLUME;
+	double LH2ullagevol = ((1 - (LH2mass / LH2_MAX_PROPELLANT_MASS)) * LH2_MAX_VOLUME) + LH2_MIN_ULLAGE_VOLUME;
+
+	// using van der waals now as it's easy to solve for pressure
+	LOXullagepress = ((GOXmass * 8.314 * GOX_TEMPERATURE) / ((15.999 * LOXullagevol) - (GOXmass * O2_VDW_B))) - ((GOXmass * GOXmass * O2_VDW_A) / (15.999 * 15.999 * LOXullagevol * LOXullagevol));
+	LH2ullagepress = ((GH2mass * 8.314 * GH2_TEMPERATURE) / ((1.008 * LH2ullagevol) - (GH2mass * H2_VDW_B))) - ((GH2mass * GH2mass * H2_VDW_A) / (1.008 * 1.008 * LH2ullagevol * LH2ullagevol));
+
+}
+
+void ET::UpdateDetachedVentLevels()
+{
+	// LOX relief is specified relative to local nose-cap ambient. LH2 opening
+	// is specified in psia; use the documented nominal gap in near vacuum.
+	const double ambientPsi = GetAtmPressure() / PSI2PA;
+	const double goxLevel = etvent::ReliefLevel( LOXullagepress / PSI2PA - ambientPsi, 31.0, 29.0, GO2VentReliefValveOpen );
+	const double gh2Level = etvent::ReliefLevel( LH2ullagepress / PSI2PA, 36.0, 34.0, GH2VentReliefValveOpen );
+	SetThrusterLevel( thGOXventNE, goxLevel );
+	SetThrusterLevel( thGOXventSW, goxLevel );
+	SetThrusterLevel( thGH2vent, gh2Level );
+}
+
 // Simulation time step
 void ET::clbkPostStep (double simt, double simdt, double mjd)
 {
@@ -336,109 +373,23 @@ void ET::clbkPostStep (double simt, double simdt, double mjd)
 			}
 		}
 
-		double LOXullagevol = ((1 - (LOXmass / LOX_MAX_PROPELLANT_MASS)) * LOX_MAX_VOLUME) + LOX_MIN_ULLAGE_VOLUME;
-		double LH2ullagevol = ((1 - (LH2mass / LH2_MAX_PROPELLANT_MASS)) * LH2_MAX_VOLUME) + LH2_MIN_ULLAGE_VOLUME;
-
-		// using van der waals now as it's easy to solve for pressure
-		LOXullagepress = ((GOXmass * 8.314 * GOX_TEMPERATURE) / ((15.999 * LOXullagevol) - (GOXmass * O2_VDW_B))) - ((GOXmass * GOXmass * O2_VDW_A) / (15.999 * 15.999 * LOXullagevol * LOXullagevol));
-		LH2ullagepress = ((GH2mass * 8.314 * GH2_TEMPERATURE) / ((1.008 * LH2ullagevol) - (GH2mass * H2_VDW_B))) - ((GH2mass * GH2mass * H2_VDW_A) / (1.008 * 1.008 * LH2ullagevol * LH2ullagevol));
-
-		UpdateSensors();
-
-		// vent/relief valves
-		// HACK far from perfect but should only be used post sep, and only few care about the ET by then
-		// GOX
-		if (GO2VentReliefValveOpen == true)// opens at 31psig, closes at 29psig
-		{// HACK using psia for now
-			// check if should close
-			if ((LOXullagepress / PSI2PA) < 43.7)
-			{
-				GO2VentReliefValveOpen = false;
-				// close
-				SetThrusterLevel( thGOXventNE, 0 );
-				SetThrusterLevel( thGOXventSW, 0 );
-			}
-			else
-			{
-				// keep open
-				SetThrusterLevel( thGOXventNE, min( (LOXullagepress / PSI2PA) - 45, 1 ) );
-				SetThrusterLevel( thGOXventSW, min( (LOXullagepress / PSI2PA) - 45, 1 ) );
-				// decrease mass
-				GOXmass -= 6000 * simdt;
-			}
-		}
-		else
+		if (!GetAttachmentStatus( ahToOrbiter ))
 		{
-			// check if should open
-			if ((LOXullagepress / PSI2PA) > 45.7)
+			if (GetAltitude() < 0.0)
 			{
-				GO2VentReliefValveOpen = true;
-				// open
-				SetThrusterLevel( thGOXventNE, min( (LOXullagepress / PSI2PA) - 45, 1 ) );
-				SetThrusterLevel( thGOXventSW, min( (LOXullagepress / PSI2PA) - 45, 1 ) );
-				// decrease mass
-				GOXmass -= 6000 * simdt;
+				oapiDeleteVessel( GetHandle() );
+				return;
 			}
-			else
+			if (!postsep)
 			{
-				// keep closed
-				SetThrusterLevel( thGOXventNE, 0 );
-				SetThrusterLevel( thGOXventSW, 0 );
-			}
-		}
-
-		// GH2
-		if (GH2VentReliefValveOpen == true)// opens at 50.7psia, closes at 48.7psia
-		{
-			// check if should close
-			if ((LH2ullagepress / PSI2PA) < 48.7)
-			{
-				GH2VentReliefValveOpen = false;
-				// close
-				SetThrusterLevel( thGH2vent, 0 );
-			}
-			else
-			{
-				// keep open
-				SetThrusterLevel( thGH2vent, min( (LH2ullagepress / PSI2PA) - 48, 1 ) );
-				// decrease mass
-				GH2mass -= 2000 * simdt;
-			}
-		}
-		else
-		{
-			// check if should open
-			if ((LH2ullagepress / PSI2PA) > 50.7)
-			{
-				GH2VentReliefValveOpen = true;
-				// open
-				SetThrusterLevel( thGH2vent, min( (LH2ullagepress / PSI2PA) - 48.7, 1 ) );
-				// decrease mass
-				GH2mass -= 2000 * simdt;
-			}
-			else
-			{
-				// keep closed
-				SetThrusterLevel( thGH2vent, 0 );
-			}
-		}
-
-		// post sep "reconfigure"
-		if (!GetAttachmentStatus(ahToOrbiter))
-		{
-			if (GetAltitude() < 0.0) oapiDeleteVessel (GetHandle());
-
-			if (postsep == false)// runs once after sep
-			{
-				// add ullage mass back to propellant resource to be used for venting
-				SetPropellantMass( phET, GetPropellantMass( phET ) + ((GOXmass + GH2mass) / 1000) );
-				SetEmptyMass( GetEmptyMass() - ((GOXmass + GH2mass) / 1000) );
-
-				// change vent isp to sane values
-				SetThrusterIsp( thGOXventNE, 100, 100 );
-				SetThrusterIsp( thGOXventSW, 100, 100 );
-				SetThrusterIsp( thGH2vent, 300, 300 );
-
+				// Transfer the tracked ullage mass from dry mass to independent gas resources.
+				const double goxKg = (std::max)( 0.0, GOXmass / 1000.0 );
+				const double gh2Kg = (std::max)( 0.0, GH2mass / 1000.0 );
+				SetPropellantMass( phGOX, goxKg );
+				SetPropellantMass( phGH2, gh2Kg );
+				SetEmptyMass( GetEmptyMass() - goxKg - gh2Kg );
+				postsep = true;
+				ConfigureDetachedVents();
 				// disconnect sensors
 				LOXPct5LevelSensor.Disconnect();
 				LOXPct98LevelSensor[0].Disconnect();
@@ -469,34 +420,114 @@ void ET::clbkPostStep (double simt, double simdt, double mjd)
 				LH2UllagePressureSensor[2].Disconnect();
 				LH2UllagePressureSensor[3].Disconnect();
 
-				postsep = true;
 			}
+			// The simulator has already deducted the actual vented gas during the physics step.
+			// Boiloff is a transfer from liquid to gas, with no change in total mass.
+			const double gox = etvent::Vaporize( LOXmass, 0.6 * oapiRand() * simdt );
+			const double gh2 = etvent::Vaporize( LH2mass, 0.9 * oapiRand() * simdt );
+			SetPropellantMass( phET, LOXmass + LH2mass );
+			SetPropellantMass( phGOX, GetPropellantMass( phGOX ) + gox );
+			SetPropellantMass( phGH2, GetPropellantMass( phGH2 ) + gh2 );
+			GOXmass = 1000.0 * GetPropellantMass( phGOX );
+			GH2mass = 1000.0 * GetPropellantMass( phGH2 );
+		}
 
-			// "vaporize" 0.6Kg/s LOX mass remaining and 0.9Kg/s LH2
-			double tmp = 0.6 * oapiRand() * simdt;
-			if ((LOXmass - tmp) < 0)
+		UpdateUllagePressure();
+
+		if (postsep)
+		{
+			UpdateDetachedVentLevels();
+			return;
+		}
+		UpdateSensors();
+
+		// vent/relief valves
+		// HACK far from perfect but should only be used post sep, and only few care about the ET by then
+		// GOX
+		if (GO2VentReliefValveOpen == true)// opens at 31psig, closes at 29psig
+		{// HACK using psia for now
+			// check if should close
+			if ((LOXullagepress / PSI2PA) < 43.7)
 			{
-				GOXmass += LOXmass * 1000;
-				LOXmass = 0;
+				GO2VentReliefValveOpen = false;
+				// close
+				SetThrusterLevel( thGOXventNE, 0 );
+				SetThrusterLevel( thGOXventSW, 0 );
 			}
 			else
 			{
-				GOXmass += tmp * 1000;
-				LOXmass -= tmp;
-			}
-
-			tmp = 0.9 * oapiRand() * simdt;
-			if ((LH2mass - tmp) < 0)
-			{
-				GH2mass += LH2mass * 1000;
-				LH2mass = 0;
-			}
-			else
-			{
-				GH2mass += tmp * 1000;
-				LH2mass -= tmp;
+				// keep open
+				SetThrusterLevel( thGOXventNE, (std::clamp)( (LOXullagepress / PSI2PA) - 45.0, 0.0, 1.0 ) );
+				SetThrusterLevel( thGOXventSW, (std::clamp)( (LOXullagepress / PSI2PA) - 45.0, 0.0, 1.0 ) );
+				// decrease mass
+				const double vented = (std::clamp)( 6000.0 * simdt, 0.0, GOXmass );
+				GOXmass -= vented;
+				SetEmptyMass( GetEmptyMass() - vented / 1000.0 );
 			}
 		}
+		else
+		{
+			// check if should open
+			if ((LOXullagepress / PSI2PA) > 45.7)
+			{
+				GO2VentReliefValveOpen = true;
+				// open
+				SetThrusterLevel( thGOXventNE, (std::clamp)( (LOXullagepress / PSI2PA) - 45.0, 0.0, 1.0 ) );
+				SetThrusterLevel( thGOXventSW, (std::clamp)( (LOXullagepress / PSI2PA) - 45.0, 0.0, 1.0 ) );
+				// decrease mass
+				const double vented = (std::clamp)( 6000.0 * simdt, 0.0, GOXmass );
+				GOXmass -= vented;
+				SetEmptyMass( GetEmptyMass() - vented / 1000.0 );
+			}
+			else
+			{
+				// keep closed
+				SetThrusterLevel( thGOXventNE, 0 );
+				SetThrusterLevel( thGOXventSW, 0 );
+			}
+		}
+
+		// GH2
+		if (GH2VentReliefValveOpen == true)// opens at 50.7psia, closes at 48.7psia
+		{
+			// check if should close
+			if ((LH2ullagepress / PSI2PA) < 48.7)
+			{
+				GH2VentReliefValveOpen = false;
+				// close
+				SetThrusterLevel( thGH2vent, 0 );
+			}
+			else
+			{
+				// keep open
+				SetThrusterLevel( thGH2vent, (std::clamp)( (LH2ullagepress / PSI2PA) - 48.0, 0.0, 1.0 ) );
+				// decrease mass
+				const double vented = (std::clamp)( 2000.0 * simdt, 0.0, GH2mass );
+				GH2mass -= vented;
+				SetEmptyMass( GetEmptyMass() - vented / 1000.0 );
+			}
+		}
+		else
+		{
+			// check if should open
+			if ((LH2ullagepress / PSI2PA) > 50.7)
+			{
+				GH2VentReliefValveOpen = true;
+				// open
+				SetThrusterLevel( thGH2vent, (std::clamp)( (LH2ullagepress / PSI2PA) - 48.7, 0.0, 1.0 ) );
+				// decrease mass
+				const double vented = (std::clamp)( 2000.0 * simdt, 0.0, GH2mass );
+				GH2mass -= vented;
+				SetEmptyMass( GetEmptyMass() - vented / 1000.0 );
+			}
+			else
+			{
+				// keep closed
+				SetThrusterLevel( thGH2vent, 0 );
+			}
+		}
+
+
 		return;
 	}
 	catch (std::exception &e)
@@ -568,6 +599,23 @@ void ET::clbkLoadStateEx( FILEHANDLE scn, void* status )
 			{
 				bUseScorchedTexture = true;
 			}
+			else if (!_strnicmp( line, "ET_VENT_STATE ", 14 ))
+			{
+				int goxOpen, gh2Open;
+				double lox, lh2, gox, gh2;
+				if ((sscanf_s( line + 14, "%lf %lf %lf %lf %d %d", &lox, &lh2, &gox, &gh2, &goxOpen, &gh2Open ) == 6) &&
+					(gox >= 0.0) && (gox <= LOX_MAX_PROPELLANT_MASS) && (gh2 >= 0.0) && (gh2 <= LH2_MAX_PROPELLANT_MASS) &&
+					(lox >= 0.0) && (lox <= LOX_MAX_PROPELLANT_MASS) && (lh2 >= 0.0) && (lh2 <= LH2_MAX_PROPELLANT_MASS))
+				{
+					LOXmass = lox;
+					LH2mass = lh2;
+					GOXmass = gox * 1000.0;
+					GH2mass = gh2 * 1000.0;
+					GO2VentReliefValveOpen = goxOpen != 0;
+					GH2VentReliefValveOpen = gh2Open != 0;
+					postsep = true;
+				}
+			}
 			else ParseScenarioLineEx( line, status );
 		}
 	}
@@ -590,6 +638,12 @@ void ET::clbkSaveState(FILEHANDLE scn)
 		VESSEL4::clbkSaveState(scn);
 		if (strMission.length() > 0) oapiWriteScenario_string( scn, "MISSION", (char*)strMission.c_str() );
 		if (bUseScorchedTexture) oapiWriteLine( scn, "  SCORCHED" );
+		if (postsep)
+		{
+			char state[128];
+			sprintf_s( state, "  ET_VENT_STATE %.12g %.12g %.12g %.12g %d %d", LOXmass, LH2mass, GetPropellantMass( phGOX ), GetPropellantMass( phGH2 ), GO2VentReliefValveOpen ? 1 : 0, GH2VentReliefValveOpen ? 1 : 0 );
+			oapiWriteLine( scn, state );
+		}
 	}
 	catch (std::exception &e)
 	{
@@ -607,6 +661,17 @@ void ET::clbkPostCreation( void )
 {
 	try
 	{
+		if (postsep)
+		{
+			// Restore exact species masses; the base scenario propellant levels can be rounded.
+			SetPropellantMass( phET, LOXmass + LH2mass );
+			SetPropellantMass( phGOX, GOXmass / 1000.0 );
+			SetPropellantMass( phGH2, GH2mass / 1000.0 );
+			ConfigureDetachedVents();
+			UpdateUllagePressure();
+			UpdateDetachedVentLevels();
+			return;
+		}
 		// use prop level just loaded from the .scn to finish lox/lh2 mass setup
 		// HACK always assuming post pre-press conditions
 		double lvl = GetPropellantMass( phET ) / TANK_MAX_PROPELLANT_MASS;
@@ -616,6 +681,7 @@ void ET::clbkPostCreation( void )
 
 		LOXullagepress = 35.7 * PSI2PA;// Pa pre-press 21+14.7=35.7 psia, in flight 20-25psig (34.7-39.7psia), relief at 31psig (45.7psia)
 		LH2ullagepress = 47 * PSI2PA;// Pa pre-press 47 psia, in flight 32.8-33.2psia, relief at 36psig (50.7psia)
+		ventStateSimt = oapiGetSimTime();
 
 		// initially use the pressures above and derive GH2/GOX mass
 		// HACK using the ideal gas equation because the van der waals is a little hardcore to solve for mass

@@ -20,6 +20,7 @@ class CabinLighting;
 namespace eps { class PRSD; class PowerSystem; }
 namespace dps { class IDP; class MasterTimingUnit; }
 namespace mission { class Mission; }
+namespace rcsjets { struct Valve; }
 
 namespace fake
 {
@@ -81,6 +82,16 @@ namespace fake
 		double mach = 0.0;
 		VECTOR3 lift = {0, 0, 0}, drag = {0, 0, 0}, force = {0, 0, 0};// [N] what GetLiftVector, GetDragVector and GetForceVector return (the aerodynamic forces of the entry)
 		VECTOR3 angularVel = {0, 0, 0};// [rad/s]
+		VECTOR3 rcsThrust = {0, 0, 0};
+		VECTOR3 rcsCG = {0, 0, 0};
+		uint64_t rcsExcluded = 0;
+		const rcsjets::Valve* etSepValves = nullptr;
+		double etSepThrustStart = -1.0;
+		double etSepReleaseTime = -1.0;
+		double etSepPostMass = 0.0;// opt-in configuration transition for the separation rig
+		VECTOR3 etSepPostPMI = {0, 0, 0};
+		VECTOR3 etSepPostCG = {0, 0, 0};
+		double etSepIntegratedDV = 0.0;
 		double wheelbrake[3] = {0.0, 0.0, 0.0};// what SetWheelbrakeLevel set (both, left, right: index 0, 1, 2 for the arguments 0, 1, 2)
 		double maxWheelbrakeForce = 0.0;// [N] what SetMaxWheelbrakeForce set
 		/** The drag elements that the code made (CreateVariableDragElement): the area is read from the variable of the code every time. */

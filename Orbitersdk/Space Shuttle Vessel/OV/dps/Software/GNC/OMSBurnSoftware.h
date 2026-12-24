@@ -75,6 +75,7 @@ Date         Developer
 #include "../SimpleGPCSoftware.h"
 #include <discsignals.h>
 #include <PEG4Targeting.h>
+#include "../../../FlightLog.h"
 
 
 namespace dps
@@ -143,6 +144,9 @@ class OMSBurnSoftware : public SimpleGPCSoftware
 	bool SCO;
 	//Time of cutoff
 	double T_CUTOFF;
+	//Actual guidance projection and projected time to cutoff, for telemetry only
+	double THRUST_VGO_PROJECTION = 0.0;
+	double TGO_PROJECTED = 0.0;
 	//Accumulated IMU velocity
 	VECTOR3 VS;
 	//Previous value of VS
@@ -150,6 +154,19 @@ class OMSBurnSoftware : public SimpleGPCSoftware
 
 	//Present GMT
 	double T_GMT;
+
+	flightlog::Writer flightLog;
+	double lastLogSimTime = 0.0;
+	bool enginesWereBurning = false;
+	// Event snapshots for reproducing PEG-4 without changing its inputs or execution.
+	VECTOR3 targetingRLS = _V(0.0, 0.0, 0.0);
+	VECTOR3 targetingRT = _V(0.0, 0.0, 0.0);
+	float targetingMBO = 0.0f;
+	double targetingCutoffEpoch = 0.0;
+	int targetingSFUELD = 0;
+	bool targetingAttempted = false;
+	bool targetingTIGLogged = false;
+	unsigned int targetingEventId = 0;
 
 	//I-loads
 
@@ -190,12 +207,16 @@ public:
 	 * \param maneuverDV DeltaV of burn in ft/s
 	 */
 	void SetManeuverData(double maneuverTIG, const VECTOR3& maneuverDV);
+	const VECTOR3& GetBurnAttitude() const { return BurnAtt; }// [deg], the current guidance solution loaded by MNVR
 
 	VECTOR3 GetAttitudeCommandErrors() const;
 
 private:
 	void StartBurn();
-	void TerminateBurn();
+	void TerminateBurn(const char* reason);
+	bool OpenFlightLog(bool targetingEvent = false);
+	void LogTelemetry(double simt);
+	void LogTargetingEvent(const char* event);
 
 	//Display initialization tasks
 	void OPS1_INIT(int mm);

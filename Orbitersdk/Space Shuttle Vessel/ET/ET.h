@@ -109,6 +109,21 @@ public:
 	 */
 	virtual double GetPropellantLevel( void ) const;
 
+	// Synchronous state for the Orbiter's bounded ET separation telemetry.
+	double GetVentTelemetry( double (&mass)[4], double (&pressure)[2], double (&level)[3] ) const
+	{
+		mass[0] = LOXmass;
+		mass[1] = LH2mass;
+		mass[2] = postsep ? GetPropellantMass( phGOX ) : GOXmass / 1000.0;
+		mass[3] = postsep ? GetPropellantMass( phGH2 ) : GH2mass / 1000.0;
+		pressure[0] = LOXullagepress;
+		pressure[1] = LH2ullagepress;
+		level[0] = GetThrusterLevel( thGOXventNE );
+		level[1] = GetThrusterLevel( thGOXventSW );
+		level[2] = GetThrusterLevel( thGH2vent );
+		return ventStateSimt;
+	}
+
 	/**
 	 * Returns the ullage pressure inside the LOX tank.
 	 * This function should only be used for physics purposes.
@@ -163,12 +178,14 @@ private:
 	ATTACHMENTHANDLE ahToOrbiter;
 
 	PROPELLANT_HANDLE phET;
+	PROPELLANT_HANDLE phGOX, phGH2;// detached tank vent resources, kg
 	double LOXmass;// kg
 	double LH2mass;// kg
 	double LOXullagepress;// Pa
 	double LH2ullagepress;// Pa
 	double GOXmass;// g
 	double GH2mass;// g
+	double ventStateSimt = -1.0;// time of the last ullage pressure update
 
 	// level sensors (dry = true/28v, wet = false/0v)
 	// considering level sensors are 0.15% "tall"
@@ -194,6 +211,9 @@ private:
 
 	bool sensorsconnected;
 	bool postsep;
+	void ConfigureDetachedVents();
+	void UpdateUllagePressure();
+	void UpdateDetachedVentLevels();
 
 	// vent/relief valves
 	bool GO2VentReliefValveOpen;

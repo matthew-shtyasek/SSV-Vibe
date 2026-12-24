@@ -118,6 +118,7 @@ namespace dps
 			double t_MECO;
 			double t_last;
 			double timerSEP;
+			bool sepFired = false;
 		public:
 			explicit ETSepSequence( SimpleGPCSystem* _gpc );
 			~ETSepSequence( void );

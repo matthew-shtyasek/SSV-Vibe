@@ -48,6 +48,7 @@ Date         Developer
 #include "StateVectorSoftware.h"
 #include "GNCUtilities.h"
 #include <EngConst.h>
+#include "../../../SSVOptions.h"
 
 
 namespace dps
@@ -177,6 +178,7 @@ pOrbitDAP(NULL), pStateVector(NULL)
 
 OMSBurnSoftware::~OMSBurnSoftware()
 {
+	STS()->LogEnd( flightLog );
 }
 
 void OMSBurnSoftware::Realize()
@@ -215,6 +217,7 @@ void OMSBurnSoftware::ReadILOADs( const std::map<std::string,std::string>& ILOAD
 void OMSBurnSoftware::OnPreStep(double simt, double simdt, double mjd)
 {
 	T_GMT = ReadClock(); //This is used often enough to warrent updating it every timestep
+	LogTelemetry( simt );
 
 	if((simt-lastUpdateSimTime) > 0.96)
 	{
@@ -238,7 +241,14 @@ void OMSBurnSoftware::OnPreStep(double simt, double simdt, double mjd)
 				VGO = peg4Targeting.GetDeltaV();
 				PRE_MAN_DISP_SUPT_TSK2();
 			}
+			LogTargetingEvent( "PEG4_COMPLETE" );
 		}
+	}
+
+	if (bBurnMode && MnvrLoad && !targetingTIGLogged && T_GMT >= tig)
+	{
+		targetingTIGLogged = true;
+		LogTargetingEvent( "TIG" );
 	}
 
 	if (!bBurnMode) return; // make sure we are in MM which allows burns
@@ -258,7 +268,7 @@ void OMSBurnSoftware::OnPreStep(double simt, double simdt, double mjd)
 	if(OMS != 4) { // start/stop OMS engines
 		if(BurnInProg && EXEC_CMD) // check if engines should be shut down
 		{
-			if (SCO && T_GMT >= T_CUTOFF) TerminateBurn();
+			if (SCO && T_GMT >= T_CUTOFF) TerminateBurn( "GUIDANCE_CUTOFF" );
 		}
 		else if(!BurnInProg && !BurnCompleted && EXEC_CMD) // check if burn should start
 		{
@@ -271,7 +281,7 @@ bool OMSBurnSoftware::OnMajorModeChange(unsigned int newMajorMode)
 {
 	// cancel any ongoing burn
 	if(BurnInProg) {
-		TerminateBurn();
+		TerminateBurn( "MAJOR_MODE_CHANGE" );
 	}
 	if(newMajorMode == 104 || newMajorMode == 105 || newMajorMode == 106 ||
 		newMajorMode == 202 ||
@@ -519,19 +529,14 @@ bool OMSBurnSoftware::ItemInput( int item, const char* Data )
 		else return false;
 	}
 	else if(item==27)
-{
+	{
 		if (strlen( Data ) == 0)
 		{
-			if(!MnvrToBurnAtt) {
-				//STS()->LoadBurnAttManeuver(BurnAtt);
-				MnvrToBurnAtt = true;
-				//pOrbitDAP->ManeuverToLVLHAttitude(BurnAtt);
-				pOrbitDAP->ManeuverToINRTLAttitude(BurnAtt);
-			}
-			/*else {
-				STS()->TerminateManeuver();
-				MnvrToBurnAtt=false;
-			}*/
+			// COM 2.18: every MNVR execution starts an automatic maneuver to the current computed BURN ATT.
+			// PEG-4 can converge after an earlier MNVR, so a repeated command must replace the stale target.
+			MnvrToBurnAtt = true;
+			pOrbitDAP->ManeuverToINRTLAttitude(BurnAtt);
+			LogTargetingEvent( "ITEM27" );
 		}
 		else return false;
 	}
@@ -1146,10 +1151,12 @@ bool OMSBurnSoftware::OnParseLine(const char* keyword, const char* value)
 		int ml = 0;
 		int mb = 0;
 		int bc = 0;
-		sscanf_s(value, "%d %d %d", &ml, &mb, &bc );
+		int tigLogged = 0;
+		const int fields = sscanf_s(value, "%d %d %d %d", &ml, &mb, &bc, &tigLogged );
 		MnvrLoad = (ml != 0);
 		MnvrToBurnAtt = (mb != 0);
 		BurnCompleted = (bc != 0);
+		targetingTIGLogged = (fields >= 4) && (tigLogged != 0);
 		return true;
 	}
 	else if(!_strnicmp(keyword, "TIMER", 5)) {
@@ -1170,6 +1177,10 @@ bool OMSBurnSoftware::OnParseLine(const char* keyword, const char* value)
 	}
 	else if (!_strnicmp(keyword, "TGO", 3)) {
 		sscanf_s(value, "%lf", &TGO);
+		return true;
+	}
+	else if (!_strnicmp(keyword, "TARGET_EPOCH", 12)) {
+		sscanf_s(value, "%lf", &targetingCutoffEpoch);
 		return true;
 	}
 	else if (!_strnicmp(keyword, "TXX", 3)) {
@@ -1216,7 +1227,7 @@ void OMSBurnSoftware::OnSaveState(FILEHANDLE scn) const
 	sprintf_s(cbuf, 255, "%0.0f %0.0f %0.0f %0.1f", TIG[0], TIG[1], TIG[2], TIG[3]);
 	oapiWriteScenario_string(scn, "TIG", cbuf);
 	oapiWriteScenario_int(scn, "TV_ROLL", TVR_ROLL);
-	sprintf_s(cbuf, 255, "%d %d %d", MnvrLoad, MnvrToBurnAtt, BurnCompleted);
+	sprintf_s(cbuf, 255, "%d %d %d %d", MnvrLoad, MnvrToBurnAtt, BurnCompleted, targetingTIGLogged);
 	oapiWriteScenario_string(scn, "MNVR", cbuf);
 	if(ST_CRT_TIMER) oapiWriteScenario_string(scn, "TIMER", "");
 	oapiWriteScenario_vec(scn, "VGO", VGO);
@@ -1224,6 +1235,7 @@ void OMSBurnSoftware::OnSaveState(FILEHANDLE scn) const
 	oapiWriteScenario_string(scn, "APS", cbuf);
 	oapiWriteScenario_float(scn, "REI_LS", REI_LS);
 	oapiWriteScenario_float(scn, "TGO", TGO);
+	if (MnvrLoad) oapiWriteScenario_float(scn, "TARGET_EPOCH", targetingCutoffEpoch);
 	sprintf_s(cbuf, 255, "%d %f", TXX_FLAG, TXX);
 	oapiWriteScenario_string(scn, "TXX", cbuf);
 	if (MnvrLoad)
@@ -1245,10 +1257,147 @@ void OMSBurnSoftware::SetManeuverData(double maneuverTIG, const VECTOR3& maneuve
 	EXT_DV_LVLH = maneuverDV;
 }
 
+bool OMSBurnSoftware::OpenFlightLog(bool targetingEvent)
+{
+	if (!STS()->GetOptions()->FlightDataLog() || !bBurnMode || (!MnvrLoad && !targetingEvent)) return false;
+	if (flightLog.IsOpen()) return true;
+	char tag[64];
+	sprintf_s( tag, sizeof( tag ), "%s_oms", STS()->GetName() );
+	bool resumed = false;
+	if (!flightLog.Open( STS()->GetRunId(), tag, &resumed )) return false;
+	STS()->LogSegment( flightLog, resumed );
+	if (!resumed)
+	{
+		flightLog.Line( "# OMS burn guidance: times in seconds; tig/dtig/gmt are GMT, att_err in deg, VGO in ft/s, TGO in s" );
+		flightLog.Line( "# OMS: once a second; exec=EXEC command, complete=MNVR_COMPLETE, burn=burn in progress, thr_l/r=actual engine levels" );
+		flightLog.Line( "# EVENT: ignition command, detected engine thrust, or cutoff and its reason" );
+		flightLog.Line( "# PEG4_EVENT/STATE/SOLUTION: event snapshots share id; met/gmt/tig/t_state/epochs are seconds, M50 vectors are ft or ft/s" );
+		flightLog.Line( "# PEG4_STATE: R_AVGG/V_AVGG at t_state; RGD/VGD and LVLH at rgd_epoch; RLS at liftoff; RT at rt_epoch; HA/HP in nmi; epoch NA when its valid flag is 0" );
+		flightLog.Line( "# PEG4_SOLUTION: body vectors/attitudes at event gmt; angles and RPY in deg; HTGT in nmi and ft; C1 in ft/s; C2 dimensionless" );
+	}
+	lastLogSimTime = oapiGetSimTime()-2.0;
+	return true;
+}
+
+void OMSBurnSoftware::LogTargetingEvent( const char* event )
+{
+	if (!OpenFlightLog( true )) return;
+	const unsigned int id = ++targetingEventId;
+	const double gmt = ReadClock();
+	const VECTOR3 rnav = ReadCOMPOOL_VD( SCP_R_AVGG );
+	const VECTOR3 vnav = ReadCOMPOOL_VD( SCP_V_AVGG );
+	const double tnav = ReadCOMPOOL_SD( SCP_T_STATE );
+
+	const char* source = "DISPLAY";
+	switch (MNVR_TITLE_IND)
+	{
+		case 1: source = "MISSION_OMS1_ILOAD"; break;
+		case 2: source = "MISSION_ATO1_ILOAD"; break;
+		case 3: source = "MISSION_AOA1_ILOAD"; break;
+		case 4: source = "MISSION_OMS2_ILOAD"; break;
+		case 5: source = "MISSION_ATO2_ILOAD"; break;
+		case 9: case 10: source = "DISPLAY_DEORBIT"; break;
+		case 11: source = "DISPLAY_ORBIT"; break;
+		default: break;
+	}
+	const char* engine = "RCS";
+	if (OMS == 0) engine = "BOTH_OMS";
+	else if (OMS == 1) engine = "LEFT_OMS";
+	else if (OMS == 2) engine = "RIGHT_OMS";
+	const char* peg4Status = "NOT_APPLICABLE";
+	int iterations = 0;
+	if (PEG_MODE_4)
+	{
+		peg4Status = "NOT_STARTED";
+		if (targetingAttempted)
+		{
+			iterations = peg4Targeting.GetIterationCount();
+			if (bCalculatingPEG4Burn) peg4Status = "RUNNING";
+			else if (peg4Targeting.Converged()) peg4Status = "CONVERGED";
+			else peg4Status = "ERROR";
+		}
+	}
+
+	flightLog.Line( "PEG4_EVENT id=%u op=%s met_s=%.6f gmt_s=%.6f mm=%u tig_gmt_s=%.6f target_source=%s target_type=%s engine=%s peg4_status=%s peg4_iterations=%d",
+		id, event, STS()->GetMET(), gmt, GetMajorMode(), tig, source, PEG_MODE_4 ? "PEG4" : "EXTERNAL_DV_LVLH", engine, peg4Status, iterations );
+
+	double currentHA = 0.0, currentHP = 0.0;
+	OPS3_ORB_ALT_TSK( rnav, vnav, currentHA, currentHP );
+	char rtEpoch[32], predictedEpoch[32];
+	const bool solutionEpochValid = MnvrLoad && (targetingCutoffEpoch > 0.0);
+	if (solutionEpochValid)
+	{
+		sprintf_s( rtEpoch, sizeof( rtEpoch ), "%.6f", targetingCutoffEpoch );
+		strcpy_s( predictedEpoch, sizeof( predictedEpoch ), rtEpoch );
+	}
+	else
+	{
+		strcpy_s( rtEpoch, sizeof( rtEpoch ), "NA" );
+		strcpy_s( predictedEpoch, sizeof( predictedEpoch ), "NA" );
+	}
+	flightLog.Line( "PEG4_STATE id=%u op=%s t_state_gmt_s=%.6f r_avgg_m50_ft=%.9f,%.9f,%.9f v_avgg_m50_fps=%.9f,%.9f,%.9f rgd_epoch_gmt_s=%.6f rgd_m50_ft=%.9f,%.9f,%.9f vgd_m50_fps=%.9f,%.9f,%.9f rls_valid=%d rls_epoch=LIFTOFF rls_m50_ft=%.9f,%.9f,%.9f rt_valid=%d rt_epoch_valid=%d rt_epoch_gmt_s=%s rt_m50_ft=%.9f,%.9f,%.9f cur_ha_nmi=%.6f cur_hp_nmi=%.6f pred_valid=%d pred_epoch_gmt_s=%s pred_ha_nmi=%.6f pred_hp_nmi=%.6f",
+		id, event, tnav, rnav.x, rnav.y, rnav.z, vnav.x, vnav.y, vnav.z, TGD, RGD.x, RGD.y, RGD.z, VGD.x, VGD.y, VGD.z,
+		(PEG_MODE_4 && targetingAttempted && GetMajorMode() < 200) ? 1 : 0, targetingRLS.x, targetingRLS.y, targetingRLS.z,
+		(PEG_MODE_4 && targetingAttempted) ? 1 : 0, solutionEpochValid ? 1 : 0, rtEpoch, targetingRT.x, targetingRT.y, targetingRT.z,
+		currentHA, currentHP, solutionEpochValid ? 1 : 0, predictedEpoch, TGT_HA, TGT_HP );
+
+	VECTOR3 vgoLVLH = _V(0.0, 0.0, 0.0);
+	double vgoAlongVGD = 0.0, vgoVgdAngle = 0.0;
+	const bool vgoAngleValid = (length( VGO ) > 0.0) && (length( VGD ) > 0.0);
+	if (length( RGD ) > 0.0 && length( VGD ) > 0.0)
+	{
+		VECTOR3 qLVLHV;
+		double qLVLHS;
+		RV_TO_QLVLH( RGD, VGD, qLVLHS, qLVLHV );
+		vgoLVLH = QUAT_XFORM( -qLVLHS, qLVLHV, VGO );
+	}
+	if (vgoAngleValid)
+	{
+		vgoAlongVGD = dotp( VGO, unit( VGD ) );
+		vgoVgdAngle = acos( range( -1.0, dotp( unit( VGO ), unit( VGD ) ), 1.0 ) ) * DEG;
+	}
+	const VECTOR3 vgoBody = QUAT_XFORM( ReadCOMPOOL_VS( SCP_Q_B_I, 1, 4 ), ReadCOMPOOL_VS( SCP_Q_B_I + 2 ), VGO );
+	MATRIX3 localToGlobal;
+	STS()->GetRotationMatrix( localToGlobal );
+	const MATRIX3 currentM50 = ConvertOrbitersimRotationMatrixToM50( localToGlobal );
+	const VECTOR3 actualAtt = GetYZX_PYRAnglesFromMatrix( currentM50 ) * DEG;
+	const MATRIX3 targetM50 = GetRotationMatrixYZX( _V( BurnAtt.z, BurnAtt.x, BurnAtt.y ) * RAD );
+	VECTOR3 errorAxis;
+	const double attitudeError = CalcEulerAngle( GetRotationErrorMatrix( currentM50, targetM50 ), errorAxis ) * DEG;
+	flightLog.Line( "PEG4_SOLUTION id=%u op=%s htgt_nmi=%.9f htgt_ft=%.9f theta_rad=%.12f c1_fps=%.9f c2_nd=%.12f tvr_roll_deg=%d solution_valid=%d vgo_m50_fps=%.9f,%.9f,%.9f vgo_lvlh_at_rgd_fps=%.9f,%.9f,%.9f vgo_body_at_event_fps=%.9f,%.9f,%.9f vgo_norm_fps=%.9f vgo_angle_valid=%d vgo_along_vgd_fps=%.9f vgo_vgd_angle_deg=%.9f burn_att_rpy_deg=%.9f,%.9f,%.9f actual_att_rpy_deg=%.9f,%.9f,%.9f att_err_deg=%.9f m_slugs=%.9f ft_lbf=%.9f vex_fps=%.9f mbo_slugs=%.9f sfueld=%d nmax=%d",
+		id, event, HTGT_DISP, HTGT_DISP / NAUTMI_PER_FT, THETA_DISP * RAD_PER_DEG, C1_DISP, C2_DISP, TVR_ROLL, MnvrLoad ? 1 : 0,
+		VGO.x, VGO.y, VGO.z, vgoLVLH.x, vgoLVLH.y, vgoLVLH.z, vgoBody.x, vgoBody.y, vgoBody.z, length( VGO ), vgoAngleValid ? 1 : 0,
+		vgoAlongVGD, vgoVgdAngle, BurnAtt.x, BurnAtt.y, BurnAtt.z, actualAtt.x, actualAtt.y, actualAtt.z, attitudeError,
+		M, (PROP_FLAG > 0) ? FT[PROP_FLAG - 1] : 0.0, (PROP_FLAG > 0) ? VEX[PROP_FLAG - 1] : 0.0, targetingMBO, targetingSFUELD, NMAX_DIP );
+}
+
+void OMSBurnSoftware::LogTelemetry( double simt )
+{
+	if (!OpenFlightLog()) return;
+	const double left = STS()->GetOMSThrustLevel( 0 );
+	const double right = STS()->GetOMSThrustLevel( 1 );
+	const bool burning = (left > 0.0) || (right > 0.0);
+	if (burning && !enginesWereBurning)
+	{
+		flightLog.Line( "EVENT simt=%.2f gmt=%.3f op=IGNITION_DETECTED att_err=%.3f thr_l=%.3f thr_r=%.3f", simt, T_GMT, pOrbitDAP->GetAttitudeErrorAngle(), left, right );
+	}
+	enginesWereBurning = burning;
+	if (simt-lastLogSimTime < 1.0) return;
+	lastLogSimTime = simt;
+	flightLog.Line( "OMS simt=%.2f gmt=%.3f tig=%.3f dtig=%.3f exec=%d att_err=%.3f complete=%d vgo=%.3f,%.3f,%.3f tgo=%.3f proj=%.6f tgo_proj=%.3f burn=%d sco=%d cutoff=%.3f thr_l=%.3f thr_r=%.3f",
+		simt, T_GMT, tig, tig-T_GMT, EXEC_CMD ? 1 : 0, pOrbitDAP->GetAttitudeErrorAngle(), pOrbitDAP->IsManeuverComplete() ? 1 : 0,
+		VGO.x, VGO.y, VGO.z, TGO, THRUST_VGO_PROJECTION, TGO_PROJECTED, BurnInProg ? 1 : 0, SCO ? 1 : 0, T_CUTOFF, left, right );
+}
+
 void OMSBurnSoftware::StartBurn()
 {
 	BurnInProg=true;
 	IgnitionTime = T_GMT;
+	if (OpenFlightLog())
+	{
+		flightLog.Line( "EVENT simt=%.2f gmt=%.3f op=IGNITION_COMMAND reason=EXEC_AT_TIG att_err=%.3f complete=%d vgo=%.3f,%.3f,%.3f tgo=%.3f proj=%.6f tgo_proj=%.3f",
+			oapiGetSimTime(), T_GMT, pOrbitDAP->GetAttitudeErrorAngle(), pOrbitDAP->IsManeuverComplete() ? 1 : 0, VGO.x, VGO.y, VGO.z, TGO, THRUST_VGO_PROJECTION, TGO_PROJECTED );
+	}
 	//ignite engines
 	if(OMS==0) {
 		omsEngineCommand[0].SetLine();
@@ -1265,8 +1414,13 @@ void OMSBurnSoftware::StartBurn()
 	}
 }
 
-void OMSBurnSoftware::TerminateBurn()
+void OMSBurnSoftware::TerminateBurn(const char* reason)
 {
+	if (OpenFlightLog())
+	{
+		flightLog.Line( "EVENT simt=%.2f gmt=%.3f op=CUTOFF reason=%s att_err=%.3f complete=%d vgo=%.3f,%.3f,%.3f tgo=%.3f proj=%.6f tgo_proj=%.3f cutoff=%.3f",
+			oapiGetSimTime(), T_GMT, reason, pOrbitDAP->GetAttitudeErrorAngle(), pOrbitDAP->IsManeuverComplete() ? 1 : 0, VGO.x, VGO.y, VGO.z, TGO, THRUST_VGO_PROJECTION, TGO_PROJECTED, T_CUTOFF );
+	}
 	omsEngineCommand[0].ResetLine();
 	omsEngineCommand[1].ResetLine();
 	BurnCompleted=true;
@@ -1497,6 +1651,7 @@ bool OMSBurnSoftware::PRE_MAN_DISP_SUPT_TSK1()
 	PROP_FLAG_OFS_P = 0;
 	PROP_FLAG = PROP_FLAG_GUID;
 
+	targetingTIGLogged = false;
 	if (PEG_MODE_4)
 	{
 		VECTOR3 RT;
@@ -1507,13 +1662,14 @@ bool OMSBurnSoftware::PRE_MAN_DISP_SUPT_TSK1()
 
 		// calculate target position
 		VECTOR3 IR = unit(RGD);
+		targetingRLS = _V(0.0, 0.0, 0.0);
 
 		if (GetMajorMode() < 200)
 		{
 			//OPS1
-			VECTOR3 RLS_M50 = pStateVector->GetPositionAtT0();
+			targetingRLS = pStateVector->GetPositionAtT0();
 			VECTOR3 IDR = unit(crossp(RGD, crossp(VGD, RGD)));
-			double THETA_LS = atan2(dotp(-RLS_M50, IDR), dotp(RLS_M50, IR));
+			double THETA_LS = atan2(dotp(-targetingRLS, IDR), dotp(targetingRLS, IR));
 			if (THETA_LS < 0)
 			{
 				THETA_LS += PI2;
@@ -1552,7 +1708,12 @@ bool OMSBurnSoftware::PRE_MAN_DISP_SUPT_TSK1()
 		peg4Targeting.SetPEG4Targets(C1_DISP, C2_DISP, RGD, VGD, tig, RT, FT[PROP_FLAG - 1], VEX[PROP_FLAG - 1], M, MBO, SFUELD, NMAX_DIP);
 		oapiWriteLogV("PEG4 Initial state: %f %f %f %f %f %f", RGD.x, RGD.y, RGD.z, VGD.x, VGD.y, VGD.z);
 
+		targetingRT = RT;
+		targetingMBO = MBO;
+		targetingSFUELD = SFUELD;
+		targetingAttempted = true;
 		bCalculatingPEG4Burn = true;
+		LogTargetingEvent( "LOAD" );
 	}
 	else
 	{
@@ -1563,6 +1724,8 @@ bool OMSBurnSoftware::PRE_MAN_DISP_SUPT_TSK1()
 		VGO = QUAT_XFORM(Q_I_LVLHS, Q_I_LVLHV, EXT_DV_LVLH);
 
 		PRE_MAN_DISP_SUPT_TSK2();
+		targetingAttempted = false;
+		LogTargetingEvent( "LOAD" );
 	}
 
 	return false;
@@ -1609,6 +1772,8 @@ void OMSBurnSoftware::PRE_MAN_DISP_SUPT_TSK2()
 
 	//Use the simpler OPS3 function as we don't need the time to the next apsis
 	OPS3_ORB_ALT_TSK(RP, VD, TGT_HA, TGT_HP);
+	//RT and the predicted apsides belong to this solution, not to later guidance updates of TGO.
+	targetingCutoffEpoch = tig + TGO;
 	//In OPS3 calculate range to landing site and time to EI
 	if (GetMajorMode() / 100 == 3)
 	{
@@ -2143,9 +2308,13 @@ void OMSBurnSoftware::OMS_TSK()
 	THRUST_M50 = QUAT_XFORM(-Q_B_I_S, Q_B_I_V, THRUST_BODY);
 
 	//Calculate time-to-go projected into thrust direction
-	TGO_CUTOFF = TGO * dotp(THRUST_M50, VGO) / length(VGO);
+	THRUST_VGO_PROJECTION = dotp(THRUST_M50, VGO) / length(VGO);
+	TGO_PROJECTED = TGO * THRUST_VGO_PROJECTION;
+	TGO_CUTOFF = TGO_PROJECTED;
 
-	//If time to cutoff (TGO_CUTOFF) is less than or equal to TGO_MIN, then a cutoff time corrected for thrust tailoff is computed
+	//If time to cutoff (TGO_CUTOFF) is less than or equal to TGO_MIN, then a cutoff time corrected for thrust tailoff is computed.
+	//An out-of-attitude burn can therefore end early with lateral residuals: this is the documented behaviour (Crew Operations Manual 7.3),
+	//not a reason to invent an ignition inhibit until MNVR_COMPLETE. The OMS log records the attitude and this cutoff decision.
 	if (TGO_CUTOFF <= TGO_MIN)
 	{
 		T_CUTOFF = TGD + TGO_CUTOFF - TCO_BIAS;

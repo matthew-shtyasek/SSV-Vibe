@@ -188,12 +188,12 @@ namespace fake
 			void Realize( void ) { director->RealizeAll(); }
 
 			/** One step of the simulation. */
-			void Step( double dt )
+			void Step( double dt, StepProfiler* profile = nullptr )
 			{
 				SetTime( simt, dt );
-				director->PreStep( simt, dt, 51544.0 + (simt / 86400.0) );
+				director->PreStep( simt, dt, 51544.0 + (simt / 86400.0), profile );
 				simt += dt;
-				director->PostStep( simt, dt, 51544.0 + (simt / 86400.0) );
+				director->PostStep( simt, dt, 51544.0 + (simt / 86400.0), profile );
 				FollowAttachments();
 				if (omsDynamics) StepOmsDynamics( dt );// before the attitude follows the rates (the rate of the step is the one after the torque)
 				if (rcsDynamics) StepRcsDynamics( dt );
