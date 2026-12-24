@@ -2,7 +2,7 @@
 
  1. meshres_*.h (group indices of the meshes in the code) against the mesh files: number of groups, and the name of the group of every index.
     A wrong index means a switch, a light or a talkback that moves or lights another part, or nothing.
- 2. the meshes of 1: the vertex and triangle counts agree with the file, the triangles use existing vertices, there are no NaN values,
+ 2. meshes referenced by meshres headers or the meshres MSBuild project (including before header generation): the vertex and triangle counts agree with the file, the triangles use existing vertices, there are no NaN values,
     and the textures that the meshes name exist in Textures.
  3. the scenarios: the blocks BEGIN_ and END_ are balanced, and a running APU has a speed that a running APU can have (the limits of the controller are
     read from APUModel.h; the code takes another value with a warning in Orbiter.log, and a state saved with an impossible speed tripped the controller).
@@ -13,6 +13,7 @@ import math
 import os
 import re
 import sys
+import xml.etree.ElementTree as ET
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 SRC = os.path.join(ROOT, 'Orbitersdk', 'Space Shuttle Vessel')
@@ -98,10 +99,31 @@ def check_meshres(textures_index, mesh_index):
                 elif groups[idx]['label'] != label:
                     errors.append('%s: the group %d is "%s" in the header and "%s" in %s' % (f, idx, label, groups[idx]['label'], os.path.basename(meshpath)))
             # the groups of the mesh that the header does not name are only informative
-            if meshpath not in checked:
-                checked.add(meshpath)
+            key = os.path.normcase(os.path.abspath(meshpath))
+            if key not in checked:
+                checked.add(key)
                 stats['meshes'] += 1
                 check_mesh(meshpath, groups, textures, textures_index)
+    return checked
+
+
+def check_mesh_project(project, textures_index, checked):
+    """Check declared mesh inputs even on a clean checkout before meshres generation."""
+    for item in ET.parse(project).findall('.//{*}CustomBuild'):
+        source = item.attrib.get('Include', '')
+        if not source.lower().endswith('.msh'):
+            continue
+        meshpath = os.path.abspath(os.path.join(os.path.dirname(project), source.replace('\\', os.sep)))
+        key = os.path.normcase(meshpath)
+        if key in checked:
+            continue
+        if not os.path.isfile(meshpath):
+            errors.append('%s: mesh input %s was not found' % (os.path.basename(project), source))
+            continue
+        checked.add(key)
+        stats['meshes'] += 1
+        groups, textures = parse_mesh(meshpath)
+        check_mesh(meshpath, groups, textures, textures_index)
 
 
 def check_mesh(path, groups, textures, textures_index):
@@ -207,7 +229,8 @@ def main():
     textures_index.update(index_files(TEXTURES, '.bmp'))
     textures_index.update(index_files(TEXTURES, '.tga'))
     mesh_index = index_files(MESHES, '.msh')
-    check_meshres(textures_index, mesh_index)
+    checked = check_meshres(textures_index, mesh_index)
+    check_mesh_project(os.path.join(SRC, "utils", "meshres", "meshres.vcxproj"), textures_index, checked)
     check_scenarios()
     check_cabin_lighting()
     for w in warnings:

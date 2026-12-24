@@ -19,9 +19,32 @@ scope = load('ci-scope')
 workers = load('run-test-workers')
 keys = load('test-build-key')
 artifacts = load('ci-artifact')
+data = load('check-data')
 
 
 class Tools(unittest.TestCase):
+    def test_mesh_inputs_without_generated_headers(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            project = root / 'meshres.vcxproj'
+            project.write_text('<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">'
+                               '<ItemGroup><CustomBuild Include="panel.msh" /></ItemGroup></Project>')
+            mesh = root / 'panel.msh'
+            invalid = '0 0 0 0-1 0 0.5 0.5'
+            mesh.write_text('MSHX1\nGROUPS 1\nLABEL panel\nGEOM 4 0\n' + (invalid + '\n') * 4)
+            with mock.patch.object(data, 'errors', []), mock.patch.object(data, 'stats', {'meshes': 0}):
+                checked = set()
+                data.check_mesh_project(str(project), {}, checked)
+                self.assertEqual(len(data.errors), 4)
+                self.assertTrue(all('vertex that is not a number' in error for error in data.errors))
+                self.assertEqual(data.stats['meshes'], 1)
+                data.check_mesh_project(str(project), {}, checked)
+                self.assertEqual(len(data.errors), 4)
+                mesh.write_text(mesh.read_text().replace('0-1', '0 -1'))
+                data.errors.clear()
+                data.check_mesh_project(str(project), {}, set())
+                self.assertEqual(data.errors, [])
+
     def test_scope(self):
         self.assertEqual(scope.select(['BUILDING.md']), 'none')
         self.assertEqual(scope.select(['Orbitersdk/Space Shuttle Vessel/tests/rms_math_tests.cpp']), 'math')

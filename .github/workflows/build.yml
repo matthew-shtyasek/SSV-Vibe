@@ -80,6 +80,10 @@ jobs:
         if: needs.scope.outputs.suite == 'harness'
         shell: pwsh
         run: ./tools/build.ps1 -Orbiter "$PWD/orbiter-sdk" -Threads $env:NUMBER_OF_PROCESSORS -Priority Normal -Toolset v143 -WinSdk 10.0 -HeadersOnly
+      - name: Validate generated mesh group indices
+        if: (needs.scope.outputs.full == 'true' && needs.scope.outputs.reuse == '') || needs.scope.outputs.suite == 'harness'
+        shell: pwsh
+        run: python tools/check-data.py
       - uses: actions/cache@v4
         if: needs.scope.outputs.suite != 'none'
         with:
