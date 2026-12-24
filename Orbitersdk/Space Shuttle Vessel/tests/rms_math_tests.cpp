@@ -4202,7 +4202,7 @@ static void test_eps_fuel_cell( void )
 	// can give some power without a start procedure" (JSC-12770 2.6); the heating of the start: 40 F to 187 F in 15 minutes (2.4.12), the startup heaters work until then
 	CHECK_NEAR( FcCap( fc ), FC_MAX_CURRENT, 1e-9 );
 	{
-		FuelCell cold;
+		FuelCell cold{};
 		cold.on = true;
 		cold.startT = FC_COLD_F;
 		cold.runTime = 0.0;
@@ -4419,7 +4419,10 @@ static void test_eps_heat( void )
 	}
 	{
 		// the physics, not a timer: the waste heat is the energy of the reaction that is not electricity, and a cell that stops cools its stack and warms its regulator again
-		FuelCell f;
+		FuelCell f{};
+		f.on = true;
+		f.startT = FC_STACK_F;
+		f.runTime = FC_START_TIME;
 		f.offset = 0.0; f.ampHours = 0.0; f.degRate = 0.0;
 		CHECK_NEAR( FcWasteHeat( f, 0.0 ), 0.0, 1e-9 );
 		CHECK( FcWasteHeat( f, 300.0 ) > FcWasteHeat( f, 200.0 ) );
@@ -5603,7 +5606,7 @@ static void test_eps_feeders( void )
 static void test_eps_stack( void )
 {
 	using namespace epsmodel;
-	FuelCell f;
+	FuelCell f{};
 	f.on = false; f.runTime = 0.0; f.fault = FC_FAULT_NONE; f.faultTime = 0.0;
 	CHECK_NEAR( FcStackTemp( f ), FC_AMBIENT_F, 1e-9 );
 	CHECK( !FcReady( f ) );
@@ -5622,7 +5625,7 @@ static void test_eps_stack( void )
 
 	{
 		// a cell that is stopped cools slowly, and one that is started again soon is ready as soon as the timer of 30 s ends
-		FuelCell g;
+		FuelCell g{};
 		g.on = true; g.runTime = 3000.0; g.startT = FC_AMBIENT_F; g.fault = FC_FAULT_NONE; g.faultTime = 0.0;
 		const double hot = FcStackTemp( g );
 		CHECK( hot > 200.0 );
