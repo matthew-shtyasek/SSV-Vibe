@@ -1,0 +1,17 @@
+Hubble Space Telescope for SSV (STS-31)
+
+The meshes, textures and the source code of the SSV_HST module come from the add-on
+"HST(EX) for Orbiter2016" (v.181117), https://www.orbiter-forum.com/resources/hst-ex-for-orbiter2016.1350/
+
+  HST meshes and textures: Donamy - https://www.orbiter-forum.com/members/donamy.17/
+  D3D9 Graphics Client modifications, textures and effects: Felix24 - https://www.orbiter-forum.com/members/felix24.4173/
+  Modifications, programming and the add-on itself: BrianJ - https://www.orbiter-forum.com/members/brianj.569/
+
+Used with the permission of the authors.
+
+Original meshes and textures (the hst_*.msh files and the textures of Textures\HST_EX) are not changed.
+hst_ssv_fittings.msh (trunnion and keel pins) was made for SSV.
+
+Changes of SSV_HST.cpp relative to hst_ex.cpp: RMS grapple fixtures with the identifier "GF" (SSV RMS),
+servicing mission logic disabled, no dependence on gcAPI.h (the DX9 meshes are always used), HST mass of
+the STS-31 press kit. The original readme is in Doc\HST_EX\HST_EX_readme.txt.

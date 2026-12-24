@@ -50,7 +50,8 @@ if (Test-Path $reportExe)
 	New-Item -ItemType Directory -Force $reportDir | Out-Null
 	Copy-Item $reportExe $reportDir -Force
 }
-else { Write-Warning 'flight-report.exe not found (tools\build-report-exe.ps1): the package has no debrief of the flights' }
+elseif ($Public) { throw 'flight-report.exe not found: run tools/build-report-exe.ps1 first' }
+else { Write-Warning 'flight-report.exe not found (tools/build-report-exe.ps1): the package has no debrief of the flights' }
 foreach ($f in 'README.md', 'DEV_BUILD.md', 'DEV_BUILD_RU.md', 'SSV Release Notes.txt', 'SSV-LICENSE.txt')
 {
 	$p = Join-Path $repo $f
@@ -117,6 +118,20 @@ if ($Docs.Count -gt 0)
 	$docdir = Join-Path $stage 'Doc\SSV-Vibe'
 	New-Item -ItemType Directory -Force $docdir | Out-Null
 	foreach ($f in $Docs) { Copy-Item $f $docdir -Force }
+}
+
+if ($Public)
+{
+	if (Test-Path (Join-Path $repo 'Missions/SSV/STS-31.json'))
+	{
+		foreach ($required in 'Modules/SSV_HST.dll', 'Config/Vessels/SSV_HST.cfg', 'Meshes/HST_EX/hst_ssv_fittings.msh', 'Missions/SSV/STS-31.json')
+		{
+			if (-not (Test-Path (Join-Path $stage $required) -PathType Leaf)) { throw "Public package lacks $required" }
+		}
+		if ($HstEx -eq '') { throw 'The public HST package requires the licensed HST(EX) dependencies (-HstEx)' }
+	}
+	$forbidden = Get-ChildItem $stage -Recurse -File | Where-Object { $_.FullName.Substring($stage.Length) -match 'STS[-_ ]?32|LDEF' }
+	if ($forbidden) { throw 'Public package contains local-only LDEF or STS-32 material' }
 }
 
 $commit = ''

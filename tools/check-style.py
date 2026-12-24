@@ -41,7 +41,7 @@ def changed_lines():
         if wanted(rel):
             result[rel] = None
     current = None
-    for line in git('diff', '-U0', '--no-renames', 'HEAD').splitlines():
+    for line in git('diff', '-U0', '--no-renames', '--no-textconv', 'HEAD').splitlines():
         if line.startswith('+++ b/'):
             current = line[6:].rstrip('	')
             if wanted(current):

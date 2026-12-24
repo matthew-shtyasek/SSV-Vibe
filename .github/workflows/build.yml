@@ -76,17 +76,64 @@ jobs:
         shell: pwsh
         run: '& "./Orbitersdk/Space Shuttle Vessel/tests/run_tests.ps1" -SdkInclude "$PWD/orbiter-sdk/Orbitersdk/include" -Asan'
 
+      - name: Set up Python for the flight report
+        if: github.ref != 'refs/heads/dev/next' || (github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag != '')
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Build the flight report and run its self-tests
+        if: github.ref != 'refs/heads/dev/next' || (github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag != '')
+        shell: pwsh
+        run: |
+          python -m pip install pyinstaller
+          if ($LASTEXITCODE -ne 0) { throw 'PyInstaller installation failed' }
+          ./tools/build-report-exe.ps1
+
       - name: Package
         if: github.ref != 'refs/heads/dev/next' || (github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag != '')
         shell: pwsh
-        run: ./tools/package.ps1 -Version ${{ steps.ver.outputs.version }}
+        run: |
+          $params = @{ Version = '${{ steps.ver.outputs.version }}'; Public = $true }
+          if (Test-Path "$PWD/third_party/HST_EX") { $params.HstEx = "$PWD/third_party/HST_EX" }
+          ./tools/package.ps1 @params
+
+      - name: Verify the archive and record SHA-256
+        if: github.ref != 'refs/heads/dev/next' || (github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag != '')
+        shell: pwsh
+        run: |
+          $name = 'SSV-${{ steps.ver.outputs.version }}'
+          $zip = Join-Path "$PWD/dist" "$name.zip"
+          $archive = [System.IO.Compression.ZipFile]::OpenRead($zip)
+          try {
+            $entries = @($archive.Entries.FullName)
+            $required = @('VERSION.txt', 'DEV_BUILD.md', 'DEV_BUILD_RU.md', 'SSV-LICENSE.txt', 'Utils/SSV_FlightReport/flight-report.exe')
+            $required += @('OV', 'ET', 'SRB', 'LCC', 'LC39', 'MLP', 'CT', 'DragChute', 'XenonLights', 'Centaur', 'IUS_SRM1', 'IUS_SRM2', 'OBSS', 'SLC6' | ForEach-Object { "Modules/SSV_$_.dll" })
+            if (Test-Path 'Missions/SSV/STS-31.json') {
+              $required += @('Modules/SSV_HST.dll', 'Config/Vessels/SSV_HST.cfg', 'Missions/SSV/STS-31.json', 'Meshes/HST_EX/hst_ssv_fittings.msh')
+              $required += @(Get-ChildItem 'third_party/HST_EX/Modules/HST_EX' -File -Filter '*.dll' | ForEach-Object { "Modules/HST_EX/$($_.Name)" })
+            }
+            foreach ($path in $required) {
+              if ($entries -notcontains $path) { throw "Missing release file: $path" }
+            }
+            if ($entries -match 'STS[-_ ]?32|LDEF|(^|/)\.\.(/|$)|^/|\\') { throw 'Unexpected path in public archive' }
+            $stage = Join-Path "$PWD/dist" $name
+            $stageFiles = @(Get-ChildItem $stage -Recurse -File)
+            if ($stageFiles.Count -ne $entries.Count) { throw 'Public archive file count differs from the stage' }
+            Write-Host "Verified $($entries.Count) archived files"
+          }
+          finally { $archive.Dispose() }
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $name.zip" | Set-Content -Encoding ascii "$zip.sha256"
 
       - name: Upload the build
         if: github.ref != 'refs/heads/dev/next' || (github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag != '')
         uses: actions/upload-artifact@v4
         with:
           name: SSV-${{ steps.ver.outputs.version }}
-          path: dist/SSV-${{ steps.ver.outputs.version }}.zip
+          path: |
+            dist/SSV-${{ steps.ver.outputs.version }}.zip
+            dist/SSV-${{ steps.ver.outputs.version }}.zip.sha256
           retention-days: 30
 
       - name: Upload the build logs of a failed build
@@ -97,14 +144,24 @@ jobs:
           path: build/*.out
           retention-days: 7
 
+      - name: Prepare bilingual release notes
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          @((Get-Content DEV_BUILD.md -Raw), '---', (Get-Content DEV_BUILD_RU.md -Raw)) |
+            Set-Content -Encoding utf8 dist/RELEASE_NOTES.md
+
       - name: Release of a tag
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           name: Space Shuttle Vessel ${{ steps.ver.outputs.version }}
           prerelease: ${{ contains(github.ref_name, '-dev') }}
-          body_path: DEV_BUILD.md
-          files: dist/SSV-${{ steps.ver.outputs.version }}.zip
+          fail_on_unmatched_files: true
+          body_path: dist/RELEASE_NOTES.md
+          files: |
+            dist/SSV-${{ steps.ver.outputs.version }}.zip
+            dist/SSV-${{ steps.ver.outputs.version }}.zip.sha256
 
       - name: Attach the build to an existing release (manual run)
         if: github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag != ''

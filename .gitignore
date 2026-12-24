@@ -76,6 +76,7 @@ lib
 !/Orbitersdk/Space Shuttle Vessel
 /Orbitersdk/Space Shuttle Vessel/packages
 /Orbitersdk/Space Shuttle Vessel/*/meshres*.h
+!/Orbitersdk/Space Shuttle Vessel/OV/meshres_vc_a14.h
 /Orbitersdk/Space Shuttle Vessel/OV/dps/Software/COMPOOL.h
 
 ## Scenarios ##
@@ -1904,3 +1905,13 @@ lib
 /Config/SSV/Controllers/DeviceCache.txt
 /Config/SSV/Controllers/Joystick[0-9]*.cfg
 /Config/SSV/LaunchTime.txt
+
+## HST(EX) redistribution (Hubble / STS-31 only) ##
+!/Config/Vessels/HST_EX/
+!/Config/GC/HST_EX_*.cfg
+!/Meshes/HST_EX/
+!/Textures/HST_EX/
+!/Doc/HST_EX/
+!/Sound/_CustomVesselsSounds/
+/Sound/_CustomVesselsSounds/*
+!/Sound/_CustomVesselsSounds/HST_EX/

@@ -36,6 +36,13 @@ foreach ($d in 'Config', 'Meshes', 'Missions', 'Scenarios', 'Sound', 'Textures',
 Copy-Item (Join-Path $repo 'SSV Release Notes.txt'), (Join-Path $repo 'SSV-LICENSE.txt'), (Join-Path $repo 'README.md') $Orbiter -Force
 New-Item -ItemType Directory -Force (Join-Path $Orbiter 'Modules') | Out-Null
 Copy-Item (Join-Path $repo 'Modules\SSV_*.dll') (Join-Path $Orbiter 'Modules') -Force
+$hstModules = Join-Path $repo 'third_party/HST_EX/Modules/HST_EX'
+if (Test-Path $hstModules)
+{
+	$target = Join-Path $Orbiter 'Modules/HST_EX'
+	New-Item -ItemType Directory -Force $target | Out-Null
+	Copy-Item (Join-Path $hstModules '*.dll') $target -Force
+}
 $reportExe = Join-Path $repo 'build\flight-report\flight-report.exe'
 if (Test-Path $reportExe)
 {
