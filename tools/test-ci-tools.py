@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+import zipfile
 from unittest import mock
 
 
@@ -20,9 +21,43 @@ workers = load('run-test-workers')
 keys = load('test-build-key')
 artifacts = load('ci-artifact')
 data = load('check-data')
+distribution = load('check-distribution')
 
 
 class Tools(unittest.TestCase):
+    def test_required_distribution_content(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / 'source'
+            stage = root / 'stage'
+            paths = ['Doc/SSV/guide.pdf', 'Doc/SSV/Checklists/mission.xls']
+            (source / 'tools').mkdir(parents=True)
+            (source / 'tools/distribution-content.json').write_text(json.dumps({
+                'documentation': paths[:1], 'checklist_resources': paths[1:]}))
+            for path in paths:
+                for base in (source, stage):
+                    file = base / path
+                    file.parent.mkdir(parents=True, exist_ok=True)
+                    file.write_bytes(path.encode())
+            self.assertEqual(distribution.verify(stage, source), 2)
+            extra = source / 'Doc/SSV/unlisted.pdf'
+            extra.write_bytes(b'not approved for distribution')
+            with self.assertRaises(ValueError):
+                distribution.verify(stage, source)
+            extra.unlink()
+            archive = root / 'package.zip'
+            with zipfile.ZipFile(archive, 'w') as package:
+                for path in paths:
+                    package.write(stage / path, path)
+            self.assertEqual(distribution.verify(archive, source), 2)
+            (stage / paths[1]).unlink()
+            with self.assertRaises(ValueError):
+                distribution.verify(stage, source)
+            with zipfile.ZipFile(archive, 'w') as package:
+                package.write(stage / paths[0], paths[0])
+            with self.assertRaises(ValueError):
+                distribution.verify(archive, source)
+
     def test_mesh_inputs_without_generated_headers(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

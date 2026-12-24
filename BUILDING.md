@@ -16,6 +16,12 @@ For a single-branch clone, if the code reference check cannot find its baseline,
 
 The script builds SSV, FDO and flight-report, runs both report self-tests and `check-all.ps1 -Tests -Asan`, then requires Orbiter to be closed before installing. Each run keeps its staged files, previous versions of overwritten files and a SHA-256 manifest under `build\install-*`. Every copied file is verified. For rollback, close Orbiter, restore the contents of `backup` and remove files introduced by that run, marked `Existed=False` in `manifest.csv`. The backup and manifest are also available after a copy or hash verification failure.
 
+## Documentation and checklist resources
+
+The public Markdown/PDF reference checklists are tracked under `Doc/SSV` and interactive checklist assets under `Doc/SSV/Checklists` and `Textures/SSV/ChecklistMFD`. `tools/distribution-content.json` lists mandatory files. The installation stage and release archive are checked against this list and the SHA-256 of every source file. Do not copy the local workspace documentation tree or third-party/private mission files into `Doc/SSV`.
+
+Run `python tools/check-distribution.py <stage-or-archive>` to verify completeness independently. The same check runs before assembly, after staging and after packaging; GitHub also verifies the final ZIP.
+
 ## Development checks
 
 The scripts support Windows PowerShell 5.1 and PowerShell 7. Build parallelism defaults to one fewer logical processor than available; specify `-Threads 1` for a low-impact build or `-Threads 8` on a suitable workstation. `-Workers` controls independent harness processes (default up to four). Use `-Clean` to force rebuilding; unchanged MSBuild targets and Flight Report are reused otherwise. Test executables and objects are cached locally by build inputs, headers, compiler configuration and output identity. Header changes rebuild the dependent suite conservatively. Do not copy these caches between machines.

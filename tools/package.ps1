@@ -30,6 +30,9 @@ $stage = Join-Path $outdir $name
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory -Force $stage | Out-Null
 
+& python (Join-Path $repo "tools/check-distribution.py") $repo
+if ($LASTEXITCODE -ne 0) { throw "Distribution source verification failed" }
+
 foreach ($d in 'Config', 'Meshes', 'Missions', 'Scenarios', 'Sound', 'Textures', 'Install', 'Doc')
 {
 	$src = Join-Path $repo $d
@@ -146,6 +149,8 @@ try { $commit = (& git -C $repo rev-parse --short HEAD) } catch { }
 
 $zip = Join-Path $outdir "$name.zip"
 if (Test-Path $zip) { Remove-Item -Force $zip }
+& python (Join-Path $repo "tools/check-distribution.py") $stage
+if ($LASTEXITCODE -ne 0) { throw "Package content verification failed" }
 # the zip with the separator / in the names (the Compress-Archive of Windows PowerShell 5.1 writes \, and other programs extract such a zip wrongly)
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
 $fs = [IO.File]::Open($zip, [IO.FileMode]::Create)
@@ -157,4 +162,6 @@ foreach ($f in (Get-ChildItem $stage -Recurse -File))
 }
 $arc.Dispose()
 $fs.Dispose()
+& python (Join-Path $repo "tools/check-distribution.py") $zip
+if ($LASTEXITCODE -ne 0) { throw "Archive content verification failed" }
 Write-Host "$zip ($([math]::Round((Get-Item $zip).Length / 1MB, 1)) MB)"

@@ -52,6 +52,7 @@ lib
 ## Doc ##
 /Doc/*
 !/Doc/Space Shuttle Vessel
+!/Doc/SSV
 /Doc/Space Shuttle Vessel/*.gz
 /Doc/Space Shuttle Vessel/*.pdf
 

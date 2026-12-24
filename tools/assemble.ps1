@@ -24,6 +24,9 @@ if ($Stage)
 elseif (-not (Test-Path -LiteralPath (Join-Path $Orbiter 'Orbiter_ng.exe'))) { throw "$Orbiter is not an Orbiter 2024 folder (Orbiter_ng.exe not found)" }
 if (-not (Test-Path (Join-Path $repo 'Modules\SSV_OV.dll'))) { throw 'SSV_OV.dll not found: run build.ps1 first' }
 
+& python (Join-Path $repo "tools/check-distribution.py") $repo
+if ($LASTEXITCODE -ne 0) { throw "Distribution source verification failed" }
+
 foreach ($d in 'Config', 'Meshes', 'Missions', 'Scenarios', 'Sound', 'Textures', 'Utils', 'Install', 'Doc')
 {
 	$src = Join-Path $repo $d
@@ -72,4 +75,6 @@ if ($PlanetTextures -ne '')
 	}
 	else { $line | Set-Content $cfg }
 }
+& python (Join-Path $repo "tools/check-distribution.py") $Orbiter
+if ($LASTEXITCODE -ne 0) { throw "Distribution content verification failed" }
 Write-Host "SSV is in $Orbiter"
