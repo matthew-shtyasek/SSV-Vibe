@@ -94,7 +94,10 @@ def main():
         history = {}
     # A cold run starts with the measured baseline estimates; each successful
     # run replaces them with actual timings for this machine/configuration.
-    seed = json.loads(Path(__file__).with_name('test-timing-seed.json').read_text())
+    try:
+        seed = json.loads(Path(__file__).with_name('test-timing-seed.json').read_text())
+    except (OSError, ValueError):
+        seed = {}
     names.sort(key=lambda name: history.get(name, {}).get('seconds', seed.get(name, 0)), reverse=True)
     directory = Path(tempfile.mkdtemp(prefix=exe.stem + '-', dir=args.history.parent)).resolve()
     results = []

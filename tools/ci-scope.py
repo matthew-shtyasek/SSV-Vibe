@@ -44,6 +44,34 @@ def validated_base():
     return ''
 
 
+def api_get(path):
+    url = f"{os.environ['GITHUB_API_URL']}/repos/{os.environ['GITHUB_REPOSITORY']}/{path}"
+    request = urllib.request.Request(url, headers={'Authorization': f"Bearer {os.environ['GH_TOKEN']}", 'Accept': 'application/vnd.github+json'})
+    with urllib.request.urlopen(request, timeout=20) as response:
+        return json.load(response)
+
+
+def verified_run(sha):
+    """Only reuse a successful same-SHA workflow with both required jobs and an immutable artifact."""
+    try:
+        query = urllib.parse.urlencode(dict(head_sha=sha, status='success', per_page=20))
+        runs = api_get(f'actions/workflows/build.yml/runs?{query}')['workflow_runs']
+        for run in runs:
+            if run['head_sha'] != sha or run['event'] not in {'push', 'workflow_dispatch'} or run['conclusion'] != 'success':
+                continue
+            run_id = run['id']
+            jobs = api_get(f'actions/runs/{run_id}/jobs?per_page=100')['jobs']
+            successful = {job['name'] for job in jobs if job['conclusion'] == 'success'}
+            if not {'build', 'asan'} <= successful:
+                continue
+            artifacts = api_get(f'actions/runs/{run_id}/artifacts?per_page=100')['artifacts']
+            if any(a['name'] == f'verified-modules-v1-{sha}' and not a['expired'] for a in artifacts):
+                return str(run_id)
+    except (OSError, KeyError, ValueError):
+        pass
+    return ''
+
+
 def main():
     ref = os.environ['GITHUB_REF']
     event = os.environ['GITHUB_EVENT_NAME']
@@ -64,9 +92,12 @@ def main():
         except subprocess.CalledProcessError:
             suite = 'all'
     full = suite == 'all'
+    commit = git('rev-parse', 'HEAD')
+    reuse = verified_run(commit) if release and os.environ.get('FORCE_FULL') != 'true' else ''
     with Path(os.environ['GITHUB_OUTPUT']).open('a', encoding='utf-8') as output:
         for name, value in {'suite': suite, 'full': str(full).lower(),
-                            'release': str(release).lower(), 'version': version}.items():
+                            'release': str(release).lower(), 'version': version, 'reuse': reuse,
+                            'commit': commit}.items():
             print(f'{name}={value}', file=output)
 
 

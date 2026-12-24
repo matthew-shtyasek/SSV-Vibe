@@ -18,6 +18,7 @@ def load(name):
 scope = load('ci-scope')
 workers = load('run-test-workers')
 keys = load('test-build-key')
+artifacts = load('ci-artifact')
 
 
 class Tools(unittest.TestCase):
@@ -27,6 +28,30 @@ class Tools(unittest.TestCase):
         self.assertEqual(scope.select(['Orbitersdk/Space Shuttle Vessel/tests/harness/Shuttle.cpp']), 'harness')
         self.assertEqual(scope.select(['Orbitersdk/Space Shuttle Vessel/tests/check.h']), 'all')
         self.assertEqual(scope.select(['unknown']), 'all')
+
+    def test_verified_build(self):
+        sha = 'a' * 40
+        run = {'id': 42, 'head_sha': sha, 'event': 'push', 'conclusion': 'success'}
+        jobs = {'jobs': [{'name': 'build', 'conclusion': 'success'}, {'name': 'asan', 'conclusion': 'success'}]}
+        found = {'artifacts': [{'name': 'verified-modules-v1-' + sha, 'expired': False}]}
+        with mock.patch.object(scope, 'api_get', side_effect=[{'workflow_runs': [run]}, jobs, found]):
+            self.assertEqual(scope.verified_run(sha), '42')
+        jobs['jobs'][1]['conclusion'] = 'failure'
+        with mock.patch.object(scope, 'api_get', side_effect=[{'workflow_runs': [run]}, jobs]):
+            self.assertEqual(scope.verified_run(sha), '')
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / 'Modules').mkdir()
+            for name in artifacts.required_modules(root):
+                (root / 'Modules' / name).write_bytes(name.encode())
+            artifact = root / 'artifact'
+            artifacts.create(root, artifact, sha)
+            artifacts.restore(root, artifact, sha)
+            with self.assertRaises(RuntimeError):
+                artifacts.restore(root, artifact, 'b' * 40)
+            (artifact / 'SSV_OV.dll').write_bytes(b'changed')
+            with self.assertRaises(RuntimeError):
+                artifacts.restore(root, artifact, sha)
 
     def test_process_results(self):
         with tempfile.TemporaryDirectory() as temp:
