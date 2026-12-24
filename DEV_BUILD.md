@@ -4,6 +4,22 @@ Development version based on SSV v1.16 (Orbiter 2024). It is made for testing, n
 
 Install: extract the zip in the Orbiter 2024 folder, overwriting existing files. The program of the flight report is `Utils\SSV_FlightReport\flight-report.exe` (without it the game writes a line to `Orbiter.log` and makes no report).
 
+## Build and install from Git
+
+From the checkout root, run:
+
+```powershell
+.\build-and-check.ps1 -Orbiter 'H:\!SSV\Orbiter2024' -Fdo 'H:\!SSV\FDO'
+```
+
+Set `SSV_ORBITER` and `SSV_FDO` for machine-specific paths. Explicit arguments take precedence. With neither set, the script looks for sibling directories named `Orbiter2024` and `FDO`. When changing SDKs, check that existing junctions under both projects' `Orbitersdk` directories point to the intended SDK.
+
+Requirements are Orbiter 2024 x86 with its SDK and XRSound headers, a separate [Shuttle FDO MFD](https://github.com/indy91/Shuttle-FDO-MFD) checkout, Visual Studio Build Tools with x86 C++, ATL, a Windows SDK and AddressSanitizer support, plus Python 3 and PyInstaller (`python -m pip install pyinstaller`). For VS 2022 pass `-Toolset v143`, and select an installed `-WinSdk` if needed. No machine-local SSV script or config is required. Install the external HST(EX) game assets separately for STS-31.
+
+For a single-branch clone, if the code reference check cannot find its baseline, run `git fetch origin trunk:refs/remotes/origin/trunk`.
+
+The script builds SSV, FDO and flight-report, runs both report self-tests and `check-all.ps1 -Tests -Asan`, then requires Orbiter to be closed before installing. Each run keeps its staged files, previous versions of overwritten files and a SHA-256 manifest under `build\install-*`. Every copied file is verified. For rollback, close Orbiter, restore the contents of `backup` and remove files introduced by that run, marked `Existed=False` in `manifest.csv`. The backup and manifest are also available after a copy or hash verification failure.
+
 ## Electrical power system (EPS), panel R1
 - **A network as in the real vehicle:** three fuel cells with the voltage-current curve of the manual, main buses MNA, MNB, MNC, essential buses ESS 1BC, 2CA, 3AB, bus ties (a pair is closed when both MN BUS TIE switches are on), loads with RPC and fuse protection and brownout (the electronics drop out and restart), nine inverters with the sensors of the AC buses (over voltage, under voltage, overload). Every load has its feeder and an inrush current. The solution does not depend on the time acceleration.
 - **Panel R1:** the FUEL CELL levers (START is held for 3.5 s; the reactant valves must be open and the PRSD tanks not empty), FC/MAIN BUS, MN BUS TIE, INV PWR, INV/AC BUS, AC BUS SNSR, ESS BUS SOURCE, the AC CONTR breakers, FUEL CELL REAC valves, tank heaters and talkbacks. 83 of the 97 controls work; 14 (CONTROL BUS PWR MN A, B, C and the PAYLOAD power switches) do not feed anything yet.

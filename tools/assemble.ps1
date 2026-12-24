@@ -2,16 +2,26 @@
 # The Orbiter folder has to be an unpacked release of Orbiter 2024 (x86), it is not created here. Existing files are overwritten (as the
 # normal installation of SSV does, including Config\Base.cfg and Config\Earth.cfg).
 #
+# Use -Stage with a new directory to assemble the same files without touching an Orbiter installation.
 # Usage: .\assemble.ps1 -Orbiter "H:\Orbiter2024" [-Fdo <FDO repository folder>] [-PlanetTextures "C:\Games\OrbiterBase\Textures"]
 param(
 	[Parameter(Mandatory = $true)][string]$Orbiter,
 	[string]$Fdo = '',
-	[string]$PlanetTextures = ''
+	[string]$PlanetTextures = '',
+	[switch]$Stage
 )
 
 $ErrorActionPreference = 'Stop'
+# Robocopy uses exit codes 1 through 7 for successful copies.
+$PSNativeCommandUseErrorActionPreference = $false
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-if (-not (Test-Path (Join-Path $Orbiter 'Orbiter_ng.exe'))) { throw "$Orbiter is not an Orbiter 2024 folder (Orbiter_ng.exe not found)" }
+if ($Stage)
+{
+	if (Test-Path -LiteralPath $Orbiter) { throw "Stage destination already exists: $Orbiter" }
+	if ($PlanetTextures) { throw '-PlanetTextures requires a live Orbiter installation' }
+	New-Item -ItemType Directory -Path $Orbiter | Out-Null
+}
+elseif (-not (Test-Path -LiteralPath (Join-Path $Orbiter 'Orbiter_ng.exe'))) { throw "$Orbiter is not an Orbiter 2024 folder (Orbiter_ng.exe not found)" }
 if (-not (Test-Path (Join-Path $repo 'Modules\SSV_OV.dll'))) { throw 'SSV_OV.dll not found: run build.ps1 first' }
 
 foreach ($d in 'Config', 'Meshes', 'Missions', 'Scenarios', 'Sound', 'Textures', 'Utils', 'Install', 'Doc')
@@ -24,6 +34,7 @@ foreach ($d in 'Config', 'Meshes', 'Missions', 'Scenarios', 'Sound', 'Textures',
 	}
 }
 Copy-Item (Join-Path $repo 'SSV Release Notes.txt'), (Join-Path $repo 'SSV-LICENSE.txt'), (Join-Path $repo 'README.md') $Orbiter -Force
+New-Item -ItemType Directory -Force (Join-Path $Orbiter 'Modules') | Out-Null
 Copy-Item (Join-Path $repo 'Modules\SSV_*.dll') (Join-Path $Orbiter 'Modules') -Force
 $reportExe = Join-Path $repo 'build\flight-report\flight-report.exe'
 if (Test-Path $reportExe)
@@ -37,7 +48,7 @@ if ($Fdo -ne '')
 {
 	New-Item -ItemType Directory -Force (Join-Path $Orbiter 'Modules\Plugin') | Out-Null
 	Copy-Item (Join-Path $Fdo 'Modules\Plugin\ShuttleFDOMFD.dll') (Join-Path $Orbiter 'Modules\Plugin') -Force
-	robocopy (Join-Path $Fdo 'Config') (Join-Path $Orbiter 'Config') /E /MT:1 /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
+	robocopy (Join-Path $Fdo 'Config') (Join-Path $Orbiter 'Config') /E /IS /IT /MT:1 /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
 	if ($LASTEXITCODE -ge 8) { throw 'robocopy of the FDO data failed' }
 }
 

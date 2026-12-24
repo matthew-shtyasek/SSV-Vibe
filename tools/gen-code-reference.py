@@ -40,7 +40,14 @@ def tracked_files():
     # the files that this fork added or changed with respect to the upstream trunk (committed, modified and new), not the build output
     def git(*args):
         return subprocess.run(["git", "-C", ROOT] + list(args) + ["--", SRC], capture_output=True, text=True, check=True).stdout.splitlines()
-    names = set(git("diff", "--name-only", "--no-renames", "trunk")) | set(git("ls-files", "--others", "--exclude-standard"))
+    for ref in ("refs/heads/trunk", "refs/remotes/origin/trunk", "refs/remotes/upstream/trunk"):
+        if subprocess.run(["git", "-C", ROOT, "rev-parse", "--verify", "--quiet", ref],
+                          stdout=subprocess.DEVNULL, check=False).returncode == 0:
+            baseline = ref
+            break
+    else:
+        sys.exit("No trunk baseline. Fetch it with: git fetch origin trunk:refs/remotes/origin/trunk")
+    names = set(git("diff", "--name-only", "--no-renames", baseline)) | set(git("ls-files", "--others", "--exclude-standard"))
     return [os.path.join(ROOT, p) for p in names if p.lower().endswith((".h", ".cpp")) and not p.replace("\\", "/").startswith(HST_DIR) and os.path.exists(os.path.join(ROOT, p))]
 
 

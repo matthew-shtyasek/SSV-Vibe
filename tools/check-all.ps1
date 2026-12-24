@@ -25,7 +25,7 @@ try
 	Step 'gen-harness-vessel.py --check (subsystems of the test stand)' { python tools/gen-harness-vessel.py --check }
 	Step 'check-encoding.py (Windows-1252 files that can be converted)' { python tools/check-encoding.py }
 	Step 'check-style.py (line endings, trailing whitespace, indentation of the changed lines)' { python tools/check-style.py }
-	Step 'gen-code-reference.py --check (descriptions of the files, to read)' { python tools/gen-code-reference.py --check | Select-Object -Last 1; $global:LASTEXITCODE = 0 }
+	Step 'gen-code-reference.py --check (descriptions of the files, to read)' { python tools/gen-code-reference.py --check | Select-Object -Last 1 }
 	if ($Tests)
 	{
 		$args = @('-SdkInclude', $SdkInclude)
