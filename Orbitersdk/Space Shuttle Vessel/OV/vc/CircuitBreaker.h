@@ -94,6 +94,7 @@ namespace vc
 
 			bool OnParseLine( const char* line ) override;
 			bool GetStateString( unsigned long ulBufferSize, char* pszBuffer ) override;
+			UINT GetGroupIndex( void ) const { return grpIndex; }
 			void DefineGroup( UINT _grpIndex );
 			void Connect( DiscreteBundle* pBundle, unsigned short usLine );
 			void ConnectInput( DiscreteBundle* pBundle, unsigned short usLine );

@@ -1,0 +1,869 @@
+/****************************************************************************
+  This file is part of Space Shuttle Vessel
+
+  Checklist controller
+
+  Ported from Project Apollo - NASSP (checklistController.cpp)
+  Original: Copyright 2004-2008 Project Apollo - NASSP contributors
+  See ChecklistController.h for the list of SSV modifications.
+
+
+  Space Shuttle Vessel is free software; you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation; either version 2 of the License, or
+  (at your option) any later version.
+
+  Space Shuttle Vessel is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+  GNU General Public License for more details.
+
+  You should have received a copy of the GNU General Public License
+  along with Space Shuttle Vessel; if not, write to the Free Software
+  Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+
+  See https://www.gnu.org/licenses/old-licenses/gpl-2.0.en.html or
+  file SSV-LICENSE.txt for more details.
+
+  **************************************************************************/
+#include "ChecklistController.h"
+#include "BasicExcelVC6.hpp"
+#include "../Atlantis.h"
+#include "../ParameterValues.h"
+#include "../mission/Mission.h"
+#include <cstdio>
+#include <cstring>
+#include <cstdlib>
+
+#pragma warning ( push )
+#pragma warning ( disable:4018 )
+#pragma warning ( disable:4996 )
+
+using YExcel::BasicExcel;
+using YExcel::BasicExcelCell;
+using YExcel::BasicExcelWorksheet;
+
+
+ChecklistController::ChecklistController()
+{
+	initCalled = false;
+	FileName[0] = 0;
+	sts = nullptr;
+	clock = 0.0;
+	prevStatus = -1;
+	wasAirborne = false;
+	launchMJD = -1.0;
+	for (int i = 0; i < CHECKLIST_NUM_VARIABLES; i++) variables[i][0] = 0;
+	file = new BasicExcel();
+	init( false );
+}
+
+ChecklistController::~ChecklistController()
+{
+	delete file;
+}
+
+ChecklistItem *ChecklistController::getChecklistItem( int group, int index )
+{
+	if (group != -1)
+	{
+		spawnCheck( group, false );
+	}
+	if (active.program.group == -1)
+		return NULL;
+	if (active.set.size() == 0)
+		return NULL;
+	if (index + active.sequence->index >= static_cast<int>(active.set.size()))
+		return NULL;
+	if (index + active.sequence->index < 0)
+		return NULL;
+	return &(active.set[active.sequence->index + index]);
+}
+
+std::vector<ChecklistGroup> *ChecklistController::getChecklistList()
+{
+	groups_manual.clear();
+	for (size_t i = 0; i < groups.size(); i++)
+		if (groups[i].manualSelect)
+			groups_manual.push_back( groups[i] );
+	return &groups_manual;
+}
+
+bool ChecklistController::failChecklistItem( ChecklistItem* input )
+{
+	int failure = input->failGroup;
+	if (input->group != active.program.group)
+		return false;
+	if (input->index >= static_cast<int>(active.set.size()))
+		return false;
+	active.set[input->index].status = FAILED;
+	active.set[input->index].setFlashing( &conn, false );
+	iterate();
+	if (failure != -1)
+		return spawnCheck( failure, true );
+	return true;
+}
+
+bool ChecklistController::completeChecklistItem( ChecklistItem* input )
+{
+	int callGroup = input->callGroup;
+	if (input->group != active.program.group)
+		return false;
+	if (input->index >= static_cast<int>(active.set.size()))
+		return false;
+	active.set[input->index].status = COMPLETE;
+	active.set[input->index].setFlashing( &conn, false );
+	lastItemTime = lastMissionTime;
+	iterate();
+	if (callGroup != -1)
+	{
+		return spawnCheck( callGroup, false );
+	}
+	return true;
+}
+
+bool ChecklistController::gotoChecklistItem( ChecklistItem* input )
+{
+	if (input->index >= static_cast<int>(active.set.size()))
+		return false;
+
+	ChecklistItem* currentItem = getChecklistItem( -1, 0 );
+	if (!currentItem)
+		return false;
+
+	if (currentItem->index > input->index)
+	{
+		for (int i = currentItem->index; i > input->index; i--)
+		{
+			active.set[i].status = PENDING;
+			active.set[i].setFlashing( &conn, false );
+			active.sequence--;
+		}
+		autoexecuteSlowDelay = active.sequence->getAutoexecuteSlowDelay( &conn );
+	}
+	else
+	{
+		for (int i = currentItem->index; i < input->index; i++)
+		{
+			active.set[i].status = COMPLETE;
+			active.set[i].setFlashing( &conn, false );
+			iterate();
+			// We don't want to perform a spawn check; that will perform call groups.
+		}
+	}
+	lastItemTime = lastMissionTime;
+	return true;
+}
+
+bool ChecklistController::undoChecklistItem()
+{
+	ChecklistItem* curItem = getChecklistItem( -1, 0 );
+	if (curItem)
+	{
+		active.set[curItem->index].status = PENDING;
+		active.set[curItem->index].setFlashing( &conn, false );
+	}
+
+	ChecklistItem* lastItem = getChecklistItem( -1, -1 );
+	// No last item, i.e. this checklist has just begun.
+	if (!lastItem)
+	{
+		// Special case: this is the "root" checklist.
+		if (action.empty())
+		{
+			active = ChecklistContainer();
+			return true;
+		}
+		// Exit it and "pop" it from the stack.
+		active = action[0];
+		action.pop_front();
+		// Make sure we return to where we were last
+		if (active.sequence->index > 0)
+		{
+			active.sequence--;
+			// Unmark the current item (that called the group we were just in) as completed
+			ChecklistItem* curItem2 = getChecklistItem( -1, 0 );
+			if (curItem2)
+			{
+				active.set[curItem2->index].status = PENDING;
+				active.set[curItem2->index].setFlashing( &conn, false );
+			}
+		}
+	}
+	else
+	{
+		// Unmark the last item as completed and decrement iterator.
+		active.set[lastItem->index].status = PENDING;
+		active.set[lastItem->index].setFlashing( &conn, true );
+		active.sequence--;
+	}
+	lastItemTime = lastMissionTime;
+	if (active.program.group != -1 && active.set.size())
+		autoexecuteSlowDelay = active.sequence->getAutoexecuteSlowDelay( &conn );
+	return true;
+}
+
+bool ChecklistController::autoComplete( bool input )
+{
+	bool temp = complete;
+	complete = input;
+	return temp;
+}
+
+bool ChecklistController::autoComplete()
+{
+	return complete;
+}
+
+bool ChecklistController::init()
+{
+	// mission specific file, e.g. Doc\Space Shuttle Vessel\Checklists\STS-126.xls
+	if (sts && sts->GetMissionData())
+	{
+		std::string f = std::string( ChecklistFolder ) + sts->GetMissionData()->GetMissionFileName() + ".xls";
+		FILE *h = fopen( f.c_str(), "rb" );
+		if (h)
+		{
+			fclose( h );
+			return init( f.c_str(), true );
+		}
+	}
+	return init( DefaultChecklistFile, true );
+}
+
+bool ChecklistController::init( const char *checkFile )
+{
+	if (!init( true ))
+		return false;
+
+	const char* loadedFile = checkFile;
+	bool ok = false;
+	if (checkFile && *checkFile)
+		ok = file->Load( checkFile );
+	if (!ok)
+	{
+		if (checkFile && *checkFile && _stricmp( checkFile, DefaultChecklistFile ))
+			oapiWriteLogV( "(SSV_OV) [WARNING] Checklist: could not load \"%s\", trying default", checkFile );
+		loadedFile = DefaultChecklistFile;
+		ok = file->Load( loadedFile );
+	}
+	if (!ok)
+	{
+		oapiWriteLogV( "(SSV_OV) [ERROR] Checklist: could not load default checklist \"%s\"", DefaultChecklistFile );
+		initCalled = false;
+		return false;
+	}
+
+	strncpy( FileName, loadedFile, sizeof(FileName) - 1 );
+	FileName[sizeof(FileName) - 1] = 0;
+	BasicExcelWorksheet* sheet;
+	std::vector<BasicExcelCell> cells;
+	ChecklistGroup temp;
+
+	sheet = file->GetWorksheet( "GROUPS" );
+	if (sheet)
+	{
+		for (int i = 1; i < sheet->GetTotalRows(); i++)// row 0 is the header row
+		{
+			// Ignore empty texts
+			if (checklistCellHasText( sheet->Cell( i, 0 ) ))
+			{
+				for (int ii = 0; ii < 10 /* Number of columns in accepted sheet */; ii++)
+				{
+					cells.push_back( *sheet->Cell( i, ii ) );
+					checklistNormalizeCell( cells.back() );
+				}
+				temp.init( cells );
+				temp.group = static_cast<int>(groups.size());
+				groups.push_back( temp );
+				temp = ChecklistGroup();
+				cells = std::vector<BasicExcelCell>();
+			}
+		}
+		oapiWriteLogV( "(SSV_OV) [INFO] Checklist: loaded %d checklist groups from \"%s\"", static_cast<int>(groups.size()), FileName[0] ? FileName : checkFile );
+	}
+	if (groups.empty())
+	{
+		oapiWriteLog( "(SSV_OV) [ERROR] Checklist: no usable GROUPS entries" );
+		initCalled = false;
+		return false;
+	}
+	return true;
+}
+
+bool ChecklistController::init( const char *checkFile, bool SetFileName )
+{
+	(void)SetFileName;// record the file actually loaded, including fallback
+	return init( checkFile );
+}
+
+void ChecklistController::save( FILEHANDLE scn )
+{
+	char buf[64];
+	oapiWriteScenario_string( scn, ChecklistControllerStartString, "" );
+	if (FileName[0]) oapiWriteScenario_string( scn, "FILE", FileName );
+	oapiWriteScenario_int( scn, "COMPLETE", (complete ? 1 : 0) );
+	oapiWriteScenario_int( scn, "FLASHING", (flashing ? 1 : 0) );
+	oapiWriteScenario_int( scn, "AUTOEXECUTE", (autoexecute ? 1 : 0) );
+	sprintf_s( buf, sizeof(buf), "%.3f", clock );
+	oapiWriteScenario_string( scn, "CLOCK", buf );
+	if (launchMJD > 0.0)
+	{
+		sprintf_s( buf, sizeof(buf), "%.10f", launchMJD );
+		oapiWriteScenario_string( scn, "GMTLO", buf );
+	}
+	sprintf_s( buf, sizeof(buf), "%.3f", lastItemTime );
+	oapiWriteScenario_string( scn, "LASTITEMTIME", buf );
+	sprintf_s( buf, sizeof(buf), "%.3f", autoexecuteSlowDelay );
+	oapiWriteScenario_string( scn, "AUTOEXECUTESLOWDELAY", buf );
+	oapiWriteScenario_int( scn, "WAITFORCOMPLETION", (waitForCompletion ? 1 : 0) );
+	for (int i = 0; i < CHECKLIST_NUM_VARIABLES; i++)
+	{
+		if (variables[i][0] == 0) continue;
+		char name[16];
+		sprintf_s( name, sizeof(name), "VAR%d", i );
+		oapiWriteScenario_string( scn, name, variables[i] );
+	}
+
+	events.save( scn );
+
+	if (active.program.group != -1)
+		active.save( scn );
+
+	for (size_t i = 0; i < action.size(); i++)
+		action[i].save( scn );
+
+	for (size_t i = 0; i < groups.size(); i++)
+		if (groups[i].called)
+			groups[i].save( scn );
+
+	oapiWriteScenario_string( scn, ChecklistControllerEndString, "" );
+}
+
+void ChecklistController::load( FILEHANDLE scn )
+{
+	char *line;
+	while (oapiReadScenario_nextline( scn, line ))
+	{
+		if (!_strnicmp( line, ChecklistControllerEndString, strlen( ChecklistControllerEndString ) )) break;
+
+		if (!_strnicmp( line, "FILE", 4 ))
+		{
+			// FILE must be the first line in the block so the groups exist
+			// before containers and groups are loaded
+			const char *p = line + 4;
+			while (*p == ' ' || *p == '\t') p++;
+			const std::string requested( p );
+			if (!init( requested.c_str(), true ) || _stricmp( FileName, requested.c_str() ))
+			{
+				// Group/item indices are specific to the saved workbook. Never restore
+				// them onto a fallback workbook; consume the block and start fresh.
+				oapiWriteLog( "(SSV_OV) [WARNING] Checklist: progress ignored because workbook differs" );
+				while (oapiReadScenario_nextline( scn, line ))
+					if (!_strnicmp( line, ChecklistControllerEndString, strlen( ChecklistControllerEndString ) )) break;
+				return;
+			}
+		}
+		else if (!_strnicmp( line, "COMPLETE", 8 ))
+		{
+			int i = 0;
+			sscanf( line + 8, "%d", &i );
+			complete = (i != 0);
+		}
+		else if (!_strnicmp( line, "FLASHING", 8 ))
+		{
+			int i = 0;
+			sscanf( line + 8, "%d", &i );
+			flashing = (i != 0);
+		}
+		else if (!_strnicmp( line, "AUTOEXECUTESLOWDELAY", 20 ))
+		{
+			sscanf( line + 20, "%lf", &autoexecuteSlowDelay );
+		}
+		else if (!_strnicmp( line, "AUTOEXECUTE", 11 ))
+		{
+			int i = 0;
+			sscanf( line + 11, "%d", &i );
+			autoexecute = false;
+			(void)i;
+		}
+		else if (!_strnicmp( line, "CLOCK", 5 ))
+		{
+			sscanf( line + 5, "%lf", &clock );
+		}
+		else if (!_strnicmp( line, "GMTLO", 5 ))
+		{
+			sscanf( line + 5, "%lf", &launchMJD );
+		}
+		else if (!_strnicmp( line, "LASTITEMTIME", 12 ))
+		{
+			sscanf( line + 12, "%lf", &lastItemTime );
+		}
+		else if (!_strnicmp( line, "WAITFORCOMPLETION", 17 ))
+		{
+			int i = 0;
+			sscanf( line + 17, "%d", &i );
+			waitForCompletion = (i != 0);
+		}
+		else if (!_strnicmp( line, "VAR", 3 ))
+		{
+			int i = -1;
+			if ((sscanf( line + 3, "%d", &i ) == 1) && (i >= 0) && (i < CHECKLIST_NUM_VARIABLES))
+			{
+				const char *p = line + 3;
+				while (*p >= '0' && *p <= '9') p++;
+				while (*p == ' ' || *p == '\t') p++;
+				strncpy( variables[i], p, CHECKLIST_VARIABLE_LEN - 1 );
+				variables[i][CHECKLIST_VARIABLE_LEN - 1] = 0;
+			}
+		}
+		else if (!_strnicmp( line, ChecklistEventStartString, strlen( ChecklistEventStartString ) ))
+		{
+			events.load( scn );
+		}
+		else if (!_strnicmp( line, ChecklistContainerStartString, strlen( ChecklistContainerStartString ) ))
+		{
+			if (!initCalled) init();// no FILE line: use default so the groups exist
+			ChecklistContainer temp;
+			temp.load( scn, *this );
+			if (temp.program.group != -1)
+			{
+				if (active.program.group == -1)
+					active = temp;
+				else
+					action.push_back( temp );
+			}
+		}
+		else if (!_strnicmp( line, ChecklistGroupStartString, strlen( ChecklistGroupStartString ) ))
+		{
+			if (!initCalled) init();
+			if (!oapiReadScenario_nextline( scn, line )) break;
+			int i = -1;
+			if (!_strnicmp( line, "INDEX", 5 ))
+			{
+				sscanf( line + 5, "%d", &i );
+				if ((i >= 0) && (i < static_cast<int>(groups.size())))
+					groups[i].load( scn );
+			}
+		}
+	}
+	// no FILE line in the scenario: load the default
+	if (!initCalled) init();
+}
+
+bool ChecklistController::autoExecute( bool input )
+{
+	bool temp = autoexecute;
+	autoexecute = false;
+	(void)input;
+	return temp;
+}
+
+bool ChecklistController::autoExecuteSlow( bool input )
+{
+	bool temp = autoexecuteSlow;
+	autoexecuteSlow = input;
+	return temp;
+}
+
+bool ChecklistController::autoExecute()
+{
+	return autoexecute;
+}
+
+bool ChecklistController::linktoVessel( Atlantis *vessel )
+{
+	sts = vessel;
+	conn.Connect( vessel, this );
+	return vessel != nullptr;
+}
+
+bool ChecklistController::init( bool input )
+{
+	if (initCalled)
+		return false;
+
+	initCalled = input;
+	complete = true;
+	flashing = false;
+	lastMissionTime = CHECKLIST_NO_TIME;
+	lastItemTime = CHECKLIST_NO_TIME;
+	autoexecute = false;
+	autoexecuteSlow = false;
+	autoexecuteSlowDelay = 4;
+	autoexecuteAllItemsAutomatic = false;
+	waitForCompletion = false;
+	return true;
+}
+
+bool ChecklistController::spawnCheck( int group, bool failed, bool automagic )
+{
+	if (doSpawnCheck( group, failed, automagic ))
+	{
+		if (active.program.group != -1 && active.set.size())
+		{
+			waitForCompletion = !active.sequence->checkIterate( &conn );
+			autoexecuteSlowDelay = active.sequence->getAutoexecuteSlowDelay( &conn );
+		}
+		else
+			waitForCompletion = false;
+		return true;
+	}
+	return false;
+}
+
+bool ChecklistController::doSpawnCheck( int group, bool failed, bool automagic )
+{
+	// verify integrity of input.
+	if (group == -1)
+		return false;
+	if (group >= static_cast<int>(groups.size()))
+		return false;
+	if (!failed && !automagic && !groups[group].manualSelect) // Not a failure spawn, not auto spawn, and not permitted to manual spawn
+		return false;
+	if (!failed && automagic && !groups[group].autoSelect) // Not a failure spawn, auto, not permitted to be auto
+		return false;
+	if (active.program.group == group) // Already active
+		return true;
+
+	// Begin checking if it's queued up.
+	int location = -1;
+	for (int i = 0; i < static_cast<int>(action.size()); i++)
+		if (action[i].program.group == group)
+			location = i;
+
+	// automagic, not essential, leave be
+	if (location > -1 && automagic && !action[location].program.essential)
+		return true;
+
+	ChecklistContainer temp;
+	if (location > -1)
+	{
+		temp = action[location];
+		for (int i = location; i < static_cast<int>(action.size()) - 1; i++)
+			action[i] = action[i + 1];
+		action.pop_back();
+	}
+	else
+	{
+		temp = ChecklistContainer( groups[group], *this, clock );
+	}
+
+	if (temp.set.size() == 0)
+	{
+		oapiWriteLogV( "(SSV_OV) [WARNING] Checklist: group \"%s\" has no items", groups[group].name );
+		return false;
+	}
+
+	// Case 1: failed
+	if (failed)
+	{
+		if (active.program.group == -1)
+		{
+			active = temp;
+			return true;
+		}
+		else
+		{
+			active.sequence->setFlashing( &conn, false );
+			action.push_front( active );
+			active = temp;
+			return true;
+		}
+	}
+	// Case 2: automagic
+	if (automagic)
+	{
+		if (active.program.group == -1)
+		{
+			active = temp;
+			return true;
+		}
+		if (!temp.program.essential)
+		{
+			action.push_back( temp );
+			return true;
+		}
+		if (temp.program.essential)
+		{
+			if (active.program.essential)
+			{
+				action.push_front( temp );
+				return true;
+			}
+			else
+			{
+				active.sequence->setFlashing( &conn, false );
+				action.push_front( active );
+				active = temp;
+				return true;
+			}
+		}
+	}
+	// Case 3: manual
+	if (!automagic)
+	{
+		if (active.program.group == -1)
+		{
+			active = temp;
+			return true;
+		}
+		if (active.program.essential)
+		{
+			action.push_front( temp );
+			return true;
+		}
+		if (!active.program.essential)
+		{
+			active.sequence->setFlashing( &conn, false );
+			action.push_front( active );
+			active = temp;
+			return true;
+		}
+	}
+	return false;
+}
+
+void ChecklistController::iterate()
+{
+	while (active.program.group != -1 && active.set.size() && active.sequence->status != PENDING)
+	{
+		if (active.sequence->index == (static_cast<int>(active.set.size()) - 1))
+		{
+			if (action.size() > 0)
+			{
+				active = action[0];
+				action.pop_front();
+			}
+			else
+				active = ChecklistContainer();
+		}
+		else
+		{
+			active.sequence++;
+			autoexecuteSlowDelay = active.sequence->getAutoexecuteSlowDelay( &conn );
+		}
+
+		if (active.program.group == -1 || active.set.size() == 0) break;
+
+		// Variables: $n="value", $m="value"
+		if (active.sequence->varlist[0] == '$')
+		{
+			char vars[256];
+			strncpy( vars, active.sequence->varlist, sizeof(vars) - 1 );// strtok is destructive
+			vars[sizeof(vars) - 1] = 0;
+			char *token = strtok( vars, "=" );
+			while (token != NULL)
+			{
+				int index = atoi( token + 1 );
+				token = strtok( NULL, "\"" );// find value
+				setVariable( index, token ? token : "" );
+				token = strtok( NULL, ", \n=" );// next index
+			}
+		}
+		waitForCompletion = (active.program.group != -1 && !active.sequence->checkIterate( &conn ));
+	}
+}
+
+bool ChecklistController::iterateChecklistItem( double missiontime, ChecklistEvents eventController, bool autoexec )
+{
+	if (active.program.group != -1 && active.set.size() &&
+		active.sequence->checkExec( missiontime, active.startTime, lastItemTime, eventController, (complete && autoexecute && autoexecuteAllItemsAutomatic) ))
+	{
+		if (active.sequence->iterate( &conn, autoexec ))
+		{
+			completeChecklistItem( &(*active.sequence) );
+			return true;
+		}
+		else
+		{
+			autoexecuteSlowDelay = active.sequence->getAutoexecuteSlowDelay( &conn );
+		}
+	}
+	return false;
+}
+
+void ChecklistController::timestep( double missiontime, ChecklistEvents eventController )
+{
+	// Flashing
+	if (active.program.group != -1)
+	{
+		if (active.set.size() == 0)
+		{
+			oapiWriteLog( "(SSV_OV) [ERROR] Checklist: Invalid/empty checklist group! Something is wrong with your scenario." );
+			active = ChecklistContainer();
+			return;
+		}
+		else if (active.sequence->checkExec( missiontime + 1, active.startTime, lastItemTime, eventController, true ))
+		{
+			active.sequence->setFlashing( &conn, flashing );
+		}
+	}
+
+	// Even on "non executing" timesteps, we want to allow to complete at least one checklist item
+	if (complete && ((autoexecute && !autoexecuteSlow) || (!autoexecute && waitForCompletion)))
+	{
+		iterateChecklistItem( missiontime, eventController );
+	}
+
+	// Exit if less than one second
+	if (missiontime < (lastMissionTime + 1.0))
+		return;
+	if (complete && ((autoexecute && autoexecuteSlow) || (!autoexecute && !waitForCompletion)) && missiontime < (lastMissionTime + autoexecuteSlowDelay))
+		return;
+
+	lastMissionTime = missiontime;
+
+	// Do checklist items
+	if (complete)
+	{
+		if (autoexecute)
+		{
+			if (autoexecuteSlow)
+			{
+				iterateChecklistItem( missiontime, eventController, true );
+			}
+			else
+			{
+				while (iterateChecklistItem( missiontime, eventController, true ));
+			}
+		}
+		else
+		{
+			iterateChecklistItem( missiontime, eventController );
+		}
+	}
+
+	// Check for groups needing spawn
+	for (int i = 0; i < static_cast<int>(groups.size()); i++)
+	{
+		if (groups[i].autoSelect && !groups[i].called)
+		{
+			if (groups[i].checkExec( lastMissionTime, eventController ))
+			{
+				spawnCheck( i, false, true );
+			}
+		}
+	}
+}
+
+void ChecklistController::fireEvent( RelativeEvent ev )
+{
+	if ((ev <= NO_TIME_DEF) || (ev >= NUM_CHECKLIST_EVENTS)) return;
+	if (events.eventTime[ev] != CHECKLIST_NO_TIME) return;
+	events.eventTime[ev] = clock;
+	oapiWriteLogV( "(SSV_OV) [INFO] Checklist: event %s at checklist clock %.1f s", eventName( ev ), clock );
+}
+
+void ChecklistController::vesselStep( double simdt )
+{
+	if (!sts) return;
+
+	clock += simdt;
+
+	// first step of a scenario with no saved checklist events
+	if (events.eventTime[SCENARIO_START] == CHECKLIST_NO_TIME) fireEvent( SCENARIO_START );
+
+	// --- event detection -------------------------------------------------
+	int status = sts->Get_status();
+	events.launched = (status > STATE_PRELAUNCH);
+	if (events.launched)
+	{
+		events.met = sts->GetMET();
+		events.metValid = true;
+	}
+	else if (launchMJD > 0.0)
+	{
+		// T-minus: negative time to the planned liftoff
+		events.met = (oapiGetSimMJD() - launchMJD) * 86400.0;
+		events.metValid = true;
+	}
+	else
+	{
+		events.met = 0.0;
+		events.metValid = false;
+	}
+
+	if (events.launched && (events.eventTime[LIFTOFF] == CHECKLIST_NO_TIME))
+	{
+		// either we just lifted off, or the scenario started after liftoff:
+		// MET tells us when it happened either way
+		events.eventTime[LIFTOFF] = clock - events.met;
+	}
+	if (prevStatus != -1 && status != prevStatus)
+	{
+		if (status == STATE_STAGE2) fireEvent( SRB_SEPARATION );
+		if (status == STATE_ORBITER)
+		{
+			if (prevStatus == STATE_STAGE1) fireEvent( SRB_SEPARATION );
+			fireEvent( ET_SEPARATION );
+		}
+	}
+	prevStatus = status;
+
+	if (status == STATE_ORBITER)
+	{
+		bool onGround = sts->GroundContact();
+		if (!onGround) wasAirborne = true;
+		else if (wasAirborne) fireEvent( TOUCHDOWN );
+	}
+
+	// --- held (spring-loaded) steps ---------------------------------------
+	// checked every time step, as the switch is only there while it's held
+	conn.UpdateHold();
+	if ((active.program.group != -1) && !active.set.empty() && (active.sequence != active.set.end()))
+	{
+		const ChecklistItem &cur = *active.sequence;
+		if (cur.hold && cur.item[0])
+		{
+			if (!conn.IsHoldLatched( cur ))
+			{
+				conn.ClearHoldLatch();// a different step than last time
+				if (conn.IsAtTarget( cur.item, cur.position, cur.positionText )) conn.LatchHold( cur );
+			}
+		}
+		else conn.ClearHoldLatch();
+	}
+	else conn.ClearHoldLatch();
+
+	// --- run the checklist -----------------------------------------------
+	timestep( clock, events );
+
+	// --- VC marker on the flashing item ----------------------------------
+	conn.UpdateMarker();
+}
+
+char *ChecklistController::activeName()
+{
+	if (active.program.group == -1)
+		return 0;
+	else
+		return active.program.name;
+}
+
+bool ChecklistController::retrieveChecklistContainer( ChecklistContainer *input )
+{
+	if (input->program.group < 0 || input->program.group >= static_cast<int>(groups.size()))
+		return false;
+	if (!groups[input->program.group].manualSelect) // Only manually selectable checklists should be reviewable.
+		return false;
+	*input = ChecklistContainer( groups[input->program.group], *this, clock, true );
+	return true;
+}
+
+bool ChecklistController::setVariable( int index, const char *value )
+{
+	if (index < 0 || index >= CHECKLIST_NUM_VARIABLES || !value) return false;
+	strncpy( variables[index], value, CHECKLIST_VARIABLE_LEN - 1 );
+	variables[index][CHECKLIST_VARIABLE_LEN - 1] = 0;
+	return true;
+}
+
+bool ChecklistController::getVariable( int index, char *value )
+{
+	if (index < 0 || index >= CHECKLIST_NUM_VARIABLES || !value) return false;
+	strncpy( value, variables[index], CHECKLIST_VARIABLE_LEN );
+	return true;
+}
+
+#pragma warning ( pop )

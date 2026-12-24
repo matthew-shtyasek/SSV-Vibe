@@ -381,6 +381,8 @@ Date         Developer
 #include "mission/Mission.h"
 #include "MissionFileManagement.h"
 #include "VCAI.h"
+#include "checklist/ChecklistController.h"
+#include "checklist/ChecklistMFD.h"
 #include <MathSSV.h>
 #include <UtilsSSV.h>
 #include <cassert>
@@ -904,6 +906,9 @@ pActiveLatches( 5, NULL ), pXRSound(NULL)
 	spec.msgproc = CRT::MsgProc;
 	mfdID = RegisterMFDMode( spec );
 	vcai = new VCAI( this );
+	pChecklist = new ChecklistController();
+	pChecklist->linktoVessel( this );
+	checklistMfdID = ChecklistMFD::Register( this );
 
 	static char *nameSettings = "SSV Settings";
 	MFDMODESPECEX specSettings;
@@ -919,6 +924,15 @@ pActiveLatches( 5, NULL ), pXRSound(NULL)
 // --------------------------------------------------------------
 Atlantis::~Atlantis()
 {
+	const bool profileExit = options && options->StepProfile();
+	auto exitMark = std::chrono::steady_clock::now();
+	auto exitPhase = [&]( const char* phase )
+	{
+		if (!profileExit) return;
+		const auto now = std::chrono::steady_clock::now();
+		oapiWriteLogV( "(SSV_OV) [PERF_EXIT] %s ms=%.3f", phase, std::chrono::duration<double, std::milli>( now - exitMark ).count() );
+		exitMark = now;
+	};
 	delete vcai;
 	// the part of the logs that this load wrote ends here (the DAP closes its own log)
 	LogEnd( hydLogFile );
@@ -929,8 +943,10 @@ Atlantis::~Atlantis()
 	if (hcNote) oapiDelAnnotation( hcNote );
 	if (nhCameraLabel) oapiDelAnnotation( nhCameraLabel );
 	delete pHC;
+	exitPhase( "logs_end_and_controls" );
 
 	delete psubsystems;
+	exitPhase( "subsystems" );
 
 	// all the logs are written: the report of the run is made by another program
 	hydLogFile.Close();
@@ -938,8 +954,13 @@ Atlantis::~Atlantis()
 	epsLogFile.Close();
 	navLogFile.Close();
 	rcsLogFile.Close();
+	exitPhase( "logs_close" );
 	RunReportOnExit();
+	exitPhase( "report_spawn" );
 
+	if (checklistMfdID >= 0) UnregisterMFDMode( checklistMfdID );
+	delete pChecklist;
+	pChecklist = nullptr;
 	delete pgForward;
 	delete pgLeft;
 	delete pgCenter;
@@ -949,6 +970,7 @@ Atlantis::~Atlantis()
 	delete pgAftPort;
 	delete pgAft;
 	delete pgAftStbd;
+	exitPhase( "checklist_and_panels" );
 
 	for (auto& x : vpAnimations) delete x;
 
@@ -968,6 +990,7 @@ Atlantis::~Atlantis()
 	if (hLOMSTexture) oapiReleaseTexture( hLOMSTexture );
 	if (hROMSTexture) oapiReleaseTexture( hROMSTexture );
 	if (hAftBulkheadTexture) oapiReleaseTexture( hAftBulkheadTexture );
+	exitPhase( "remaining_resources" );
 }
 
 void Atlantis::clbkSetClassCaps( FILEHANDLE cfg )
@@ -1249,6 +1272,15 @@ void Atlantis::clbkSaveState( FILEHANDLE scn )
 {
 	try
 	{
+		const bool profileSave = options && options->StepProfile();
+		auto saveMark = std::chrono::steady_clock::now();
+		auto savePhase = [&]( const char* phase )
+		{
+			if (!profileSave) return;
+			const auto now = std::chrono::steady_clock::now();
+			oapiWriteLogV( "(SSV_OV) [PERF_SAVE] %s ms=%.3f", phase, std::chrono::duration<double, std::milli>( now - saveMark ).count() );
+			saveMark = now;
+		};
 		char cbuf[256];
 
 		// save default vessel parameters
@@ -1297,7 +1329,10 @@ void Atlantis::clbkSaveState( FILEHANDLE scn )
 		if (pl_mass != 0.0) oapiWriteScenario_float(scn, "PAYLOAD_MASS", pl_mass);
 
 		oapiWriteLog("(SSV_OV) [INFO] Save subsystem states...");
+		savePhase( "vessel_state" );
 		psubsystems->SaveState(scn);
+		if (pChecklist && pChecklist->isInitialised()) pChecklist->save( scn );
+		savePhase( "subsystems_and_checklist" );
 
 		oapiWriteLog("(SSV_OV) [INFO] Save panel states...");
 		pgForward->OnSaveState(scn);
@@ -1309,6 +1344,7 @@ void Atlantis::clbkSaveState( FILEHANDLE scn )
 		pgAftPort->OnSaveState(scn);
 		pgAft->OnSaveState(scn);
 		pgAftStbd->OnSaveState(scn);
+		savePhase( "panels" );
 		oapiWriteLog("(SSV_OV) [INFO] Saving state done.");
 	}
 	catch (std::exception &e)
@@ -1373,6 +1409,10 @@ void Atlantis::clbkLoadStateEx( FILEHANDLE scn, void* status )
 			else if (!_strnicmp(line, "VC_POS", 6))
 			{
 				sscanf( line + 6, "%d", &VCMode );
+			}
+			else if (!_strnicmp( line, ChecklistControllerStartString, strlen( ChecklistControllerStartString ) ))
+			{
+				pChecklist->load( scn );
 			}
 			else if (!_strnicmp(line, "MISSION", 7))
 			{
@@ -1547,6 +1587,7 @@ void Atlantis::clbkPostCreation( void )
 		pgAftPort->Realize();
 		pgAft->Realize();
 		pgAftStbd->Realize();
+		if (!pChecklist->isInitialised()) pChecklist->init();
 
 		RealizeSubsystemConnections();
 
@@ -1699,6 +1740,7 @@ void Atlantis::clbkPreStep( double simt, double simdt, double mjd )
 		pgAftPort->OnPreStep( simt, simdt, mjd );
 		pgAft->OnPreStep( simt, simdt, mjd );
 		pgAftStbd->OnPreStep( simt, simdt, mjd );
+		if (pChecklist && pChecklist->isInitialised()) pChecklist->vesselStep( simdt );
 		panelTiming.Finish();
 		//double subTime = stSub.Stop();
 
@@ -2352,7 +2394,12 @@ int Atlantis::clbkConsumeBufferedKey( DWORD key, bool down, char* kstate )
 			}
 			switch (key)
 			{
-			case OAPI_KEY_D:// prevent "manual" undocking
+			case OAPI_KEY_D:// declutter in the flight deck; still prevent "manual" undocking elsewhere
+				if (!KEYMOD_ALT( kstate ) && !KEYMOD_SHIFT( kstate ) && oapiCameraInternal())
+				{
+					if (VCMode == VC_CDR) vcai->Command( 1 );
+					else if (VCMode == VC_PLT) vcai->Command( 2 );
+				}
 				return 1;
 			case OAPI_KEY_G:
 				ManLandingGearArm();
@@ -6237,6 +6284,7 @@ void Atlantis::RealizeSubsystemConnections( void )
 void Atlantis::SetGMTLO( double GMTLO )
 {
 	pRSLS->SetGMTLO( GMTLO );
+	if (pChecklist) pChecklist->setLaunchMJD( GMTLO );
 	return;
 }
 

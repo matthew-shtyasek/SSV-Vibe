@@ -25,6 +25,8 @@
 #include "../../OV/SSVOptions.h"
 #include "../../OV/AerodynamicData.h"
 #include "../../OV/VCAI.h"
+#include "../../OV/checklist/BasicExcelVC6.hpp"
+#include "../../OV/checklist/ChecklistState.h"
 #include <AerodynamicLookupTables.h>
 
 #include <algorithm>
@@ -1216,6 +1218,44 @@ static void test_cctv_monitor_brightness_power( void )
 	s.Run( 2.0 );
 	CHECK_NEAR( e->ConsumerPower( "CCTV MONITOR 2" ), 0.0, 1e-6 );
 	CHECK_NEAR( e->ConsumerPower( "CCTV MONITOR 1" ), 17.5, 1e-6 );
+}
+
+static void test_checklist_state_matches_only_known_target( void )
+{
+	CHECK( checklist::PositionMatches( 1, "ON", 0, "on" ) );
+	CHECK( checklist::PositionMatches( 2, "RUN", 0, "[2]" ) );
+	CHECK( checklist::PositionMatches( 1, nullptr, 1, nullptr ) );
+	CHECK( !checklist::PositionMatches( -1, nullptr, -1, nullptr ) );
+	CHECK( !checklist::PositionMatches( -1, nullptr, 0, "ON" ) );
+	CHECK( !checklist::PositionMatches( 2, "RUN", 0, "[2x]" ) );
+	CHECK( !checklist::PositionMatches( 2, "RUN", 0, "[2]junk" ) );
+	CHECK( !checklist::PositionMatches( 1, "OFF", 0, "ON" ) );
+}
+
+// Verify actual packaged BIFF workbooks with the reader used by Checklist MFD.
+static void test_checklist_workbooks_load( void )
+{
+	CHECK( g_root != NULL );
+	if (!g_root) return;
+	const std::filesystem::path folder = std::filesystem::path( g_root ) / "Doc/SSV/Checklists";
+	int workbookCount = 0;
+	for (const auto& entry : std::filesystem::directory_iterator( folder ))
+	{
+		if (entry.path().extension() != ".xls") continue;
+		workbookCount++;
+		YExcel::BasicExcel book;
+		const bool loaded = book.Load( entry.path().string().c_str() );
+		CHECK( loaded );
+		if (!loaded) continue;
+		auto* groups = book.GetWorksheet( "GROUPS" );
+		CHECK( groups != NULL );
+		if (!groups) continue;
+		CHECK( groups->GetTotalRows() > 10 );
+		CHECK( book.GetTotalWorkSheets() > 10 );
+		CHECK( book.GetWorksheet( "Fork EPS Nominal" ) != NULL );
+		CHECK( book.GetWorksheet( "Fork Approach Landing" ) != NULL );
+	}
+	CHECK( workbookCount == 10 );
 }
 
 // Automated clicks must leave a press visible for one simulation step even after a time jump.
@@ -5320,6 +5360,8 @@ static const TestCase TESTS[] = {
 		{"alarm_time_acceleration_edges", test_alarm_time_acceleration_edges},
 		{"cctv_monitor_brightness_power", test_cctv_monitor_brightness_power},
 		{"vcai_preserves_click_edges", test_vcai_preserves_click_edges},
+		{"checklist_workbooks_load", test_checklist_workbooks_load},
+		{"checklist_state_matches_only_known_target", test_checklist_state_matches_only_known_target},
 		{"lateral_aerodynamic_units", test_lateral_aerodynamic_units},
 		{"mdms_are_powered_by_two_main_buses", test_mdms_are_powered_by_two_main_buses},
 		{"mdm_loads_follow_their_buses", test_mdm_loads_follow_their_buses},

@@ -73,6 +73,21 @@
     <ClCompile Include="VCAI.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="checklist\BasicExcelVC6.cpp">
+      <Filter>Source Files\checklist</Filter>
+    </ClCompile>
+    <ClCompile Include="checklist\ChecklistConnector.cpp">
+      <Filter>Source Files\checklist</Filter>
+    </ClCompile>
+    <ClCompile Include="checklist\ChecklistController.cpp">
+      <Filter>Source Files\checklist</Filter>
+    </ClCompile>
+    <ClCompile Include="checklist\checklistControllerHelpers.cpp">
+      <Filter>Source Files\checklist</Filter>
+    </ClCompile>
+    <ClCompile Include="checklist\ChecklistMFD.cpp">
+      <Filter>Source Files\checklist</Filter>
+    </ClCompile>
     <ClCompile Include="Atlantis.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -920,6 +935,21 @@
     </ClInclude>
     <ClInclude Include="VCAI.h">
       <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="checklist\BasicExcelVC6.hpp">
+      <Filter>Header Files\checklist</Filter>
+    </ClInclude>
+    <ClInclude Include="checklist\ChecklistConnector.h">
+      <Filter>Header Files\checklist</Filter>
+    </ClInclude>
+    <ClInclude Include="checklist\ChecklistController.h">
+      <Filter>Header Files\checklist</Filter>
+    </ClInclude>
+    <ClInclude Include="checklist\ChecklistState.h">
+      <Filter>Header Files\checklist</Filter>
+    </ClInclude>
+    <ClInclude Include="checklist\ChecklistMFD.h">
+      <Filter>Header Files\checklist</Filter>
     </ClInclude>
     <ClInclude Include="Atlantis.h">
       <Filter>Header Files</Filter>

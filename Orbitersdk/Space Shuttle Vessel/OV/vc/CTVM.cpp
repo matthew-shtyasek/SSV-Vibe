@@ -54,6 +54,7 @@ namespace vc
 	static oapi::Pen* skpThinLightGreenPen = NULL;
 	static oapi::Font* skpFontData = NULL;
 	static oapi::Font* skpFontMenu = NULL;
+	static unsigned int graphicUsers = 0;
 
 
 	CTVM::CTVM( unsigned short id, Atlantis* _sts, const string& _ident ):AtlantisVCComponent( _sts, _ident ),
@@ -73,7 +74,9 @@ namespace vc
 			if (!skpFontData)
 				if (!(skpFontData = oapiCreateFontEx( 34, "Sans", 14, FW_BOLD, FontStyle::FONT_NORMAL, 0.0f ))) throw std::exception( "oapiCreateFontEx() failed" );
 			if (!skpFontMenu)
-				if (!(skpFontMenu = oapiCreateFontEx( 17, "Sans", 7, FW_BOLD, FontStyle::FONT_NORMAL, 0.0f ))) throw std::exception( "oapiCreateFontEx() failed" );}
+				if (!(skpFontMenu = oapiCreateFontEx( 17, "Sans", 7, FW_BOLD, FontStyle::FONT_NORMAL, 0.0f ))) throw std::exception( "oapiCreateFontEx() failed" );
+			++graphicUsers;
+		}
 		else
 		{
 			hSurf = NULL;
@@ -83,25 +86,28 @@ namespace vc
 
 	CTVM::~CTVM( void )
 	{
-		if (skpThickLightGreenPen)
+		if (hSurf && --graphicUsers == 0)
 		{
-			oapiReleasePen( skpThickLightGreenPen );
-			skpThickLightGreenPen = NULL;
-		}
-		if (skpThinLightGreenPen)
-		{
-			oapiReleasePen( skpThinLightGreenPen );
-			skpThinLightGreenPen = NULL;
-		}
-		if (skpFontData)
-		{
-			oapiReleaseFont( skpFontData );
-			skpFontData = NULL;
-		}
-		if (skpFontMenu)
-		{
-			oapiReleaseFont( skpFontMenu );
-			skpFontMenu = NULL;
+			if (skpThickLightGreenPen)
+			{
+				oapiReleasePen( skpThickLightGreenPen );
+				skpThickLightGreenPen = NULL;
+			}
+			if (skpThinLightGreenPen)
+			{
+				oapiReleasePen( skpThinLightGreenPen );
+				skpThinLightGreenPen = NULL;
+			}
+			if (skpFontData)
+			{
+				oapiReleaseFont( skpFontData );
+				skpFontData = NULL;
+			}
+			if (skpFontMenu)
+			{
+				oapiReleaseFont( skpFontMenu );
+				skpFontMenu = NULL;
+			}
 		}
 
 		if (pPower) delete pPower;

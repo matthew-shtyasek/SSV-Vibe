@@ -336,6 +336,11 @@
     <ClCompile Include="APU.cpp" />
     <ClCompile Include="RCSFeed.cpp" />
     <ClCompile Include="VCAI.cpp" />
+    <ClCompile Include="checklist\BasicExcelVC6.cpp" />
+    <ClCompile Include="checklist\ChecklistConnector.cpp" />
+    <ClCompile Include="checklist\ChecklistController.cpp" />
+    <ClCompile Include="checklist\checklistControllerHelpers.cpp" />
+    <ClCompile Include="checklist\ChecklistMFD.cpp" />
     <ClCompile Include="Atlantis.cpp" />
     <ClCompile Include="HandControllers.cpp" />
     <ClCompile Include="AtlantisSubsystem.cpp" />
@@ -698,6 +703,11 @@
     <ClInclude Include="RCSFeed.h" />
     <ClInclude Include="RCSValves.h" />
     <ClInclude Include="VCAI.h" />
+    <ClInclude Include="checklist\BasicExcelVC6.hpp" />
+    <ClInclude Include="checklist\ChecklistConnector.h" />
+    <ClInclude Include="checklist\ChecklistController.h" />
+    <ClInclude Include="checklist\ChecklistState.h" />
+    <ClInclude Include="checklist\ChecklistMFD.h" />
     <ClInclude Include="Atlantis.h" />
     <ClInclude Include="HandControllers.h" />
     <ClInclude Include="Atlantis_vc_defs.h" />

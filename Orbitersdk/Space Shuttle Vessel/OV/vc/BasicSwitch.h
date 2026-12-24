@@ -101,6 +101,8 @@ public:
 	void SetOrientation(bool bHorizontal);
 	unsigned short GetPosition( void ) const { return usCurrentPosition; }
 	unsigned short GetNumPositions( void ) const { return usNumPositions; }
+	UINT GetGroupIndex( void ) const { return grpIndex; }
+	const string& GetLabel( unsigned short pos ) const { return labels[pos]; }
 	bool IsHorizontal( void ) const { return bOrientation; }
 	/**
 	 * Fully spring loaded switch

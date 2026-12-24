@@ -195,6 +195,8 @@ typedef struct
 
 class AtlantisSubsystemDirector;
 class VCAI;
+class ChecklistController;
+class ChecklistConnector;
 namespace eps
 {
 	class PowerSystem;
@@ -334,6 +336,9 @@ const int RCS_R5R = 13;
 
 class Atlantis: public VESSEL4
 {
+	friend class ChecklistConnector;
+	ChecklistController* pChecklist = nullptr;
+	int checklistMfdID = -1;
 		VCAI* vcai = nullptr;
 	friend class vc::_7SegDisp_RCSOMS_PRPLT_QTY;
 	friend class Keyboard;
@@ -922,6 +927,7 @@ class Atlantis: public VESSEL4
 		void AddOrbiterVisual();
 		virtual DiscreteBundleManager* BundleManager() const;
 		mission::Mission* GetMissionData() const;
+		ChecklistController* GetChecklist( void ) const { return pChecklist; }
 		SSVOptions* GetOptions( void ) const;
 
 		/** @return identifier of the run of the mission (FlightLog.h): the one of the scenario, or, for a scenario that has none (a mission started from the menu, an old or a hand made one), a new one */

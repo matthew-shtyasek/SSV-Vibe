@@ -99,6 +99,9 @@ namespace vc
 		void SetWraparound(bool _allowWraparound);
 
 		void DefineVCAnimations(UINT vc_idx) override;
+		unsigned short GetPosition( void ) const { return usCurrentPosition; }
+		unsigned short GetNumPositions( void ) const { return usNumPositions; }
+		UINT GetGroupIndex( void ) const { return grpIndex; }
 		bool GetStateString(unsigned long ulBufferSize, char* pszBuffer) override;
 		bool OnParseLine(const char* line) override;
 		bool OnMouseEvent(int _event, float x, float y) override;
