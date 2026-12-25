@@ -434,8 +434,24 @@ void HandControllers::Impl::LoadConfig( int deviceindex )
 		// the stick axes (not the brakes, the speed brake or the throttle) rest at the center
 		c.checked = !((c.type == SUB_AXIS) && (input < RMS_CAPTURE) && (input != SBTC) && (input != BRAKE_LEFT) && (input != BRAKE_RIGHT));
 
-		conns[input].push_back( c );
-		count++;
+        if (c.type == SUB_AXIS && input <= RPTA)
+        {
+            int conflict = -1;
+            for (int other = RHC_PITCH; other <= RPTA; ++other)
+            {
+                if (other == input) continue;
+                if (std::any_of(conns[other].begin(), conns[other].end(), [&](const Connection& bound) {
+                    return bound.type == SUB_AXIS && bound.device == c.device && bound.id == c.id;
+                })) conflict = other;
+            }
+            if (conflict >= 0)
+            {
+                oapiWriteLogV("(SSV_OV) [WARNING] Hand controllers: %s ignored: axis already assigned to %s", INPUT_NAMES[input], INPUT_NAMES[conflict]);
+                continue;
+            }
+        }
+        conns[input].push_back(c);
+        count++;
 	}
 	oapiWriteLogV( "(SSV_OV) [INFO] Hand controllers: %d connection(s) for \"%s\" read from %s", count, name.c_str(), used.c_str() );
 	return;
@@ -1054,8 +1070,29 @@ bool HandControllers::LearnStep( int input )
 	c.deadzone = (type == SUB_AXIS) ? ctrlmath::DefaultDeadzone( INPUT_NAMES[input] ) : 0.0;
 	c.expo = 0.0;
 	c.center = 0.0;
-	impl->conns[input].clear();
-	impl->conns[input].push_back( c );
+    // Learning a flight axis transfers its exclusive assignment. Other axes
+    // and other devices retain their independent bindings.
+    if (type == SUB_AXIS && input <= RPTA)
+    {
+        for (int other = RHC_PITCH; other <= RPTA; ++other)
+        {
+            if (other == input) continue;
+            auto& bindings = impl->conns[other];
+            const auto before = bindings.size();
+            bindings.erase(std::remove_if(bindings.begin(), bindings.end(), [&](const Connection& bound) {
+                return bound.type == SUB_AXIS && bound.device == dev && bound.id == id;
+            }), bindings.end());
+            if (before != bindings.size())
+            {
+                impl->axisvalue[other] = 0.0;
+                impl->buttonvalue[other] = false;
+            }
+        }
+    }
+    impl->conns[input].clear();
+    impl->conns[input].push_back(c);
+    impl->axisvalue[input] = 0.0;
+    impl->buttonvalue[input] = false;
 	oapiWriteLogV( "(SSV_OV) [INFO] Hand controllers: %s assigned to Joystick%d %s", INPUT_NAMES[input], dev + 1, ctrlmath::FormatSubDevice( type, id ).c_str() );
 	return true;
 }

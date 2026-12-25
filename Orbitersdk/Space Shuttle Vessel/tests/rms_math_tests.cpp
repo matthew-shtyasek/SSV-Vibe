@@ -357,6 +357,18 @@ static void test_controller_axes( void )
 	CHECK_NEAR( ctrlmath::UnipolarFromAxis( -3.0 ), 0.0, 1e-12 );
 }
 
+static void test_controller_analog_rhc(void)
+{
+    bool analog = false;
+    CHECK_NEAR(ctrlmath::AdvanceRhcPosition(0.0, 0.7, 0.0, 0.01, analog), 0.7, 1e-12);
+    CHECK(analog);
+    CHECK_NEAR(ctrlmath::AdvanceRhcPosition(0.7, -0.3, 0.0, 0.01, analog), -0.3, 1e-12);
+    CHECK_NEAR(ctrlmath::AdvanceRhcPosition(-0.3, 0.0, 0.0, 0.01, analog), 0.0, 1e-12);
+    CHECK(!analog);
+    CHECK_NEAR(ctrlmath::AdvanceRhcPosition(0.0, 0.0, 1.0, 0.1, analog), 0.1, 1e-12);
+    CHECK_NEAR(ctrlmath::AdvanceRhcPosition(0.5, 0.0, 0.0, 0.1, analog), 0.4, 1e-12);
+}
+
 static void test_controller_pov( void )
 {
 	double h, v;
@@ -5730,6 +5742,7 @@ static const TestCase TESTS[] = {
 		{"celestial", test_celestial},
 		{"controller_axes", test_controller_axes},
 		{"controller_pov", test_controller_pov},
+        {"controller_analog_rhc", test_controller_analog_rhc},
 		{"controller_config", test_controller_config},
 		{"load_scale", test_load_scale},
 		{"safing_and_brakes", test_safing_and_brakes},

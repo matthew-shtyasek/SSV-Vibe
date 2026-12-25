@@ -5048,14 +5048,6 @@ double Atlantis::HCAxis( int input, double fallback ) const
 	return HCStick( input, v ) ? v : fallback;
 }
 
-void Atlantis::ApplyHCRotation( double& pitch, double& roll, double& yaw ) const
-{
-	pitch = HCAxis( HandControllers::RHC_PITCH, pitch );
-	roll = HCAxis( HandControllers::RHC_ROLL, roll );
-	yaw = HCAxis( HandControllers::RHC_YAW, yaw );
-	return;
-}
-
 void Atlantis::ApplyHCTranslation( short& x, short& y, short& z ) const
 {
 	// the THC of the orbiter is out of detent or not (the axis values are not used); a THC in detent leaves the keys
@@ -5218,6 +5210,15 @@ void Atlantis::UpdateControllers( double dt )
 	}
 	UpdateHCView();
 
+    // Orbiter exposes a single legacy joystick, without its physical axis
+    // identity. Once explicit flight bindings exist, use those as the sole
+    // analog source and retain keyboard fallback on every channel.
+    bool explicitFlightAxes = false;
+    if (pHC)
+        for (int input = HandControllers::RHC_PITCH; input <= HandControllers::THC_Z; ++input)
+            explicitFlightAxes |= pHC->HasInput(input);
+    const DWORD legacyDevice = explicitFlightAxes ? MANCTRL_KEYBOARD : MANCTRL_ANYDEVICE;
+
 	// RHC and THC input (RMS included)
 	UpdateRMSControl();
 	if (ControlRMS)
@@ -5245,7 +5246,7 @@ void Atlantis::UpdateControllers( double dt )
 		const float fine = rmsFineKey ? RMS_FINE_DEFLECTION : 1.0f;
 		const auto keyLevel = [&]( THGROUP_TYPE plus, THGROUP_TYPE minus ) -> double
 		{
-			return (fine * (GetManualControlLevel( plus, MANCTRL_ATTMODE, MANCTRL_KEYBOARD ) - GetManualControlLevel( minus, MANCTRL_ATTMODE, MANCTRL_KEYBOARD ))) + (GetManualControlLevel( plus, MANCTRL_ATTMODE, MANCTRL_JOYSTICK ) - GetManualControlLevel( minus, MANCTRL_ATTMODE, MANCTRL_JOYSTICK ));
+			return (fine * (GetManualControlLevel( plus, MANCTRL_ATTMODE, MANCTRL_KEYBOARD ) - GetManualControlLevel( minus, MANCTRL_ATTMODE, MANCTRL_KEYBOARD ))) + (explicitFlightAxes ? 0.0 : (GetManualControlLevel( plus, MANCTRL_ATTMODE, MANCTRL_JOYSTICK ) - GetManualControlLevel( minus, MANCTRL_ATTMODE, MANCTRL_JOYSTICK )));
 		};
 		const double keyPitch = GetManualControlLevel( THGROUP_ATT_PITCHUP, MANCTRL_ATTMODE, MANCTRL_KEYBOARD ) - GetManualControlLevel( THGROUP_ATT_PITCHDOWN, MANCTRL_ATTMODE, MANCTRL_KEYBOARD );
 		const double rhcpitch = HCAxis( HandControllers::RHC_PITCH, keyLevel( THGROUP_ATT_PITCHUP, THGROUP_ATT_PITCHDOWN ) );
@@ -5307,9 +5308,26 @@ void Atlantis::UpdateControllers( double dt )
 			RMS_THCInput[i].ResetLine();
 		}
 
-		double pitch;
-		double roll;
-		double yaw;
+        auto updateRhc = [&](double* position, bool* fromAnalog, bool occupied)
+        {
+            const int inputs[] = {HandControllers::RHC_PITCH, HandControllers::RHC_ROLL, HandControllers::RHC_YAW};
+            const THGROUP_TYPE positive[] = {THGROUP_ATT_PITCHUP, THGROUP_ATT_BANKRIGHT, THGROUP_ATT_YAWRIGHT};
+            const THGROUP_TYPE negative[] = {THGROUP_ATT_PITCHDOWN, THGROUP_ATT_BANKLEFT, THGROUP_ATT_YAWLEFT};
+            for (int axis = 0; axis < 3; ++axis)
+            {
+                double analog = 0.0, keyboard = 0.0;
+                if (occupied)
+                {
+                    keyboard = GetManualControlLevel(positive[axis], attrot, MANCTRL_KEYBOARD) - GetManualControlLevel(negative[axis], attrot, MANCTRL_KEYBOARD);
+                    if (explicitFlightAxes)
+                    {
+                        if (pHC->HasInput(inputs[axis])) analog = pHC->GetAxis(inputs[axis]);
+                    }
+                    else analog = GetManualControlLevel(positive[axis], attrot, MANCTRL_JOYSTICK) - GetManualControlLevel(negative[axis], attrot, MANCTRL_JOYSTICK);
+                }
+                position[axis] = ctrlmath::AdvanceRhcPosition(position[axis], analog, keyboard, options->RHCRate() * dt, fromAnalog[axis]);
+            }
+        };
 		bool inOV = oapiGetFocusInterface() == this;
 		// in an external view nobody sits in a seat: the keys and the controllers work like the ones of the commander, whatever station was the last
 		const bool externalView = !oapiCameraInternal();
@@ -5318,10 +5336,6 @@ void Atlantis::UpdateControllers( double dt )
 		if (inOV && ((VCMode == VC_CDR) || externalView))
 		{
 			// user is "here", use input
-			pitch = GetManualControlLevel( THGROUP_ATT_PITCHUP, attrot, MANCTRL_ANYDEVICE ) - GetManualControlLevel( THGROUP_ATT_PITCHDOWN, attrot, MANCTRL_ANYDEVICE );
-			roll = GetManualControlLevel( THGROUP_ATT_BANKRIGHT, attrot, MANCTRL_ANYDEVICE ) - GetManualControlLevel( THGROUP_ATT_BANKLEFT, attrot, MANCTRL_ANYDEVICE );
-			yaw = GetManualControlLevel( THGROUP_ATT_YAWRIGHT, attrot, MANCTRL_ANYDEVICE ) - GetManualControlLevel( THGROUP_ATT_YAWLEFT, attrot, MANCTRL_ANYDEVICE );
-			ApplyHCRotation( pitch, roll, yaw );
 
 			if (GetAttitudeMode() == RCS_ROT)
 			{
@@ -5341,16 +5355,16 @@ void Atlantis::UpdateControllers( double dt )
 			else
 			{
 				// use numpad keys
-				if (GetManualControlLevel( THGROUP_ATT_BACK, attlin, MANCTRL_ANYDEVICE ) != 0.0) LeftTHC[0] = 1;
-				else if (GetManualControlLevel( THGROUP_ATT_FORWARD, attlin, MANCTRL_ANYDEVICE ) != 0.0) LeftTHC[0] = -1;
+				if (GetManualControlLevel( THGROUP_ATT_BACK, attlin, legacyDevice ) != 0.0) LeftTHC[0] = 1;
+				else if (GetManualControlLevel( THGROUP_ATT_FORWARD, attlin, legacyDevice ) != 0.0) LeftTHC[0] = -1;
 				else LeftTHC[0] = 0;
 
-				if (GetManualControlLevel( THGROUP_ATT_RIGHT, attlin, MANCTRL_ANYDEVICE ) != 0.0) LeftTHC[1] = 1;
-				else if (GetManualControlLevel( THGROUP_ATT_LEFT, attlin, MANCTRL_ANYDEVICE ) != 0.0) LeftTHC[1] = -1;
+				if (GetManualControlLevel( THGROUP_ATT_RIGHT, attlin, legacyDevice ) != 0.0) LeftTHC[1] = 1;
+				else if (GetManualControlLevel( THGROUP_ATT_LEFT, attlin, legacyDevice ) != 0.0) LeftTHC[1] = -1;
 				else LeftTHC[1] = 0;
 
-				if (GetManualControlLevel( THGROUP_ATT_UP, attlin, MANCTRL_ANYDEVICE ) != 0.0) LeftTHC[2] = 1;
-				else if (GetManualControlLevel( THGROUP_ATT_DOWN, attlin, MANCTRL_ANYDEVICE ) != 0.0) LeftTHC[2] = -1;
+				if (GetManualControlLevel( THGROUP_ATT_UP, attlin, legacyDevice ) != 0.0) LeftTHC[2] = 1;
+				else if (GetManualControlLevel( THGROUP_ATT_DOWN, attlin, legacyDevice ) != 0.0) LeftTHC[2] = -1;
 				else LeftTHC[2] = 0;
 			}
 
@@ -5367,9 +5381,6 @@ void Atlantis::UpdateControllers( double dt )
 		else
 		{
 			// empty seat, no input
-			pitch = 0.0;
-			roll = 0.0;
-			yaw = 0.0;
 
 			LeftRHCTrim[0] = 0;
 			LeftRHCTrim[1] = 0;
@@ -5378,45 +5389,12 @@ void Atlantis::UpdateControllers( double dt )
 			LeftTHC[1] = 0;
 			LeftTHC[2] = 0;
 		}
-		if (pitch > LeftRHC[0])
-		{
-			LeftRHC[0] += options->RHCRate() * dt;
-			if (LeftRHC[0] > pitch) LeftRHC[0] = pitch;
-		}
-		else if (pitch < LeftRHC[0])
-		{
-			LeftRHC[0] -= options->RHCRate() * dt;
-			if (LeftRHC[0] < pitch) LeftRHC[0] = pitch;
-		}
-		if (roll > LeftRHC[1])
-		{
-			LeftRHC[1] += options->RHCRate() * dt;
-			if (LeftRHC[1] > roll) LeftRHC[1] = roll;
-		}
-		else if (roll < LeftRHC[1])
-		{
-			LeftRHC[1] -= options->RHCRate() * dt;
-			if (LeftRHC[1] < roll) LeftRHC[1] = roll;
-		}
-		if (yaw > LeftRHC[2])
-		{
-			LeftRHC[2] += options->RHCRate() * dt;
-			if (LeftRHC[2] > yaw) LeftRHC[2] = yaw;
-		}
-		else if (yaw < LeftRHC[2])
-		{
-			LeftRHC[2] -= options->RHCRate() * dt;
-			if (LeftRHC[2] < yaw) LeftRHC[2] = yaw;
-		}
+		updateRhc(LeftRHC, rhcAnalog[0], inOV && ((VCMode == VC_CDR) || externalView));
 
 		// right RHC
 		if (inOV && (VCMode == VC_PLT) && !externalView)
 		{
 			// user is "here", use input
-			pitch = GetManualControlLevel( THGROUP_ATT_PITCHUP, attrot, MANCTRL_ANYDEVICE ) - GetManualControlLevel( THGROUP_ATT_PITCHDOWN, attrot, MANCTRL_ANYDEVICE );
-			roll = GetManualControlLevel( THGROUP_ATT_BANKRIGHT, attrot, MANCTRL_ANYDEVICE ) - GetManualControlLevel( THGROUP_ATT_BANKLEFT, attrot, MANCTRL_ANYDEVICE );
-			yaw = GetManualControlLevel( THGROUP_ATT_YAWRIGHT, attrot, MANCTRL_ANYDEVICE ) - GetManualControlLevel( THGROUP_ATT_YAWLEFT, attrot, MANCTRL_ANYDEVICE );
-			ApplyHCRotation( pitch, roll, yaw );
 
 			if (RHC_TrimUp) RightRHCTrim[0] = 1;
 			else if (RHC_TrimDown) RightRHCTrim[0] = -1;
@@ -5429,52 +5407,16 @@ void Atlantis::UpdateControllers( double dt )
 		else
 		{
 			// empty seat, no input
-			pitch = 0.0;
-			roll = 0.0;
-			yaw = 0.0;
 
 			RightRHCTrim[0] = 0;
 			RightRHCTrim[1] = 0;
 		}
-		if (pitch > RightRHC[0])
-		{
-			RightRHC[0] += options->RHCRate() * dt;
-			if (RightRHC[0] > pitch) RightRHC[0] = pitch;
-		}
-		else if (pitch < RightRHC[0])
-		{
-			RightRHC[0] -= options->RHCRate() * dt;
-			if (RightRHC[0] < pitch) RightRHC[0] = pitch;
-		}
-		if (roll > RightRHC[1])
-		{
-			RightRHC[1] += options->RHCRate() * dt;
-			if (RightRHC[1] > roll) RightRHC[1] = roll;
-		}
-		else if (roll < RightRHC[1])
-		{
-			RightRHC[1] -= options->RHCRate() * dt;
-			if (RightRHC[1] < roll) RightRHC[1] = roll;
-		}
-		if (yaw > RightRHC[2])
-		{
-			RightRHC[2] += options->RHCRate() * dt;
-			if (RightRHC[2] > yaw) RightRHC[2] = yaw;
-		}
-		else if (yaw < RightRHC[2])
-		{
-			RightRHC[2] -= options->RHCRate() * dt;
-			if (RightRHC[2] < yaw) RightRHC[2] = yaw;
-		}
+		updateRhc(RightRHC, rhcAnalog[1], inOV && (VCMode == VC_PLT) && !externalView);
 
 		// aft RHC & THC
 		if (inOV && ((VCMode == VC_AFTPILOT) || (VCMode == VC_DOCKCAM)) && !externalView)
 		{
 			// user is "here", use input
-			pitch = GetManualControlLevel( THGROUP_ATT_PITCHUP, attrot, MANCTRL_ANYDEVICE ) - GetManualControlLevel( THGROUP_ATT_PITCHDOWN, attrot, MANCTRL_ANYDEVICE );
-			roll = GetManualControlLevel( THGROUP_ATT_BANKRIGHT, attrot, MANCTRL_ANYDEVICE ) - GetManualControlLevel( THGROUP_ATT_BANKLEFT, attrot, MANCTRL_ANYDEVICE );
-			yaw = GetManualControlLevel( THGROUP_ATT_YAWRIGHT, attrot, MANCTRL_ANYDEVICE ) - GetManualControlLevel( THGROUP_ATT_YAWLEFT, attrot, MANCTRL_ANYDEVICE );
-			ApplyHCRotation( pitch, roll, yaw );
 
 			// connections below are due to physical orientation of aft THC
 			if (GetAttitudeMode() == RCS_ROT)
@@ -5495,16 +5437,16 @@ void Atlantis::UpdateControllers( double dt )
 			else
 			{
 				// use numpad keys
-				if (GetManualControlLevel( THGROUP_ATT_BACK, attlin, MANCTRL_ANYDEVICE ) != 0.0) AftTHC[0] = 1;
-				else if (GetManualControlLevel( THGROUP_ATT_FORWARD, attlin, MANCTRL_ANYDEVICE ) != 0.0) AftTHC[0] = -1;
+				if (GetManualControlLevel( THGROUP_ATT_BACK, attlin, legacyDevice ) != 0.0) AftTHC[0] = 1;
+				else if (GetManualControlLevel( THGROUP_ATT_FORWARD, attlin, legacyDevice ) != 0.0) AftTHC[0] = -1;
 				else AftTHC[0] = 0;
 
-				if (GetManualControlLevel( THGROUP_ATT_UP, attlin, MANCTRL_ANYDEVICE ) != 0.0) AftTHC[1] = 1;
-				else if (GetManualControlLevel( THGROUP_ATT_DOWN, attlin, MANCTRL_ANYDEVICE ) != 0.0) AftTHC[1] = -1;
+				if (GetManualControlLevel( THGROUP_ATT_UP, attlin, legacyDevice ) != 0.0) AftTHC[1] = 1;
+				else if (GetManualControlLevel( THGROUP_ATT_DOWN, attlin, legacyDevice ) != 0.0) AftTHC[1] = -1;
 				else AftTHC[1] = 0;
 
-				if (GetManualControlLevel( THGROUP_ATT_LEFT, attlin, MANCTRL_ANYDEVICE ) != 0.0) AftTHC[2] = 1;
-				else if (GetManualControlLevel( THGROUP_ATT_RIGHT, attlin, MANCTRL_ANYDEVICE ) != 0.0) AftTHC[2] = -1;
+				if (GetManualControlLevel( THGROUP_ATT_LEFT, attlin, legacyDevice ) != 0.0) AftTHC[2] = 1;
+				else if (GetManualControlLevel( THGROUP_ATT_RIGHT, attlin, legacyDevice ) != 0.0) AftTHC[2] = -1;
 				else AftTHC[2] = 0;
 			}
 
@@ -5516,44 +5458,12 @@ void Atlantis::UpdateControllers( double dt )
 		else
 		{
 			// empty seat, no input
-			pitch = 0.0;
-			roll = 0.0;
-			yaw = 0.0;
 
 			AftTHC[0] = 0;
 			AftTHC[1] = 0;
 			AftTHC[2] = 0;
 		}
-		if (pitch > AftRHC[0])
-		{
-			AftRHC[0] += options->RHCRate() * dt;
-			if (AftRHC[0] > pitch) AftRHC[0] = pitch;
-		}
-		else if (pitch < AftRHC[0])
-		{
-			AftRHC[0] -= options->RHCRate() * dt;
-			if (AftRHC[0] < pitch) AftRHC[0] = pitch;
-		}
-		if (roll > AftRHC[1])
-		{
-			AftRHC[1] += options->RHCRate() * dt;
-			if (AftRHC[1] > roll) AftRHC[1] = roll;
-		}
-		else if (roll < AftRHC[1])
-		{
-			AftRHC[1] -= options->RHCRate() * dt;
-			if (AftRHC[1] < roll) AftRHC[1] = roll;
-		}
-		if (yaw > AftRHC[2])
-		{
-			AftRHC[2] += options->RHCRate() * dt;
-			if (AftRHC[2] > yaw) AftRHC[2] = yaw;
-		}
-		else if (yaw < AftRHC[2])
-		{
-			AftRHC[2] -= options->RHCRate() * dt;
-			if (AftRHC[2] < yaw) AftRHC[2] = yaw;
-		}
+		updateRhc(AftRHC, rhcAnalog[2], inOV && ((VCMode == VC_AFTPILOT) || (VCMode == VC_DOCKCAM)) && !externalView);
 	}
 
 	// RPTA input

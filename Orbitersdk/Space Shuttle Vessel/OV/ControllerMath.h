@@ -43,6 +43,25 @@ namespace ctrlmath
 		return (std::max)( -1.0, (std::min)( 1.0, v ) );
 	}
 
+    // Analog axes follow the commanded position immediately, including return
+    // to detent. A keyboard deflection retains its configured rate of movement.
+    inline double AdvanceRhcPosition(double previous, double analog, double keyboard,
+        double maxStep, bool& wasAnalog)
+    {
+        if (analog != 0.0)
+        {
+            wasAnalog = true;
+            return Clamp(analog);
+        }
+        if (keyboard == 0.0 && wasAnalog)
+        {
+            wasAnalog = false;
+            return 0.0;
+        }
+        wasAnalog = false;
+        return previous + (std::max)(-maxStep, (std::min)(maxStep, keyboard - previous));
+    }
+
 	/**
 	 * Value of an axis of a game controller after the center, the direction, the dead zone and the response curve.
 	 * @param raw value of the axis as read by DirectInput (-1000 to +1000)

@@ -647,6 +647,7 @@ class Atlantis: public VESSEL4
 
 		// controller positions (+-1 = full deflection)
 		double LeftRHC[3];// pitch, roll, yaw
+		bool rhcAnalog[3][3] = {}; // last source per seat and axis
 		double RightRHC[3];// pitch, roll, yaw
 		double AftRHC[3];// pitch, roll, yaw
 		short LeftRHCTrim[2];// pitch, roll
@@ -783,7 +784,6 @@ class Atlantis: public VESSEL4
 		NOTEHANDLE hcNote = NULL;
 		double hcNoteT = 0.0;
 		bool hcView = false;
-		void ApplyHCRotation( double& pitch, double& roll, double& yaw ) const;
 		void ApplyHCTranslation( short& x, short& y, short& z ) const;
 
 		// recording of VC mouse events (continuous events are recorded every 0.1 s)
