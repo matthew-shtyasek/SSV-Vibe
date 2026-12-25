@@ -28,6 +28,7 @@
   **************************************************************************/
 #include "ChecklistController.h"
 #include "ChecklistState.h"
+#include <StepProfiler.h>
 #include "BasicExcelVC6.hpp"
 #include "../Atlantis.h"
 #include "../ParameterValues.h"
@@ -289,6 +290,11 @@ bool ChecklistController::init( const char *checkFile )
 		initCalled = false;
 		return false;
 	}
+	// Parse every worksheet once during scenario initialization. Spawning or
+	// previewing a procedure only copies the prepared immutable item definitions.
+	preparedItems.resize( groups.size() );
+	for (const auto& group : groups)
+		ChecklistContainer::initSet( group, preparedItems[group.group], *this );
 	return true;
 }
 
@@ -488,6 +494,8 @@ bool ChecklistController::init( bool input )
 	complete = true;
 	flashing = false;
 	lastMissionTime = CHECKLIST_NO_TIME;
+	lastScheduleClock = CHECKLIST_NO_TIME;
+	lastScheduleMet = CHECKLIST_NO_TIME;
 	lastItemTime = CHECKLIST_NO_TIME;
 	autoexecute = false;
 	autoexecuteSlow = false;
@@ -740,12 +748,14 @@ void ChecklistController::timestep( double missiontime, ChecklistEvents eventCon
 	{
 		if (groups[i].autoSelect && !groups[i].called)
 		{
-			if (groups[i].checkExec( lastMissionTime, eventController ))
+			if (groups[i].checkExec( lastMissionTime, eventController, lastScheduleClock, lastScheduleMet ))
 			{
 				spawnCheck( i, false, true );
 			}
 		}
 	}
+	lastScheduleClock = lastMissionTime;
+	lastScheduleMet = eventController.metValid ? eventController.met : CHECKLIST_NO_TIME;
 }
 
 void ChecklistController::fireEvent( RelativeEvent ev )
@@ -756,11 +766,12 @@ void ChecklistController::fireEvent( RelativeEvent ev )
 	oapiWriteLogV( "(SSV_OV) [INFO] Checklist: event %s at checklist clock %.1f s", eventName( ev ), clock );
 }
 
-void ChecklistController::vesselStep( double simdt )
+void ChecklistController::vesselStep( double simdt, StepProfiler* profile, double simt )
 {
 	if (!sts) return;
 
 	clock += simdt;
+	StepProfiler::Scope eventTiming( profile, "checklist_events", "pre", simt );
 
 	// first step of a scenario with no saved checklist events
 	if (events.eventTime[SCENARIO_START] == CHECKLIST_NO_TIME) fireEvent( SCENARIO_START );
@@ -804,11 +815,20 @@ void ChecklistController::vesselStep( double simdt )
 
 	if (status == STATE_ORBITER)
 	{
+		const unsigned int mm = sts->GetGPCMajorMode();
+		if (mm == 104) fireEvent( OMS1_MODE );
+		if (mm == 105)
+		{
+			fireEvent( OMS2_MODE );
+			if (conn.OmsBurnCompleted()) fireEvent( OMS2_COMPLETE );
+		}
 		bool onGround = sts->GroundContact();
 		if (!onGround) wasAirborne = true;
 		else if (wasAirborne) fireEvent( TOUCHDOWN );
 	}
 
+	eventTiming.Finish();
+	StepProfiler::Scope holdTiming( profile, "checklist_hold", "pre", simt );
 	// --- held (spring-loaded) steps ---------------------------------------
 	// checked every time step, as the switch is only there while it's held
 	conn.UpdateHold();
@@ -827,11 +847,58 @@ void ChecklistController::vesselStep( double simdt )
 	}
 	else conn.ClearHoldLatch();
 
+	holdTiming.Finish();
+	StepProfiler::Scope procedureTiming( profile, "checklist_procedures", "pre", simt );
 	// --- run the checklist -----------------------------------------------
 	timestep( clock, events );
+	procedureTiming.Finish();
 
+	StepProfiler::Scope markerTiming( profile, "checklist_marker", "pre", simt );
 	// --- VC marker on the flashing item ----------------------------------
 	conn.UpdateMarker();
+}
+
+bool ChecklistController::closeActive()
+{
+	if (active.program.group == -1) return false;
+	if (!active.set.empty()) active.sequence->setFlashing( &conn, false );
+	conn.ClearHoldLatch();
+	if (action.empty()) active = ChecklistContainer();
+	else
+	{
+		active = action.front();
+		action.pop_front();
+	}
+	waitForCompletion = active.program.group != -1 && !active.set.empty() && !active.sequence->checkIterate( &conn );
+	autoexecuteSlowDelay = (active.program.group != -1 && !active.set.empty()) ? active.sequence->getAutoexecuteSlowDelay( &conn ) : 0.0;
+	return true;
+}
+
+const ChecklistGroup* ChecklistController::nextScheduled( double& remaining, double& met ) const
+{
+	const ChecklistGroup* next = nullptr;
+	remaining = CHECKLIST_NO_TIME;
+	met = CHECKLIST_NO_TIME;
+	for (const auto& group : groups)
+	{
+		if (!group.autoSelect || group.called || group.relativeEvent == NO_TIME_DEF) continue;
+		double elapsed;
+		if (group.relativeEvent == MISSION_TIME && events.metValid) elapsed = events.met;
+		else if (!events.since( group.relativeEvent, clock, elapsed ))
+		{
+			if (!next) next = &group;
+			continue;
+		}
+		const double wait = group.time - elapsed;
+		if (wait < -group.deadline && !(group.relativeEvent >= OMS1_MODE && group.deadline == 0.0)) continue;
+		if (remaining == CHECKLIST_NO_TIME || wait < remaining)
+		{
+			next = &group;
+			remaining = wait;
+			met = events.metValid ? events.met + wait : CHECKLIST_NO_TIME;
+		}
+	}
+	return next;
 }
 
 char *ChecklistController::activeName()

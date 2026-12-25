@@ -30,6 +30,7 @@
 #include <AerodynamicLookupTables.h>
 
 #include <algorithm>
+#include <limits>
 #include <chrono>
 #include <cmath>
 #include <csignal>
@@ -1320,9 +1321,56 @@ static void test_checklist_workbooks_load( void )
 			}
 		}
 		CHECK( autoSystem == 11 );
-		CHECK( manualSystem == 19 );
+		const std::string mission = entry.path().stem().string();
+		const int expectedManual = (mission == "STS-1" || mission == "STS-3" || mission == "STS-8") ? 26 :
+			((mission == "STS-107" || mission == "STS-26R" || mission == "STS-76") ? 23 : (mission == "STS-126" ? 20 : 19));
+		CHECK( manualSystem == expectedManual );
 	}
 	CHECK( workbookCount == 10 );
+}
+
+static void test_checklist_mission_insertion_schedule( void )
+{
+	const double unknown = std::numeric_limits<double>::quiet_NaN();
+	CHECK( checklist::ScheduledWindowReached( 150.0, 90.0, 100.0, 10.0, false ) );
+	CHECK( !checklist::ScheduledWindowReached( 150.0, unknown, 100.0, 10.0, false ) );
+	CHECK( checklist::ScheduledWindowReached( 150.0, unknown, 100.0, 0.0, true ) );
+	CHECK( !checklist::ScheduledWindowReached( 99.0, 90.0, 100.0, 10.0, true ) );
+	CHECK( g_root != NULL );
+	if (!g_root) return;
+	for (const char* mission : { "STS-1", "STS-107", "STS-126" })
+	{
+		YExcel::BasicExcel book;
+		const auto path = std::filesystem::path( g_root ) / "Doc/SSV/Checklists" / (std::string( mission ) + ".xls");
+		CHECK( book.Load( path.string().c_str() ) );
+		auto* groups = book.GetWorksheet( "GROUPS" );
+		CHECK( groups != NULL );
+		if (!groups) continue;
+		bool oms1 = false, oms2 = false, post = false;
+		for (size_t row = 1; row < groups->GetTotalRows(); ++row)
+		{
+			const char* event = groups->Cell( row, 3 )->GetString();
+			const char* name = groups->Cell( row, 0 )->GetString();
+			if (!event || !name || groups->Cell( row, 5 )->GetInteger() == 0) continue;
+			oms1 |= strcmp( name, "OMS-1 Burn" ) == 0 && strcmp( event, "OMS1_MODE" ) == 0;
+			if (strcmp( name, "OMS-2 Burn" ) == 0 || strcmp( name, "OMS 2 Burn Setup" ) == 0)
+				oms2 |= strcmp( event, strcmp( mission, "STS-1" ) == 0 ? "OMS2_MODE" : "OMS1_MODE" ) == 0;
+			post |= strcmp( event, "OMS2_COMPLETE" ) == 0;
+		}
+		CHECK( oms1 == (strcmp( mission, "STS-1" ) == 0) );
+		CHECK( oms2 );
+		CHECK( post );
+		if (strcmp( mission, "STS-126" ))
+		{
+			auto* doors = book.GetWorksheet( "ET Umbilical Doors" );
+			CHECK( doors != NULL );
+			if (doors)
+			{
+				CHECK( strcmp( doors->Cell( 1, 8 )->GetString(), "R2:ET UMBILICAL DOOR MODE" ) == 0 );
+				CHECK( strcmp( doors->Cell( 1, 9 )->GetString(), "GPC/MAN" ) == 0 );
+			}
+		}
+	}
 }
 
 // A combined switch and equipment-indication item must wait for manual
@@ -5469,6 +5517,7 @@ static const TestCase TESTS[] = {
 		{"checklist_scenario_index_validation", test_checklist_scenario_index_validation},
 		{"checklist_system_indications", test_checklist_system_indications},
 		{"checklist_mixed_indications_manual", test_checklist_mixed_indications_manual},
+		{"checklist_mission_insertion_schedule", test_checklist_mission_insertion_schedule},
 		{"lateral_aerodynamic_units", test_lateral_aerodynamic_units},
 		{"mdms_are_powered_by_two_main_buses", test_mdms_are_powered_by_two_main_buses},
 		{"mdm_loads_follow_their_buses", test_mdm_loads_follow_their_buses},

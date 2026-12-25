@@ -1742,7 +1742,7 @@ void Atlantis::clbkPreStep( double simt, double simdt, double mjd )
 		pgAftStbd->OnPreStep( simt, simdt, mjd );
 		panelTiming.Finish();
 		StepProfiler::Scope checklistTiming( profile, "checklist", "pre", simt );
-		if (pChecklist && pChecklist->isInitialised()) pChecklist->vesselStep( simdt );
+		if (pChecklist && pChecklist->isInitialised()) pChecklist->vesselStep( simdt, profile, simt );
 		checklistTiming.Finish();
 		//double subTime = stSub.Stop();
 

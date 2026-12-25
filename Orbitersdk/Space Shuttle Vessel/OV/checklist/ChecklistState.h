@@ -61,6 +61,12 @@ namespace checklist
 		return std::isfinite( speed ) && speed >= apumodel::UNDERSPEED_PCT && speed <= apumodel::OVERSPEED_PCT && !failed;
 	}
 
+	inline bool ScheduledWindowReached( double elapsed, double previousElapsed, double start, double deadline, bool persistent )
+	{
+		return elapsed >= start && (persistent || elapsed - start <= deadline ||
+			(std::isfinite( previousElapsed ) && previousElapsed < start));
+	}
+
 	inline bool PositionMatches( int actual, const char* label, int target, const char* targetLabel )
 	{
 		if (targetLabel && targetLabel[0])

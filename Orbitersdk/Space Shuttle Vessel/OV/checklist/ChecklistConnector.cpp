@@ -37,6 +37,7 @@
 #include "../ParameterValues.h"
 #include "../dps/SimpleGPCSystem.h"
 #include "../dps/Software/GNC/OrbitDAP.h"
+#include "../dps/Software/GNC/OMSBurnSoftware.h"
 #include "../vc/BasicSwitch.h"
 #include "../vc/BasicRotarySwitch.h"
 #include "../vc/CircuitBreaker.h"
@@ -47,6 +48,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <cmath>
+#include <MathSSV.h>
 
 
 namespace
@@ -85,10 +87,10 @@ namespace
 	const double HOLD_TIME = 1.0;// [s] how long auto execute holds a spring-loaded switch
 
 	const MATERIAL MARKER_MATERIAL = {
-		{1.0f, 0.85f, 0.1f, 0.45f},// diffuse (alpha = see-through)
-		{1.0f, 0.85f, 0.1f, 0.45f},// ambient
+		{1.0f, 0.85f, 0.1f, 0.18f},// diffuse (alpha = see-through)
+		{1.0f, 0.85f, 0.1f, 0.18f},// ambient
 		{0.0f, 0.0f, 0.0f, 1.0f},// specular
-		{1.0f, 0.75f, 0.0f, 1.0f},// emissive (glow, visible in the dark)
+		{1.0f, 0.75f, 0.0f, 0.18f},// emissive (glow, visible in the dark)
 		0.0f };
 
 	MESHHANDLE CreateMarkerMesh( void )
@@ -140,6 +142,7 @@ namespace
 			DWORD m = oapiAddMaterial( hMesh, &mat );
 			MESHGROUP *g = oapiMeshGroup( hMesh, (DWORD)0 );
 			if (g) g->MtrlIdx = m;
+			oapiSetMeshProperty( hMesh, MESHPROPERTY_MODULATEMATALPHA, 1 );
 		}
 		return hMesh;
 	}
@@ -526,6 +529,29 @@ const char* ChecklistConnector::GetSystemState( const char* name ) const
 
 bool ChecklistConnector::GetStateString( const char *n, char *buffer, unsigned long len )
 {
+	if (n && (!_stricmp( n, "SYS:OMS_GUIDANCE" ) || !_stricmp( n, "SYS:OMS_ORIENT" )))
+	{
+		if (!sts || !sts->pSimpleGPC) return false;
+		const auto* oms = dynamic_cast<const dps::OMSBurnSoftware*>( sts->pSimpleGPC->FindSoftware( "OMSBurnSoftware" ) );
+		const auto* dap = dynamic_cast<const dps::OrbitDAP*>( sts->pSimpleGPC->FindSoftware( "OrbitDAP" ) );
+		if (!oms || !dap) return false;
+		if (!oms->IsChecklistManeuverLoaded()) return sprintf_s( buffer, len, "MNVR NOT LOADED" ) >= 0;
+		const double ttig = oms->GetChecklistTimeToIgnition();
+		if (!_stricmp( n, "SYS:OMS_GUIDANCE" ))
+			return sprintf_s( buffer, len, "TTIG %+.0fs VGO %.1fft/s %s", ttig, oms->GetChecklistVgo(), oms->IsChecklistExecCommanded() ? "EXEC" : "NO EXEC" ) >= 0;
+		MATRIX3 localToGlobal;
+		sts->GetRotationMatrix( localToGlobal );
+		const MATRIX3 currentM50 = ConvertOrbitersimRotationMatrixToM50( localToGlobal );
+		const VECTOR3& burn = oms->GetBurnAttitude();
+		const MATRIX3 targetM50 = GetRotationMatrixYZX( _V( burn.z, burn.x, burn.y ) * RAD );
+		VECTOR3 axis;
+		const double error = CalcEulerAngle( GetRotationErrorMatrix( currentM50, targetM50 ), axis ) * DEG;
+		const double rate = dap->GetDAPRate();
+		if (!(rate > 0.0) || !std::isfinite( error )) return sprintf_s( buffer, len, "CHECK MNVR ATTITUDE" ) >= 0;
+		const double turn = error / rate; // lower bound, excludes acceleration and settling
+		return sprintf_s( buffer, len, "ERR %.1f MIN TURN %.0fs %s", error, turn, ttig <= turn + 15.0 ? "START NOW" : "" ) >= 0;
+	}
+
 	if (n && !_strnicmp( n, "SYS:", 4 ))
 	{
 		const char* state = GetSystemState( n );
@@ -668,6 +694,23 @@ bool ChecklistConnector::gotoChecklistItem( ChecklistItem *in )
 bool ChecklistConnector::undoChecklistItem()
 {
 	return ctrl ? ctrl->undoChecklistItem() : false;
+}
+
+bool ChecklistConnector::OmsBurnCompleted() const
+{
+	if (!sts || !sts->pSimpleGPC) return false;
+	const auto* oms = dynamic_cast<const dps::OMSBurnSoftware*>( sts->pSimpleGPC->FindSoftware( "OMSBurnSoftware" ) );
+	return oms && oms->IsChecklistBurnCompleted();
+}
+
+bool ChecklistConnector::CloseActive()
+{
+	return ctrl && ctrl->closeActive();
+}
+
+const ChecklistGroup* ChecklistConnector::NextScheduled( double& remaining, double& met ) const
+{
+	return ctrl ? ctrl->nextScheduled( remaining, met ) : nullptr;
 }
 
 char *ChecklistConnector::checklistName()

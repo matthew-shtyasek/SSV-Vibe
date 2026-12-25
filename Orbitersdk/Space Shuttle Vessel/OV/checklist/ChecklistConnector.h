@@ -124,6 +124,9 @@ public:
 	bool gotoChecklistItem(ChecklistItem *in);
 	bool undoChecklistItem();
 	char *checklistName();
+	bool CloseActive();
+	bool OmsBurnCompleted() const;
+	const ChecklistGroup* NextScheduled(double& remaining, double& met) const;
 	bool RetrieveChecklist(ChecklistContainer *);
 	bool GetChecklistFlashing();
 	void SetChecklistFlashing(bool f);

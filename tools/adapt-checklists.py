@@ -42,7 +42,7 @@ PROCEDURES = {
                            row('Review planned OMS insertion maneuver', 'GNC'),
                            row('Check orbit state and propellant quantities', 'DPS'),
                            row('Configure orbit systems per mission PDF', info='Reconfigure software/GPCs, payload bay doors and radiators, fuel cell purge and cabin as applicable.')],
-    'Fork OMS Maneuver': [row('Confirm maneuver type and mission target', 'GNC', info='Use the mission-specific OMS-1, OMS-2 or later burn plan; no generic TIG or DV is supplied.'),
+    'Fork OMS Maneuver': [row('Confirm maneuver type and mission target', 'GNC', info='Verify standard versus direct insertion. For direct insertion enter OPS 105 after ET separation; for standard insertion complete planned OMS-1 in OPS 104 before selecting OPS 105. Use the mission burn plan, no generic TIG or DV.'),
                           row('Verify loaded TIG, target and guidance', 'DPS'),
                           system('Confirm OMS configuration and DAP', 'DAP', 'DAP', '', 'Verify the mission-specific OMS selection, DAP and loaded burn data.'),
                           system('Monitor ignition, attitude and VGO', 'DPS', 'OMS_THRUST', '', 'Compare indicated actual engine thrust with the planned engine selection; check attitude and VGO.'),
@@ -147,12 +147,83 @@ def adapt(source, destination, panel_root):
             # cannot be completed merely by observing the switch position.
             text = str(sheet.cell_value(i, 0))
             info = str(sheet.cell_value(i, 7))
-            if sheet.cell_value(i, 10) and (re.search(r'\b(?:tb|talkback|ready lt)\b', text, re.I)
-                                           or re.search(r'\b(?:tb|talkback|check|verify|confirm)\b', info, re.I)):
+            if sheet.cell_value(i, 10) and (re.search(r'\b(?:tb|talkbacks?|ready lt)\b', text, re.I)
+                                           or re.search(r'\b(?:tb|talkbacks?|check|verify|confirm)\b', info, re.I)):
                 target.write(i, 10, 0)
                 indication_manual += 1
+    # Mission-specific insertion sequence. These are software mode events,
+    # not invented historical TIGs. The GNC solution supplies actual burn data.
+    names = {str(group.cell_value(i, 0)): i for i in range(1, group.nrows)}
+    schedule = {'OMS-1 Burn': 'OMS1_MODE', 'OMS-2 Burn': 'OMS2_MODE' if 'OMS-1 Burn' in names else 'OMS1_MODE',
+                'OMS 2 Burn Setup': 'OMS1_MODE', 'Post OMS 2': 'OMS2_COMPLETE'}
+    for name, event in schedule.items():
+        if name in names:
+            index = names[name]
+            for col, value in ((1, 0), (2, 0), (3, event), (5, 1)):
+                group_table.write(index, col, value)
+
+    for name in ('OMS-1 Burn', 'OMS-2 Burn'):
+        if name not in original.sheet_names():
+            continue
+        sheet = original.sheet_by_name(name)
+        target = book.get_sheet(original.sheet_names().index(name))
+        # Preserve the existing indices while replacing unsafe placeholders
+        # with an explicit verification of the loaded mission GNC solution.
+        for i in range(1, sheet.nrows):
+            text = str(sheet.cell_value(i, 0))
+            if text.startswith('ITEM 6 +'):
+                target.write(i, 0, 'Verify mission OMS trim on MNVR')
+                target.write(i, 7, 'Use the mission-specific trim and I-loads; compare with GNC and the mission procedure.')
+            elif text.startswith('ITEM 10 +'):
+                target.write(i, 0, 'Verify mission TIG on MNVR')
+                target.write(i, 7, 'Use the mission I-load target and planned TIG. Do not enter a generic time.')
+            elif text.startswith('ITEM 19 +'):
+                target.write(i, 0, 'Verify the mission PEG-4 or delta-V target')
+                target.write(i, 7, 'Verify targeting solution against the mission plan; do not use a generic delta-V estimate.')
+            elif text.startswith('ITEM 23 EXEC'):
+                target.write(i, 0, 'Verify loaded TIG and time remaining')
+                target.write(i, 7, 'Use INFO for live TIG time remaining and residual VGO. Start maneuver preparation early.')
+                target.write(i, 8, 'SYS:OMS_GUIDANCE')
+            elif text.startswith('MANEUVER manually'):
+                target.write(i, 7, 'Use INFO for actual attitude error and estimated turn time. Begin early; if turn time exceeds remaining TIG, reassess with mission guidance.')
+                target.write(i, 8, 'SYS:OMS_ORIENT')
+            elif 'TIG-15 s: EXEC' in text:
+                target.write(i, 7, 'Verify actual attitude, TIG and target; press EXEC at the time prescribed by mission procedure. Monitor actual ignition, VGO and cutoff on MNVR before engine safing.')
+                target.write(i, 8, 'SYS:OMS_GUIDANCE')
+            elif text.startswith('OMS ENG') and 'burn complete' in text:
+                target.write(i, 10, 0)
+                target.write(i, 7, 'Confirm actual cutoff, VGO and residual error before the switch action; then confirm switch position manually.')
+    if 'ET Umbilical Doors' in original.sheet_names():
+        sheet = original.sheet_by_name('ET Umbilical Doors')
+        target = book.get_sheet(original.sheet_names().index(sheet.name))
+        # The existing first row is a timing advisory. Preserve its index and
+        # require the MAN position before any of the manual door commands.
+        if sheet.nrows > 1 and 'If time allows' in str(sheet.cell_value(1, 0)):
+            target.write(1, 0, 'ET UMBILICAL DOOR MODE - GPC/MAN')
+            target.write(1, 7, 'If time allows before OMS-2, otherwise after OMS-2. Select GPC/MAN before manual door/latch commands; check actual talkbacks.')
+            target.write(1, 8, 'R2:ET UMBILICAL DOOR MODE')
+            target.write(1, 9, 'GPC/MAN')
+            target.write(1, 10, 1)
+    for name in ('APU Shutdown', 'APU HYD Shutdown'):
+        if name not in original.sheet_names():
+            continue
+        sheet = original.sheet_by_name(name)
+        target = book.get_sheet(original.sheet_names().index(name))
+        # Defer the call to the existing next procedure until actual shutdown
+        # indications and acknowledgment of normal alarms have been checked.
+        last = sheet.nrows - 1
+        next_group = sheet.cell_value(last, 11) if sheet.ncols > 11 else ''
+        if next_group:
+            target.write(last, 11, '')
+        additions = [system('Confirm actual APU rundown and pressure decay', 'DPS', 'APU_SPEED', '', 'Check APU speed and HYD pressure indications; follow any unexpected caution or warning.'),
+                     row('Acknowledge MASTER ALARM if required', 'F2/F4', info='After identifying the expected hydraulic shutdown warning, acknowledge the master alarm. Investigate active unexpected faults; do not suppress them.')]
+        additions[-1][11] = next_group
+        for i, item in enumerate(additions, sheet.nrows):
+            for col, value in enumerate(item):
+                target.write(i, col, value)
     for i, (name, items) in enumerate(PROCEDURES.items(), group.nrows):
-        for column, value in enumerate([name, 0, 0, '', 'SSV-VIBE', 0, 1, 0, '', 0]):
+        event = 'OMS2_COMPLETE' if name == 'Fork Post Insertion' and 'Post OMS 2' not in names else ('OMS1_MODE' if name == 'Fork OMS Maneuver' and not ({'OMS-2 Burn', 'OMS 2 Burn Setup'} & names.keys()) else '')
+        for column, value in enumerate([name, 0, 0, event, 'SSV-VIBE', int(bool(event)), 1, 0, '', 0]):
             group_table.write(i, column, value)
         page = book.add_sheet(name)
         for column, value in enumerate(headers):

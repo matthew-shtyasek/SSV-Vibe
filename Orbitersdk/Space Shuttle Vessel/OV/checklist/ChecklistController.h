@@ -54,6 +54,7 @@ namespace YExcel
 }
 
 class Atlantis;
+class StepProfiler;
 
 #define ChecklistControllerStartString "<checklist>"
 #define ChecklistControllerEndString "</checklist>"
@@ -100,6 +101,9 @@ enum RelativeEvent
 	ET_SEPARATION,				///< detected: configuration -> ORBITER
 	TOUCHDOWN,					///< detected: ground contact after being airborne in ORBITER configuration
 	SCENARIO_START,				///< the first time step of a scenario that has no checklist state saved yet
+	OMS1_MODE,
+	OMS2_MODE,
+	OMS2_COMPLETE,
 	NUM_CHECKLIST_EVENTS
 };
 
@@ -173,7 +177,7 @@ struct ChecklistGroup
 	void load(FILEHANDLE);
 	void save(FILEHANDLE);
 	/// Check whether this group should be loaded in this timestep
-	bool checkExec(double, ChecklistEvents &);
+	bool checkExec(double, ChecklistEvents &, double previousClock, double previousMet);
 
 	/// index defined at runtime.
 	int group;
@@ -285,7 +289,8 @@ struct ChecklistContainer
 	/// Controller clock when this checklist was started.
 	double startTime;
 private:
-	void initSet(const ChecklistGroup &, std::vector<ChecklistItem> &, ChecklistController &);
+	static void initSet(const ChecklistGroup &, std::vector<ChecklistItem> &, ChecklistController &);
+	friend class ChecklistController;
 };
 
 /// -------------------------------------------------------------
@@ -331,7 +336,7 @@ public:
 
 	/// Call every Atlantis::clbkPreStep (after MET is updated). Advances the
 	/// controller clock, detects events and runs the checklist.
-	void vesselStep(double simdt);
+	void vesselStep(double simdt, StepProfiler* profile = nullptr, double simt = 0.0);
 
 	/// Mark an event as having happened now (if not already set).
 	void fireEvent(RelativeEvent ev);
@@ -349,6 +354,8 @@ public:
 	void timestep(double missiontime, ChecklistEvents eventController);
 
 	char *activeName();
+	bool closeActive();
+	const ChecklistGroup* nextScheduled( double& remaining, double& met ) const;
 	bool retrieveChecklistContainer(ChecklistContainer *);
 	bool getFlashing() { return flashing; };
 	void setFlashing(bool f) { flashing = f; };
@@ -367,6 +374,8 @@ private:
 	std::deque<ChecklistContainer> action;
 	ChecklistContainer active;
 	double lastMissionTime;
+	double lastScheduleClock;
+	double lastScheduleMet;
 	bool init(bool);
 	bool autoexecute;
 	bool autoexecuteSlow;
@@ -395,6 +404,7 @@ private:
 protected:
 	YExcel::BasicExcel *file;
 	std::vector<ChecklistGroup> groups;
+	std::vector<std::vector<ChecklistItem>> preparedItems;
 
 public:
 	friend struct ChecklistContainer;

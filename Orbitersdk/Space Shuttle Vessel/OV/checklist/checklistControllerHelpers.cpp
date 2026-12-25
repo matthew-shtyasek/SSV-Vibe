@@ -32,6 +32,7 @@
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
+#include <limits>
 
 #pragma warning ( push )
 #pragma warning ( disable:4018 )
@@ -51,7 +52,10 @@ static const char *ChecklistEventNames[NUM_CHECKLIST_EVENTS] = {
 	"SRB_SEPARATION",
 	"ET_SEPARATION",
 	"TOUCHDOWN",
-	"SCENARIO_START"
+	"SCENARIO_START",
+	"OMS1_MODE",
+	"OMS2_MODE",
+	"OMS2_COMPLETE"
 };
 
 const char *eventName( RelativeEvent ev )
@@ -478,7 +482,7 @@ void ChecklistGroup::save( FILEHANDLE scn )
 	oapiWriteScenario_string( scn, ChecklistGroupEndString, "" );
 }
 
-bool ChecklistGroup::checkExec( double lastMissionTime, ChecklistEvents &eventController )
+bool ChecklistGroup::checkExec( double lastMissionTime, ChecklistEvents &eventController, double previousClock, double previousMet )
 {
 	double t = 0.0;
 	switch (relativeEvent)
@@ -494,7 +498,11 @@ bool ChecklistGroup::checkExec( double lastMissionTime, ChecklistEvents &eventCo
 			if (!eventController.since( relativeEvent, lastMissionTime, t )) return false;
 			break;
 	}
-	return (time <= t) && (t - time <= deadline);
+	double previous = std::numeric_limits<double>::quiet_NaN();
+	if (relativeEvent == MISSION_TIME && previousMet != CHECKLIST_NO_TIME) previous = previousMet;
+	else if (relativeEvent > NO_TIME_DEF && previousClock != CHECKLIST_NO_TIME)
+		eventController.since( relativeEvent, previousClock, previous );
+	return checklist::ScheduledWindowReached( t, previous, time, deadline, relativeEvent >= OMS1_MODE && deadline == 0.0 );
 }
 
 
@@ -511,7 +519,8 @@ ChecklistContainer::ChecklistContainer( const ChecklistGroup &inprogram, Checkli
 {
 	program = inprogram;
 	startTime = start;
-	initSet( inprogram, set, controller );
+	if (inprogram.group >= 0 && static_cast<size_t>(inprogram.group) < controller.preparedItems.size())
+		set = controller.preparedItems[inprogram.group];
 	sequence = set.begin();
 	// TODO: play program.soundFile (NASSP SoundLib); SSV sound would go here
 	if (!dontspawn)

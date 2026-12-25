@@ -207,6 +207,11 @@ public:
 	 * \param maneuverDV DeltaV of burn in ft/s
 	 */
 	void SetManeuverData(double maneuverTIG, const VECTOR3& maneuverDV);
+	bool IsChecklistBurnCompleted() const { return BurnCompleted; }
+	bool IsChecklistManeuverLoaded() const { return MnvrLoad; }
+	double GetChecklistTimeToIgnition() const { return tig - T_GMT; }
+	double GetChecklistVgo() const { return length( VGO_DISP ); }
+	bool IsChecklistExecCommanded() const { return EXEC_CMD; }
 	const VECTOR3& GetBurnAttitude() const { return BurnAtt; }// [deg], the current guidance solution loaded by MNVR
 
 	VECTOR3 GetAttitudeCommandErrors() const;

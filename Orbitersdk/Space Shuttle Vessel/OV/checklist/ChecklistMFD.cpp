@@ -111,8 +111,8 @@ void ChecklistMFD::DrawBackground( oapi::Sketchpad* skp )
 
 char *ChecklistMFD::ButtonLabel( int bt )
 {
-	static char *labelCHKLST[12] = {"NAV","","INFO","AUTO","","FLSH","PgUP","UP","BCK","GOTO","DN","PgDN"};
-	static char *labelCHKLSTActiveItem[12] = {"NAV","UNDO","INFO","AUTO","","FLSH","PgUP","UP","PRO","FAIL","DN","PgDN"};
+	static char *labelCHKLST[12] = {"NAV","","INFO","AUTO","CLOSE","FLSH","PgUP","UP","BCK","GOTO","DN","PgDN"};
+	static char *labelCHKLSTActiveItem[12] = {"NAV","UNDO","INFO","AUTO","CLOSE","FLSH","PgUP","UP","PRO","FAIL","DN","PgDN"};
 	static char *labelCHKLSTNAV[12] = {"BCK","","INFO","AUTO","","FLSH","PgUP","UP","SEL","REV","DN","PgDN"};
 	static char *labelCHKLSTREV[12] = {"NAV","","INFO","","","","PgUP","UP","","","DN","PgDN"};
 	static char *labelCHKLSTINFO[12] = {"BCK","","","","","","","","","","",""};
@@ -137,7 +137,7 @@ int ChecklistMFD::ButtonMenu( const MFDBUTTONMENU **menu ) const
 		{0,0,0},
 		{"More Information","About This Step",'N'},
 		{"Toggle AutoComplete",0,';'},
-		{"Toggle Automatic", "Checklist execution", 'E'},
+		{"Close active", "Return to queued procedure", 'E'},
 		{"Toggle Flashing",0,'L'},
 		{"Scroll Up","One Page",'['},
 		{"Scroll Up","One Line",'U'},
@@ -151,7 +151,7 @@ int ChecklistMFD::ButtonMenu( const MFDBUTTONMENU **menu ) const
 		{"Undo","Last Step",'B'},
 		{"More Information","About This Step",'N'},
 		{"Toggle AutoComplete",0,';'},
-		{"Toggle Automatic", "Checklist execution", 'E'},
+		{"Close active", "Return to queued procedure", 'E'},
 		{"Toggle Flashing",0,'L'},
 		{"Scroll Up","One Page",'['},
 		{"Scroll Up","One Line",'U'},
@@ -255,7 +255,7 @@ bool ChecklistMFD::ConsumeKeyBuffered( DWORD key )
 	if (screen == PROG_CHKLST)
 	{
 		// Another MFD or AUTO may have advanced the shared procedure after the last redraw.
-		if (key == OAPI_KEY_P || key == OAPI_KEY_F || key == OAPI_KEY_R || key == OAPI_KEY_B)
+		if (key == OAPI_KEY_P || key == OAPI_KEY_F || key == OAPI_KEY_R || key == OAPI_KEY_B || key == OAPI_KEY_E)
 		{
 			const auto* active = conn->GetChecklistItem( -1, 0 );
 			if (active && (active->group != displayedGroup || active->index != displayedIndex))
@@ -285,8 +285,10 @@ bool ChecklistMFD::ConsumeKeyBuffered( DWORD key )
 		}
 		if (key == OAPI_KEY_E)
 		{
-			conn->SetAutoExecute( !conn->GetAutoExecute() );
+			conn->CloseActive();
+			CurrentStep = 0;
 			InvalidateDisplay();
+			InvalidateButtons();
 			return true;
 		}
 		if (key == OAPI_KEY_SEMICOLON)
@@ -812,8 +814,29 @@ bool ChecklistMFD::Update( oapi::Sketchpad* skp )
 		{
 			skp->SetTextColor( RGB( 0, 255, 0 ) );
 			skp->SetTextAlign( oapi::Sketchpad::CENTER );
-			skp->Text( (int)(width * .5), (int)(height * .4), "(No active checklist)", 21 );
-			skp->Text( (int)(width * .5), (int)(height * .45), "NAV to select one", 17 );
+			double remaining, met;
+			const auto* next = conn->NextScheduled( remaining, met );
+			if (next)
+			{
+				char line[128];
+				skp->Text( (int)(width * .5), (int)(height * .35), "NEXT CHECKLIST", 14 );
+				skp->Text( (int)(width * .5), (int)(height * .42), next->name, (int)strlen( next->name ) );
+				if (remaining != CHECKLIST_NO_TIME)
+				{
+					if (met != CHECKLIST_NO_TIME)
+					{
+						const int seconds = static_cast<int>(fabs( met ));
+						sprintf_s( line, "%s %02d:%02d:%02d", met < 0.0 ? "T-" : "MET", seconds / 3600, (seconds / 60) % 60, seconds % 60 );
+						skp->Text( (int)(width * .5), (int)(height * .49), line, (int)strlen( line ) );
+					}
+					const int seconds = static_cast<int>(remaining > 0.0 ? remaining : 0.0);
+					sprintf_s( line, "WAIT %02d:%02d:%02d", seconds / 3600, (seconds / 60) % 60, seconds % 60 );
+				}
+				else sprintf_s( line, "WAIT %s", eventName( next->relativeEvent ) );
+				skp->Text( (int)(width * .5), (int)(height * .56), line, (int)strlen( line ) );
+			}
+			else skp->Text( (int)(width * .5), (int)(height * .4), "(No active checklist)", 21 );
+			skp->Text( (int)(width * .5), (int)(height * .64), "NAV to select one", 17 );
 		}
 	}
 	else if (screen == PROG_CHKLSTNAV)
