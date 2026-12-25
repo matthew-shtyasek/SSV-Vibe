@@ -619,6 +619,82 @@ namespace rcsjets
 		return (onShare < 0.0) ? 0.0 : ((onShare > 1.0) ? 1.0 : onShare);
 	}
 
+	/** Select simultaneous vernier commands using their actual union of jets.
+	 * Each signed axis entry is an existing flight RCS rotation group. The
+	 * requested rate bands are unchanged; once outside them, minimize the
+	 * predicted squared residual rate in units of those bands. A shared jet
+	 * delivers one impulse, even if requested by multiple axes.
+	 */
+	inline VECTOR3 ChooseVernierCommands( const uint64_t (&sets)[3][2], const Valve* valves, uint64_t excluded,
+		const VECTOR3& cg, const VECTOR3& inertia, double simdt, double reduction,
+		const VECTOR3& error, const VECTOR3& limits, const double* delayScale = nullptr, const double* thrustScale = nullptr )
+	{
+		const VECTOR3 zero = _V( 0.0, 0.0, 0.0 );
+		if (simdt <= 0.0 || reduction <= 0.0 || inertia.x <= 0.0 || inertia.y <= 0.0 || inertia.z <= 0.0 ||
+			limits.x <= 0.0 || limits.y <= 0.0 || limits.z <= 0.0) return zero;
+		if (fabs(error.x) <= limits.x && fabs(error.y) <= limits.y && fabs(error.z) <= limits.z) return zero;
+		uint64_t possible = 0;
+		for (int a = 0; a < 3; ++a) possible |= sets[a][0] | sets[a][1];
+		possible &= ~excluded;
+		VECTOR3 residual = zero, extra[COUNT];
+		for (int j = 0; j < COUNT; ++j)
+		{
+			extra[j] = zero;
+			if (excluded & Bit(j)) continue;
+			if (!(possible & Bit(j)) && (!valves || (!valves[j].open && !valves[j].commanded))) continue;
+			const VECTOR3 m = Moment( j, cg );
+			const double scale = DEG * simdt * (thrustScale ? thrustScale[j] : 1.0) / reduction;
+			const VECTOR3 rate = _V(-m.x/inertia.x, m.y/inertia.y, -m.z/inertia.z) * scale;
+			double offShare = 0.0, onShare = 1.0;
+			if (valves)
+			{
+				Valve off = valves[j], on = valves[j];
+				const double delay = delayScale ? delayScale[j] : 1.0;
+				const double onDelay = (Jets()[j].vernier ? VERNIER_DELAY_ON : PRIMARY_DELAY_ON) * delay;
+				const double offDelay = (Jets()[j].vernier ? VERNIER_DELAY_OFF : PRIMARY_DELAY_OFF) * delay;
+				offShare = StepValve(off, false, simdt, onDelay, offDelay);
+				onShare = StepValve(on, true, simdt, onDelay, offDelay);
+			}
+			residual = residual + rate * offShare;
+			extra[j] = rate * (onShare - offShare);
+		}
+		auto score = [&](const VECTOR3& impulse) {
+			const VECTOR3 e = error - impulse;
+			return (e.x/limits.x)*(e.x/limits.x) + (e.y/limits.y)*(e.y/limits.y) + (e.z/limits.z)*(e.z/limits.z);
+		};
+		VECTOR3 best = zero;
+		double bestScore = score(residual);
+		int bestJets = 0, bestAxes = 0;
+		for (int p = -1; p <= 1; ++p) for (int y = -1; y <= 1; ++y) for (int r = -1; r <= 1; ++r)
+		{
+			const int commands[3] = {p,y,r};
+			uint64_t mask = 0;
+			bool available = true;
+			int axes = 0;
+			for (int a = 0; a < 3; ++a)
+			{
+				if (!commands[a]) continue;
+				const uint64_t group = sets[a][commands[a] > 0 ? 1 : 0] & possible;
+				if (!group) available = false;
+				mask |= group;
+				++axes;
+			}
+			if (!available || !mask) continue;
+			VECTOR3 impulse = residual;
+			for (int j = 0; j < COUNT; ++j) if (mask & Bit(j)) impulse = impulse + extra[j];
+			const double value = score(impulse);
+			const int jets = Count(mask);
+			if (value < bestScore || (value == bestScore && (jets < bestJets || (jets == bestJets && axes < bestAxes))))
+			{
+				bestScore = value;
+				bestJets = jets;
+				bestAxes = axes;
+				best = _V(p,y,r);
+			}
+		}
+		return best;
+	}
+
 	// Transition DAP cycle, STS 83-0008B vol. 2 (TDAP).
 	inline constexpr double ETSEP_DAP_PERIOD = 0.08;
 

@@ -215,14 +215,12 @@ namespace fake
 			const uint64_t set = etSep ? SelectRotation( i, sign, k, vernier, d.rcsExcluded, d.rcsCG, d.pmi ) :
 				SelectRotation( i, sign, k, vernier, d.rcsExcluded, _V( 0.0, 0.0, 0.0 ) );
 			if (etSep) requested = requested + RotationAxis( i, sign ) * (sts->GetTransitionRCSTorque( i, sign, fabs( cmd ) * red ) / inertia[i]);
-			if (rcsValves)
-			{
-				on |= set;
-				continue;
-			}
+			on |= set; // A shared physical jet produces one impulse, as in Atlantis.
+		}
+		if (!rcsValves)
+		{
 			VECTOR3 force, moment;
-			SetWrench( set, transition ? d.rcsCG : _V( 0.0, 0.0, 0.0 ), force, moment );
-			// the moment about the axis of the command accelerates that rotation (the cross-couplings of the geometry are small, and the DAP corrects them)
+			SetWrench( on, (transition || d.rcsUseCG) ? d.rcsCG : _V( 0.0, 0.0, 0.0 ), force, moment );
 			const double m[3] = {moment.x, moment.y, moment.z};
 			for (int a = 0; a < 3; a++) w[a] += LEFT_HANDED * (m[a] / inertia[a]) * (dt / red);
 		}
@@ -243,9 +241,9 @@ namespace fake
 					const double onset = simt + dt * (1.0 - share);
 					if ((d.etSepThrustStart < 0.0) || (onset < d.etSepThrustStart)) d.etSepThrustStart = onset;
 				}
-				rcsPropellantKg += share * dt * jets[j].thrust / ((jets[j].vernier ? VERNIER_ISP : PRIMARY_ISP) * 9.80665);
+				rcsPropellantKg += share * dt * jets[j].thrust / (red * (jets[j].vernier ? VERNIER_ISP : PRIMARY_ISP) * 9.80665);
 				VECTOR3 force, moment;
-				SetWrench( Bit( j ), transition ? d.rcsCG : _V( 0.0, 0.0, 0.0 ), force, moment );
+				SetWrench( Bit( j ), (transition || d.rcsUseCG) ? d.rcsCG : _V( 0.0, 0.0, 0.0 ), force, moment );
 				d.rcsThrust = d.rcsThrust + force * (share / red);
 				const double m[3] = {moment.x, moment.y, moment.z};
 				for (int a = 0; a < 3; a++) w[a] += LEFT_HANDED * (m[a] / inertia[a]) * share * (dt / red);

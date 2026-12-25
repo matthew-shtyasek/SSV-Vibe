@@ -4108,6 +4108,46 @@ static void test_rcs_ignored_commands( void )
 
 // the jets of the entry DAP (MM 304 and 305): COM 2.22, "only the four Y-axis and six Z-axis RCS jets on each aft RCS pod are used. No X-axis or vernier jets are used",
 // "a maximum of four RCS jets per pod may be fired"
+static void test_rcs_vernier_joint_prediction( void )
+{
+	using namespace rcsjets;
+	const VECTOR3 cg = _V(-0.002,1.005,4.062), inertia = _V(120.2,108.8,13.5)*96708.0;
+	const VECTOR3 error = _V(0.01235,-0.00160,-0.0598), limits = _V(0.0015,0.0015,0.0015);
+	uint64_t sets[3][2];
+	for (int a=0; a<3; ++a) for (int sign=-1; sign<=1; sign+=2)
+		sets[a][sign>0 ? 1 : 0] = SelectRotation(a,sign,2,true,0,_V(0,0,0));
+	const uint64_t naive = sets[0][1] | sets[1][0] | sets[2][0];
+	auto impulse = [&](uint64_t mask) {
+		VECTOR3 force,moment;
+		SetWrench(mask,cg,force,moment);
+		return _V(-moment.x/inertia.x,moment.y/inertia.y,-moment.z/inertia.z)*(DEG*(100.0/30.0)/100.0);
+	};
+	auto maskFor = [&](const VECTOR3& commands) {
+		uint64_t mask = 0;
+		for (int a=0;a<3;++a) if (commands.data[a]) mask |= sets[a][commands.data[a]>0 ? 1 : 0];
+		return mask;
+	};
+	CHECK(impulse(naive).x < 0.0); // positive pitch request is reversed by the shared jet union
+	const VECTOR3 commands = ChooseVernierCommands(sets,nullptr,0,cg,inertia,100.0/30.0,100.0,error,limits);
+	const uint64_t selected = maskFor(commands);
+	CHECK(selected != naive);
+	CHECK(length(error-impulse(selected)) < length(error-impulse(naive)));
+	CHECK(length(error-impulse(selected)) < length(error));
+	CHECK(length(ChooseVernierCommands(sets,nullptr,0,cg,inertia,100.0/30.0,100.0,limits*0.5,limits)) == 0.0);
+	// No unavailable jet may be requested and neither live valve state nor
+	// maximum physical thrust may be modified by a prediction.
+	Valve valves[COUNT];
+	valves[0].requested = true;
+	valves[0].commanded = true;
+	valves[0].held = 0.04;
+	const auto excluded = naive;
+	for (int a=0; a<3; ++a) for (int sign=-1; sign<=1; sign+=2)
+		sets[a][sign>0 ? 1 : 0] = SelectRotation(a,sign,2,true,excluded,_V(0,0,0));
+	const auto allowed = ChooseVernierCommands(sets,valves,excluded,cg,inertia,100.0/30.0,100.0,error,limits);
+	CHECK((maskFor(allowed)&excluded) == 0);
+	CHECK(valves[0].requested && valves[0].commanded && valves[0].held == 0.04);
+}
+
 static void test_rcs_entry_jets( void )
 {
 	using namespace rcsjets;
@@ -5746,6 +5786,7 @@ static const TestCase TESTS[] = {
 		{"rcs_csdl_tables", test_rcs_csdl_tables},
 		{"rcs_ignored_commands", test_rcs_ignored_commands},
 		{"rcs_entry_jets", test_rcs_entry_jets},
+		{"rcs_vernier_joint_prediction", test_rcs_vernier_joint_prediction},
 		{"controller_examples", []() { test_controller_examples( g_root ); }},
 };
 

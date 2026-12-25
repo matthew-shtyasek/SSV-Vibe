@@ -532,6 +532,19 @@ bool Atlantis::HasETSepAutoJets( void ) const
 	return rcsjets::HasETSepAutoJets( fake::Data( this ).rcsExcluded );
 }
 
+VECTOR3 Atlantis::ChooseOrbitVernierCommands( const VECTOR3& error, const VECTOR3& limits, double simdt )
+{
+	const auto& d = fake::Data(this);
+	uint64_t sets[3][2];
+	for (int a = 0; a < 3; ++a)
+	{
+		sets[a][0] = rcsjets::SelectRotation(a, -1, 2, true, d.rcsExcluded, _V(0.0,0.0,0.0));
+		sets[a][1] = rcsjets::SelectRotation(a, 1, 2, true, d.rcsExcluded, _V(0.0,0.0,0.0));
+	}
+	return rcsjets::ChooseVernierCommands(sets, d.etSepValves, d.rcsExcluded, d.rcsUseCG ? d.rcsCG : _V(0.0,0.0,0.0),
+		d.pmi * d.mass, simdt, rcsmath::ThrustReduction(oapiGetTimeAcceleration()), error, limits);
+}
+
 VECTOR3 Atlantis::GetETSepPendingRates( double simdt )
 {
 	const auto& d = fake::Data( this );

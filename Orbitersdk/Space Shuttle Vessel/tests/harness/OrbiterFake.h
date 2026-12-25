@@ -84,6 +84,7 @@ namespace fake
 		VECTOR3 angularVel = {0, 0, 0};// [rad/s]
 		VECTOR3 rcsThrust = {0, 0, 0};
 		VECTOR3 rcsCG = {0, 0, 0};
+		bool rcsUseCG = false;
 		uint64_t rcsExcluded = 0;
 		const rcsjets::Valve* etSepValves = nullptr;
 		double etSepThrustStart = -1.0;

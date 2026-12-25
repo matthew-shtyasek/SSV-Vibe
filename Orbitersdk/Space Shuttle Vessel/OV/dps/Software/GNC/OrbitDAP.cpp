@@ -45,6 +45,7 @@ Date         Developer
 #include "../../../oms/OMSTVCLoop.h"
 #include "../../../SSVOptions.h"
 #include "../../../Atlantis.h"
+#include <cmath>
 
 namespace dps
 {
@@ -764,6 +765,7 @@ void OrbitDAP::StartManeuver(const MATRIX3& tgtAtt, AttManeuver::TYPE type)
 	ActiveManeuver.IsValid = true;
 
 	ManeuverStatus = MNVR_IN_PROGRESS;
+	acquiringLVLHRate = false;
 
 	if(ActiveManeuver.Type == AttManeuver::MNVR) {
 		degNullRates = _V(0, 0, 0);
@@ -778,6 +780,22 @@ void OrbitDAP::StartManeuver(const MATRIX3& tgtAtt, AttManeuver::TYPE type)
 	else if (ActiveManeuver.Type == AttManeuver::LVLH_TRK) {
 		mnvrCompletionMET = STS()->GetMET();
 		lastUpdateTime = -100.0;
+	}
+}
+
+void OrbitDAP::StartLVLHHold()
+{
+	// Manual LVLH captures the CURRENT attitude, so there is no maneuver to a
+	// different attitude. Acquire the frame rate using the existing rate-nulling
+	// band, then let the attitude hold correct errors outside its deadband.
+	// A commanded LVLH maneuver to a different target still uses StartManeuver.
+	StartManeuver( GetCurrentLVLHAttMatrix(), AttManeuver::LVLH_TRK );
+	ManeuverStatus = MNVR_COMPLETE;
+	acquiringLVLHRate = true;
+	for (int axis = 0; axis < 3; ++axis)
+	{
+		RotatingAxis[axis] = false;
+		NullingRates[axis] = HoldsAttitude( axis );
 	}
 }
 
@@ -925,16 +943,21 @@ VECTOR3 OrbitDAP::RateLimits( double simdt, bool assumeRotating ) const
 	const VECTOR3 VERN_LIMITS = _V(0.0015, 0.0015, 0.0015);
 	VECTOR3 Limits;
 	const double timeAcc = rcsmath::ThrustReduction( oapiGetTimeAcceleration() );// the time acceleration (1 in real time)
+	// The LVLH target itself rotates. At reduced torque, waiting for the
+	// stationary-hold rate deadband before correcting a tracking rate can
+	// accumulate several degrees of drift. Use the existing rotating-axis
+	// limits (including the discrete impulse floor) during accelerated tracking.
+	const bool tracking = timeAcc > 1.0 && ControlMode == RCS && DAPControlMode == LVLH && ActiveManeuver.Type == AttManeuver::LVLH_TRK;
 	if(DAPMode != VERN) { // PRI/ALT
 		for(unsigned int i=0;i<3;i++) {
-			if(assumeRotating || RotatingAxis[i] || RHCOutOfDetent(i)) Limits.data[i] = max(2.0*PRI_LIMITS.data[i], 0.5*RotationRateChange(OrbiterMass, PMI.data[i], Torque.data[i]/timeAcc, simdt));
+			if(assumeRotating || (tracking && HoldsAttitude(i)) || RotatingAxis[i] || RHCOutOfDetent(i)) Limits.data[i] = max(2.0*PRI_LIMITS.data[i], 0.5*RotationRateChange(OrbiterMass, PMI.data[i], Torque.data[i]/timeAcc, simdt));
 			else if(NullingRates[i] || RotPulseInProg[i]) Limits.data[i] = max(PRI_LIMITS.data[i], 0.5*RotationRateChange(OrbiterMass, PMI.data[i], Torque.data[i]/timeAcc, simdt));
 			else Limits.data[i] = degRateDeadband;
 		}
 	}
 	else { // VERN
 		for(unsigned int i=0;i<3;i++) {
-			if(assumeRotating || RotatingAxis[i] || NullingRates[i] || RHCOutOfDetent(i)) Limits.data[i] = max(VERN_LIMITS.data[i], 0.5*RotationRateChange(OrbiterMass, PMI.data[i], Torque.data[i]/timeAcc, simdt));
+			if(assumeRotating || (tracking && HoldsAttitude(i)) || RotatingAxis[i] || NullingRates[i] || RHCOutOfDetent(i)) Limits.data[i] = max(VERN_LIMITS.data[i], 0.5*RotationRateChange(OrbiterMass, PMI.data[i], Torque.data[i]/timeAcc, simdt));
 			else Limits.data[i] = degRateDeadband;
 		}
 	}
@@ -1059,6 +1082,32 @@ void OrbitDAP::SetRates(const VECTOR3 &degRates, double simdt)
 	RHCdetent[0] = pRHC_SOP->GetPitchDetent();
 	RHCdetent[1] = pRHC_SOP->GetYawDetent();
 	RHCdetent[2] = pRHC_SOP->GetRollDetent();
+
+	// The vernier axes share physical jets. In manual LVLH hold (no crew
+	// rotation or translation command), predict the combined impulse before
+	// selecting axis commands, rather than assuming independent torques.
+	// Use this during rate acquisition and accelerated tracking. The established
+	// real-time deadband hold retains its minimum-firing control law.
+	if (ControlMode == RCS && DAPMode == VERN && DAPControlMode == LVLH && ActiveManeuver.Type == AttManeuver::LVLH_TRK &&
+		(acquiringLVLHRate || timeAcc > 1.0) &&
+		HoldsAttitude(PITCH) && HoldsAttitude(YAW) && HoldsAttitude(ROLL) &&
+		RHCdetent[PITCH] && RHCdetent[YAW] && RHCdetent[ROLL] && !PCTActive &&
+		pTHC_SOP->GetXCommand() == 0 && pTHC_SOP->GetYCommand() == 0 && pTHC_SOP->GetZCommand() == 0 &&
+		!TransPulseInProg[0] && !TransPulseInProg[1] && !TransPulseInProg[2])
+	{
+		const VECTOR3 error = degRates - degAngularVelocity; // valve impulse is predicted by the allocator
+		const VECTOR3 commands = STS()->ChooseOrbitVernierCommands( error, Limits, simdt );
+		const bool acquired = fabs(error.x) <= Limits.x && fabs(error.y) <= Limits.y && fabs(error.z) <= Limits.z;
+		if (acquired) acquiringLVLHRate = false;
+		for (int i = 0; i < 3; ++i)
+		{
+			RotThrusterCommands[i].SetLine( static_cast<float>( commands.data[i] * MaxThrusterLevel ) );
+			lastRotLevels.data[i] = commands.data[i] * 0.1;
+			if (acquired) NullingRates[i] = false;
+			RotPulseInProg[i] = false;
+		}
+		return;
+	}
 
 	for(unsigned int i=0;i<3;i++) {
 		if(abs(Error.data[i])>Limits.data[i]) {
@@ -1490,7 +1539,7 @@ void OrbitDAP::OnPreStep(double simt, double simdt, double mjd)
 			StartManeuver(curM50Matrix, AttManeuver::MNVR);
 		}
 		else if(DAPControlMode == LVLH) {
-			StartManeuver(GetCurrentLVLHAttMatrix(), AttManeuver::LVLH_TRK);
+			StartLVLHHold();
 		}
 		bFirstStep = false;
 	}
@@ -1550,7 +1599,7 @@ void OrbitDAP::OnPreStep(double simt, double simdt, double mjd)
 			StartManeuver(curM50Matrix, AttManeuver::MNVR);
 		}
 		else if(DAPControlMode == LVLH) {
-			StartManeuver(GetCurrentLVLHAttMatrix(), AttManeuver::LVLH_TRK);
+			StartLVLHHold();
 		}
 		ATT_ERR = _V(0.0, 0.0, 0.0);
 	}
@@ -1570,12 +1619,18 @@ void OrbitDAP::OnPreStep(double simt, double simdt, double mjd)
 			degNullRates = _V(DESIRED_BODY_RATE.y, DESIRED_BODY_RATE.z, DESIRED_BODY_RATE.x); // For now convert to Orbiter axes
 		}
 		else if(ActiveManeuver.Type == AttManeuver::LVLH_TRK) { // get (instantaneous) target M50 attitude
-			MATRIX3 curLVLHMatrix = GetCurrentLVLHRefMatrix();
-			tgtM50Matrix = mul(curLVLHMatrix, ActiveManeuver.tgtMatrix);
+			VECTOR3 position, velocity;
+			pStateVector->GetCurrentStateVectorsM50( position, velocity );
+			const MATRIX3 curLVLHMatrix = Transpose( GetGlobalToLVLHMatrix( position, velocity ) );
+			tgtM50Matrix = mul( curLVLHMatrix, ActiveManeuver.tgtMatrix );
 
-			// Required body rate for Orbit DAP LVLH mode also comes from Universal Pointing
-			VECTOR3 DESIRED_BODY_RATE = pUniversalPointing->Get_REQD_BRATE();
-			degNullRates = _V(DESIRED_BODY_RATE.y, DESIRED_BODY_RATE.z, DESIRED_BODY_RATE.x); // For now convert to Orbiter axes
+			// The Earth-centered LVLH frame rotates about r x v at |r x v| / r^2.
+			// Compute this directly from the state vector, also in OPS 1/3 where
+			// Universal Pointing is inactive. Project it into the current body axes.
+			const double radiusSquared = dotp( position, position );
+			const VECTOR3 desiredBodyRate = (radiusSquared > 0.0 && std::isfinite( radiusSquared )) ?
+				tmul( curM50Matrix, crossp( position, velocity ) / radiusSquared ) * DEG : _V( 0.0, 0.0, 0.0 );
+			degNullRates = _V( desiredBodyRate.y, desiredBodyRate.z, desiredBodyRate.x );
 
 			if((STS()->GetMET()-lastUpdateTime) > 60.0) {
 				if(ManeuverStatus < MNVR_COMPLETE) mnvrCompletionMET = STS()->GetMET() + CalcManeuverCompletionTime(curM50Matrix, ActiveManeuver.tgtMatrix, curLVLHMatrix, length(degNullRates));
@@ -2595,7 +2650,7 @@ void OrbitDAP::DAP_PBI_Press( void )
 		if (DAPControlMode != LVLH)
 		{
 			DAPControlMode = LVLH;
-			StartManeuver(GetCurrentLVLHAttMatrix(), AttManeuver::LVLH_TRK);
+			StartLVLHHold();
 		}
 	}
 

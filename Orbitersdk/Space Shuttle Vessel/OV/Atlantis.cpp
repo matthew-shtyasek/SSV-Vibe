@@ -4758,6 +4758,26 @@ double Atlantis::GetTransitionRCSTorque( int axis, int sign, double level )
 	return (std::max)( 0.0, rcsjets::Dot3( moment, direction ) );
 }
 
+VECTOR3 Atlantis::ChooseOrbitVernierCommands( const VECTOR3& error, const VECTOR3& limits, double simdt )
+{
+	uint64_t sets[3][2];
+	for (int a = 0; a < 3; ++a)
+	{
+		sets[a][0] = RCSRotationSet(a, -1, 2, true);
+		sets[a][1] = RCSRotationSet(a, 1, 2, true);
+	}
+	VECTOR3 pmi;
+	GetPMI(pmi);
+	double delay[rcsjets::COUNT], thrust[rcsjets::COUNT];
+	for (int j = 0; j < rcsjets::COUNT; ++j)
+	{
+		delay[j] = rcsTolDelay[j] * rcsFireDelay[j];
+		thrust[j] = rcsTolThrust[j] * rcsFireThrust[j];
+	}
+	return rcsjets::ChooseVernierCommands(sets, rcsValve, rcsFailed | rcsUnfed | rcsDry, currentCoG,
+		pmi * GetMass(), simdt, RCSThrustReduction(), error, limits, delay, thrust);
+}
+
 VECTOR3 Atlantis::GetETSepPendingRates( double simdt )
 {
 	VECTOR3 pmi;

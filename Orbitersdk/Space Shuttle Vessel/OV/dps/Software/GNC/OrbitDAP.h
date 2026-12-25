@@ -278,6 +278,8 @@ private:
 	void LoadCurINRTLManeuver(const MATRIX3& tgtMatrixM50);
 	void StartCurManeuver();
 	void StartManeuver(const MATRIX3& tgtAtt, AttManeuver::TYPE type);
+	void StartLVLHHold();
+	bool acquiringLVLHRate = false;
 
 	/**
 	 * Determines rates due to RHC input.

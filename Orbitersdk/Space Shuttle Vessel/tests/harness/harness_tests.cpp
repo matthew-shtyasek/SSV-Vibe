@@ -5070,7 +5070,7 @@ namespace
 	 * @param firings if given: the firings of the valves from the end of the real time to the end of the run
 	 * @return the largest angle [deg] between the radius vector in the body frame and the one at the start, from the end of the real time to the end of the run
 	 */
-	double RunLvlhHold( double acc, int dapMode, double accSeconds, double settleSeconds = 400.0, bool verbose = false, double fps = 60.0, const char* rotMode = "0 0 0", bool valves = false, unsigned int* firings = NULL, double* propellantKg = NULL, int controlMode = 2, bool gravityGradient = false, double radius = 6.7e6 )
+	double RunLvlhHold( double acc, int dapMode, double accSeconds, double settleSeconds = 400.0, bool verbose = false, double fps = 60.0, const char* rotMode = "0 0 0", bool valves = false, unsigned int* firings = NULL, double* propellantKg = NULL, int controlMode = 2, bool gravityGradient = false, double radius = 6.7e6, unsigned short majorMode = 201, bool sts1 = false, bool variableAcceleration = false, bool changeModes = false, double* initialRateError = nullptr, double* fullAttitudeError = nullptr, bool pitchDominant = false )
 	{
 		constexpr double MU = 3.986004418e14;
 		const double R = radius;
@@ -5098,6 +5098,14 @@ namespace
 			s.Set( "DDU_POWER", l, true );
 		}
 		fake::VesselData& v = fake::Data( s.sts );
+		if (sts1)
+		{
+			v.mass = 96708.0;
+			v.pmi = _V( 120.2, 108.8, 13.5 );
+			v.rcsCG = _V( -0.002, 1.005, 4.062 );
+			v.rcsUseCG = true;
+		}
+		if (pitchDominant) v.grot = _M(0,-1,0,1,0,0,0,0,1); // orbital angular velocity predominantly about pitch
 		double theta = 0.0;
 		auto place = [&]() {
 			v.gpos = _V( R * cos( theta ), 0.0, R * sin( theta ) );
@@ -5107,7 +5115,7 @@ namespace
 		s.rcsDynamics = true;
 		s.rcsValves = valves;
 		s.gravityGradient = gravityGradient;
-		s.gncGpc->SetMajorMode( 201 );
+		s.gncGpc->SetMajorMode( majorMode );
 		s.Run( 1.0 );
 		const VECTOR3 r0 = tmul( v.grot, v.gpos / length( v.gpos ) );// the radius vector in the body frame at the start
 		const MATRIX3 grot0 = v.grot;// the attitude at the start (the inertial hold)
@@ -5118,14 +5126,40 @@ namespace
 			place();
 		};
 		for (int i = 0; i < (int)(settleSeconds / 0.05); i++) step( 0.05 );
+		if (initialRateError)
+		{
+			const VECTOR3 expected = -tmul(v.grot, crossp(v.gpos,v.gvel)/dotp(v.gpos,v.gpos));
+			*initialRateError = length(v.angularVel - expected) * DEG;
+		}
+		if (fullAttitudeError) *fullAttitudeError = 0.0;
 		oapiSetTimeAcceleration( acc );
 		const unsigned int firings0 = s.rcsFirings;
 		const double propellant0 = s.rcsPropellantKg;
-		const double dt = acc / fps;// the frames per second
 		double worst = 0.0;
-		for (double t = 0.0; t < accSeconds; t += dt)
+		bool sawPrimaryBand = false, sawVernierBand = false;
+		for (double t = 0.0; t < accSeconds; )
 		{
+			double frameAcc = acc;
+			double frameRate = fps;
+			if (variableAcceleration)
+			{
+				frameAcc = (t < 60.0 || t >= accSeconds - 60.0) ? 1.0 : ((t < 300.0 || t >= accSeconds - 300.0) ? 10.0 : 100.0);
+				frameRate = (static_cast<int>( t * 10 ) % 2 == 0) ? 15.0 : 60.0;
+				oapiSetTimeAcceleration( frameAcc );
+			}
+			if (changeModes)
+			{
+				const int button = t < 600.0 || t >= 1800.0 ? 11 : (t < 1200.0 ? 9 : 10);
+				for (unsigned short line = 9; line <= 11; ++line)
+					s.Set( "DAP_PBI_FWD_1", line, line == button );
+			}
+			const double dt = frameAcc / frameRate;
 			step( dt );
+			if (changeModes)
+			{
+				sawPrimaryBand |= dap->GetDAPDeadband() > 1.0;
+				sawVernierBand |= dap->GetDAPDeadband() <= 1.0;
+			}
 			const VECTOR3 r = tmul( v.grot, v.gpos / length( v.gpos ) );
 			double e = acos( range( -1.0, dotp( r, r0 ), 1.0 ) ) * DEG;// LVLH: the angle of the radius vector in the body frame
 			if (controlMode == 1)// INRTL: the angle of the rotation from the attitude at the start
@@ -5134,8 +5168,21 @@ namespace
 				e = acos( range( -1.0, (tr - 1.0) * 0.5, 1.0 ) ) * DEG;
 			}
 			worst = (std::max)( worst, e );
+			if (fullAttitudeError)
+			{
+				// Independently rotate the captured attitude with the prescribed
+				// circular orbit. The trace of the relative rotation measures all
+				// three axes, including rotation about the radius vector.
+				const MATRIX3 target = controlMode == 1 ? grot0 :
+					mul(_M(cos(theta),0,-sin(theta),0,1,0,sin(theta),0,cos(theta)),grot0);
+				const MATRIX3 relative = mul(Transpose(target),v.grot);
+				const double angle = acos(range(-1.0,(relative.m11+relative.m22+relative.m33-1.0)*0.5,1.0))*DEG;
+				*fullAttitudeError = (std::max)(*fullAttitudeError, angle);
+			}
 			if (verbose && (fmod( t, 300.0 ) < dt)) printf( "  t=%.0f err=%.2f\n", t, e );
+			t += dt;
 		}
+		if (changeModes) CHECK( sawPrimaryBand && sawVernierBand );
 		oapiSetTimeAcceleration( 1.0 );
 		if (firings != NULL) *firings = s.rcsFirings - firings0;
 		if (propellantKg != NULL) *propellantKg = s.rcsPropellantKg - propellant0;
@@ -5153,6 +5200,39 @@ static void test_orbit_dap_holds_lvlh_at_every_time_acceleration( int mode, doub
 	const double worst = RunLvlhHold( acc, mode, 2400.0, 1500.0, false, fps );
 	if (worst > limit) printf( "  LVLH %s x%.0f at %.0f fps: worst error %.2f deg (limit %.1f)\n", (mode == 0) ? "PRI" : "VERN", acc, fps, worst, limit );
 	CHECK( worst <= limit );
+}
+
+// STS-1 B0F73305DE98: the manual LVLH frame must rotate in OPS 1 as well as OPS 2.
+static void test_orbit_dap_sts1_mm105_lvlh( bool pitchDominant = false )
+{
+	double initialRateError = 0.0, fullError = 0.0, fuelKg = 0.0;
+	const double error = RunLvlhHold( 100.0, 2, 2400.0, 10.0, false, 30.0, "0 0 0", true, nullptr, &fuelKg, 2, false, 6.618e6, 105, true, false, false, &initialRateError, &fullError, pitchDominant );
+	printf( "  STS-1 MM105 VERN LVLH x100 pitch=%d: vector rate error %.5f deg/s, radius error %.3f deg, full attitude %.3f deg, fuel %.5f kg\n", pitchDominant, initialRateError, error, fullError, fuelKg );
+	CHECK( initialRateError <= 0.020 ); // configured VERN rate deadband, before acceleration
+	CHECK( error <= 3.0 );
+	CHECK( fullError <= 3.0 );
+	// The reduced physical thrust limits the propellant even if all six
+	// vernier jets were on for the entire accelerated interval.
+	double thrust = 0.0;
+	for (int j = 0; j < rcsjets::COUNT; ++j) if (rcsjets::Jets()[j].vernier) thrust += rcsjets::Jets()[j].thrust;
+	const double maxFuel = thrust * (2400.0 + 100.0/30.0) / (100.0 * rcsjets::VERNIER_ISP * 9.80665);
+	CHECK( fuelKg > 0.0 && fuelKg <= maxFuel );
+}
+
+static void test_orbit_dap_sts1_mm105_hold( int control, int mode, double acc, bool variable )
+{
+	const double duration = variable || acc >= 100.0 ? 2400.0 : (acc >= 10.0 ? 900.0 : 300.0);
+	const double limit = mode == 2 ? 3.0 : 9.0;
+	const double error = RunLvlhHold( acc, mode, duration, 10.0, false, 30.0, "0 0 0", true, nullptr, nullptr, control, false, 6.618e6, 105, true, variable );
+	printf( "  STS-1 MM105 mode %d control %d x%.0f variable=%d: worst error %.3f deg\n", mode, control, acc, variable ? 1 : 0, error );
+	CHECK( error <= limit );
+}
+
+static void test_orbit_dap_sts1_mm105_mode_changes( void )
+{
+	const double error = RunLvlhHold( 100.0, 2, 2400.0, 10.0, false, 30.0, "0 0 0", true, nullptr, nullptr, 2, false, 6.618e6, 105, true, true, true );
+	printf( "  STS-1 MM105 variable acceleration and PRI/ALT/VERN: worst error %.3f deg\n", error );
+	CHECK( error <= 9.0 );
 }
 
 // the hold with the valves of the jets (the command is kept for the minimum on-time of 0.08 s and the valve has its delays, as in the game): the error stays near the deadband, and the
@@ -5526,6 +5606,18 @@ static const TestCase TESTS[] = {
 		{"eps_survives_random_switching", test_eps_survives_random_switching},
 		{"orbit_dap_nulls_rates_and_holds_attitude", test_orbit_dap_nulls_rates_and_holds_attitude},
 		// The independent cases formerly ran inside one test. Keep their inputs and assertions and let the workers schedule them separately.
+		{"orbit_dap_sts1_mm105_lvlh", []() { test_orbit_dap_sts1_mm105_lvlh(); }},
+		{"orbit_dap_sts1_mm105_lvlh_pitch", []() { test_orbit_dap_sts1_mm105_lvlh(true); }},
+		{"orbit_dap_sts1_mm105_lvlh_x1", []() { test_orbit_dap_sts1_mm105_hold( 2, 2, 1.0, false ); }},
+		{"orbit_dap_sts1_mm105_lvlh_x10", []() { test_orbit_dap_sts1_mm105_hold( 2, 2, 10.0, false ); }},
+		{"orbit_dap_sts1_mm105_inrtl_x1", []() { test_orbit_dap_sts1_mm105_hold( 1, 2, 1.0, false ); }},
+		{"orbit_dap_sts1_mm105_inrtl_x10", []() { test_orbit_dap_sts1_mm105_hold( 1, 2, 10.0, false ); }},
+		{"orbit_dap_sts1_mm105_inrtl_x100", []() { test_orbit_dap_sts1_mm105_hold( 1, 2, 100.0, false ); }},
+		{"orbit_dap_sts1_mm105_lvlh_variable", []() { test_orbit_dap_sts1_mm105_hold( 2, 2, 100.0, true ); }},
+		{"orbit_dap_sts1_mm105_inrtl_variable", []() { test_orbit_dap_sts1_mm105_hold( 1, 2, 100.0, true ); }},
+		{"orbit_dap_sts1_mm105_lvlh_pri_x100", []() { test_orbit_dap_sts1_mm105_hold( 2, 0, 100.0, false ); }},
+		{"orbit_dap_sts1_mm105_lvlh_alt_x100", []() { test_orbit_dap_sts1_mm105_hold( 2, 1, 100.0, false ); }},
+		{"orbit_dap_sts1_mm105_mode_changes", test_orbit_dap_sts1_mm105_mode_changes},
 		{"orbit_dap_holds_lvlh_at_every_time_acceleration_pri_x1_20fps", []() { test_orbit_dap_holds_lvlh_at_every_time_acceleration( 0, 1.0, 20.0 ); }},
 		{"orbit_dap_holds_lvlh_at_every_time_acceleration_pri_x10_15fps", []() { test_orbit_dap_holds_lvlh_at_every_time_acceleration( 0, 10.0, 15.0 ); }},
 		{"orbit_dap_holds_lvlh_at_every_time_acceleration_pri_x100_15fps", []() { test_orbit_dap_holds_lvlh_at_every_time_acceleration( 0, 100.0, 15.0 ); }},

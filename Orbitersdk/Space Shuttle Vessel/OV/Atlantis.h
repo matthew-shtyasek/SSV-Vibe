@@ -1062,6 +1062,7 @@ class Atlantis: public VESSEL4
 		bool HasETSepReleased( void ) const;
 		bool HasETSepAutoJets( void ) const;
 		double GetTransitionRCSTorque( int axis, int sign, double level );
+		VECTOR3 ChooseOrbitVernierCommands( const VECTOR3& error, const VECTOR3& limits, double simdt );
 		VECTOR3 GetETSepPendingRates( double simdt );
 		void LogTransitionCommand( int axis, double level, double rate, double predicted, double limit, double pendingTime, double pendingAccel );
 		/** Writes a fault message of the software (class 2 or 3) and a caution and warning alarm (kind: "PRI", "BU", "SM") in the log of the flight */
