@@ -1740,8 +1740,10 @@ void Atlantis::clbkPreStep( double simt, double simdt, double mjd )
 		pgAftPort->OnPreStep( simt, simdt, mjd );
 		pgAft->OnPreStep( simt, simdt, mjd );
 		pgAftStbd->OnPreStep( simt, simdt, mjd );
-		if (pChecklist && pChecklist->isInitialised()) pChecklist->vesselStep( simdt );
 		panelTiming.Finish();
+		StepProfiler::Scope checklistTiming( profile, "checklist", "pre", simt );
+		if (pChecklist && pChecklist->isInitialised()) pChecklist->vesselStep( simdt );
+		checklistTiming.Finish();
 		//double subTime = stSub.Stop();
 
 		// disable all Orbitersim autopilots

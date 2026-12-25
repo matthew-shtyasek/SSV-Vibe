@@ -474,6 +474,8 @@ void HUD::OnPostStep( double simt, double simdt, double mjd )
 				dclt_sw_on = true;
 				declutter_level++;
 				if (declutter_level == 4) declutter_level = 0;
+				if (auto* log = STS()->NavLog())
+					log->Line( "HUD_DCLT simt=%.2f hud=%hu level=%u mm=%u", simt, ID, declutter_level, STS()->GetGPCMajorMode() );
 			}
 		}
 		else dclt_sw_on = false;
