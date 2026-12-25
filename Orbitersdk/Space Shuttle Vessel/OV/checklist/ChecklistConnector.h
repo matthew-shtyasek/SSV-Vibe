@@ -126,6 +126,7 @@ public:
 	char *checklistName();
 	bool CloseActive();
 	bool OmsBurnCompleted() const;
+	bool StartScheduled( int expectedGroup );
 	const ChecklistGroup* NextScheduled(double& remaining, double& met) const;
 	bool RetrieveChecklist(ChecklistContainer *);
 	bool GetChecklistFlashing();

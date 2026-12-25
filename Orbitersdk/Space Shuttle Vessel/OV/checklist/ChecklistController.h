@@ -288,6 +288,7 @@ struct ChecklistContainer
 	std::vector<ChecklistItem>::iterator sequence;
 	/// Controller clock when this checklist was started.
 	double startTime;
+	bool independentStart = true; // scheduled or explicitly selected; UNDO must not rewind the suspended procedure
 private:
 	static void initSet(const ChecklistGroup &, std::vector<ChecklistItem> &, ChecklistController &);
 	friend class ChecklistController;
@@ -355,6 +356,7 @@ public:
 
 	char *activeName();
 	bool closeActive();
+	bool startScheduled( int expectedGroup );
 	const ChecklistGroup* nextScheduled( double& remaining, double& met ) const;
 	bool retrieveChecklistContainer(ChecklistContainer *);
 	bool getFlashing() { return flashing; };
@@ -381,8 +383,8 @@ private:
 	bool autoexecuteSlow;
 	double autoexecuteSlowDelay;
 	bool autoexecuteAllItemsAutomatic;
-	bool spawnCheck(int, bool, bool automagic = false);
-	bool doSpawnCheck(int, bool, bool automagic = false);
+	bool spawnCheck(int, bool, bool automagic = false, bool explicitSelection = false);
+	bool doSpawnCheck(int, bool, bool automagic = false, bool explicitSelection = false);
 	ChecklistConnector conn;
 	void iterate();
 	char FileName[256];

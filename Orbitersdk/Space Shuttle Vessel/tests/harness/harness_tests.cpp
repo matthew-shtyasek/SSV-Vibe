@@ -1308,6 +1308,9 @@ static void test_checklist_workbooks_load( void )
 			if (!sheet || sheet->GetTotalCols() < 11) continue;
 			for (size_t row = 1; row < sheet->GetTotalRows(); ++row)
 			{
+				const char* text = sheet->Cell( row, 0 )->GetString();
+				if (text && strstr( text, "OMS ENG" ) && (strstr( text, "TIG" ) || strstr( text, "CUTOFF" )))
+					CHECK( sheet->Cell( row, 10 )->GetInteger() == 0 );
 				const char* item = sheet->Cell( row, 8 )->GetString();
 				if (!item || _strnicmp( item, "SYS:", 4 )) continue;
 				const bool automatic = sheet->Cell( row, 10 )->GetInteger() != 0;
@@ -1327,6 +1330,47 @@ static void test_checklist_workbooks_load( void )
 		CHECK( manualSystem == expectedManual );
 	}
 	CHECK( workbookCount == 10 );
+}
+
+static void test_checklist_advisory_schedule( void )
+{
+	using checklist::ProcedurePlacement;
+	CHECK( checklist::CanSelectProcedure( false, true, true ) ); // early PRO/NAV, even auto-only
+	CHECK( checklist::CanSelectProcedure( true, false, false ) ); // auxiliary NAV
+	CHECK( !checklist::CanSelectProcedure( false, false, true ) );
+	CHECK( !checklist::CanSelectProcedure( false, true, false ) );
+
+	CHECK( checklist::IsOutstandingSchedule( true, false, true ) );
+	CHECK( !checklist::ScheduledWindowReached( -120.0, -121.0, -60.0, 30.0, false ) );
+	CHECK( checklist::ScheduledWindowReached( -50.0, -120.0, -60.0, 30.0, false ) );
+	CHECK( checklist::ScheduledWindowReached( 125.0, 90.0, 100.0, 10.0, false ) );
+	CHECK( checklist::PlaceProcedure( false, true, false, false ) == ProcedurePlacement::Active );
+	CHECK( checklist::PlaceProcedure( true, true, false, false ) == ProcedurePlacement::QueueBack );
+	CHECK( checklist::PlaceProcedure( true, true, false, true ) == ProcedurePlacement::QueueBack );
+	CHECK( checklist::PlaceProcedure( true, false, true, true ) == ProcedurePlacement::SuspendActive );
+	CHECK( checklist::PlaceProcedure( true, false, false, true ) == ProcedurePlacement::QueueFront );
+
+	// A manually opened schedule is persisted using the same CALLED flag as
+	// an automatic offer. Restoring it before or after its MET must suppress
+	// any further automatic offer, irrespective of the group's manual flag.
+	int called = 0;
+	CHECK( checklist::ParseScenarioIndex( "CALLED 1", "CALLED", 0, 1, called ) );
+	CHECK( !checklist::IsOutstandingSchedule( true, called != 0, true ) );
+	CHECK( checklist::CanSelectProcedure( false, true, true ) ); // explicit review/revisit remains possible
+	CHECK( !checklist::ParseScenarioIndex( "CALLED corrupt", "CALLED", 0, 1, called ) );
+	CHECK( called == 1 );
+	// STS-126 calls the scheduled OMS 2 and Post OMS 2 groups internally.
+	CHECK( checklist::SkipRepeatedSchedule( true, called != 0, false, false, false ) );
+	CHECK( !checklist::SkipRepeatedSchedule( true, called != 0, false, false, true ) );
+	CHECK( !checklist::SkipRepeatedSchedule( true, called != 0, true, false, false ) );
+	CHECK( !checklist::SkipRepeatedSchedule( true, called != 0, false, true, false ) );
+	CHECK( !checklist::SkipRepeatedSchedule( false, called != 0, false, false, false ) );
+	int independent = 0;
+	CHECK( checklist::ParseScenarioIndex( "INDEPENDENT 1", "INDEPENDENT", 0, 1, independent ) );
+	CHECK( !checklist::ShouldRewindCaller( independent != 0, 4, -1, 4 ) );
+	CHECK( checklist::ShouldRewindCaller( false, 4, -1, 4 ) );
+	CHECK( checklist::ShouldRewindCaller( false, -1, 4, 4 ) );
+	CHECK( !checklist::ShouldRewindCaller( false, 6, 7, 4 ) );
 }
 
 static void test_checklist_mission_insertion_schedule( void )
@@ -5518,6 +5562,7 @@ static const TestCase TESTS[] = {
 		{"checklist_system_indications", test_checklist_system_indications},
 		{"checklist_mixed_indications_manual", test_checklist_mixed_indications_manual},
 		{"checklist_mission_insertion_schedule", test_checklist_mission_insertion_schedule},
+		{"checklist_advisory_schedule", test_checklist_advisory_schedule},
 		{"lateral_aerodynamic_units", test_lateral_aerodynamic_units},
 		{"mdms_are_powered_by_two_main_buses", test_mdms_are_powered_by_two_main_buses},
 		{"mdm_loads_follow_their_buses", test_mdm_loads_follow_their_buses},

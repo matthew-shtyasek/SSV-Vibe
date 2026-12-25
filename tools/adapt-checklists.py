@@ -98,7 +98,7 @@ PROCEDURES = {
                             row('Confirm mission burn setup and enable per checklist', 'DPS'),
                             system('Verify actual thrust from both OMS engines', 'DPS', 'OMS_THRUST', 'BOTH'),
                             row('Monitor guidance, attitude, VGO and engine performance until cutoff', 'DPS'),
-                            system('Verify neither OMS engine is producing thrust after cutoff', 'DPS', 'OMS_THRUST', 'NONE'),
+                            system('Verify neither OMS engine is currently producing thrust', 'DPS', 'OMS_THRUST', 'NONE', 'Absence of thrust alone does not establish cutoff or maneuver completion.'),
                             row('Check residuals and achieved orbit; complete mission-specific safing', 'DPS')],
     'Fork DAP LVLH Check': [row('Use only when the mission calls for LVLH attitude hold', 'DAP'),
                            system('Orbit DAP confirms LVLH mode', 'DAP', 'DAP', 'LVLH'),
@@ -143,6 +143,12 @@ def adapt(source, destination, panel_root):
                     target.write(i, 7, ('Manual check: ' + item + '. ' + old_info)[:255])
                     manual += 1
                     continue
+            # Reaching the scheduled TIG or cutoff cannot be inferred from a
+            # switch already being in ARM or OFF when a procedure is opened early.
+            text = str(sheet.cell_value(i, 0))
+            if 'OMS ENG' in text and re.search(r'\b(?:TIG|CUTOFF)\b', text, re.I):
+                target.write(i, 10, 0)
+                target.write(i, 7, 'Verify actual maneuver timing and status on MNVR before the switch action; then confirm manually.')
             # A switch command and an independent indication in the same item
             # cannot be completed merely by observing the switch position.
             text = str(sheet.cell_value(i, 0))

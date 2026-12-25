@@ -708,6 +708,11 @@ bool ChecklistConnector::CloseActive()
 	return ctrl && ctrl->closeActive();
 }
 
+bool ChecklistConnector::StartScheduled( int expectedGroup )
+{
+	return ctrl && ctrl->startScheduled( expectedGroup );
+}
+
 const ChecklistGroup* ChecklistConnector::NextScheduled( double& remaining, double& met ) const
 {
 	return ctrl ? ctrl->nextScheduled( remaining, met ) : nullptr;

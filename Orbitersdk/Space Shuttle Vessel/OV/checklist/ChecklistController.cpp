@@ -69,7 +69,7 @@ ChecklistItem *ChecklistController::getChecklistItem( int group, int index )
 {
 	if (group != -1)
 	{
-		spawnCheck( group, false );
+		spawnCheck( group, false, false, true );
 	}
 	if (active.program.group == -1)
 		return NULL;
@@ -86,7 +86,7 @@ std::vector<ChecklistGroup> *ChecklistController::getChecklistList()
 {
 	groups_manual.clear();
 	for (size_t i = 0; i < groups.size(); i++)
-		if (groups[i].manualSelect)
+		if (checklist::CanSelectProcedure( groups[i].manualSelect, groups[i].autoSelect, groups[i].relativeEvent != NO_TIME_DEF ))
 			groups_manual.push_back( groups[i] );
 	return &groups_manual;
 }
@@ -170,17 +170,13 @@ bool ChecklistController::undoChecklistItem()
 	// No last item, i.e. this checklist has just begun.
 	if (!lastItem)
 	{
-		// Special case: this is the "root" checklist.
-		if (action.empty())
-		{
-			active = ChecklistContainer();
-			return true;
-		}
-		// Exit it and "pop" it from the stack.
-		active = action[0];
-		action.pop_front();
-		// Make sure we return to where we were last
-		if (active.sequence->index > 0)
+		const int closedGroup = active.program.group;
+		const bool independentStart = active.independentStart;
+		if (!closeActive()) return false;
+		// Only a called child can undo the actual calling step. A scheduled or
+		// explicitly selected procedure returns to the suspended step as-is.
+		if (active.program.group != -1 && active.sequence->index > 0 &&
+			checklist::ShouldRewindCaller( independentStart, (active.sequence - 1)->callGroup, (active.sequence - 1)->failGroup, closedGroup ))
 		{
 			active.sequence--;
 			// Unmark the current item (that called the group we were just in) as completed
@@ -505,10 +501,14 @@ bool ChecklistController::init( bool input )
 	return true;
 }
 
-bool ChecklistController::spawnCheck( int group, bool failed, bool automagic )
+bool ChecklistController::spawnCheck( int group, bool failed, bool automagic, bool explicitSelection )
 {
-	if (doSpawnCheck( group, failed, automagic ))
+	const int previousActive = active.program.group;
+	if (doSpawnCheck( group, failed, automagic, explicitSelection ))
 	{
+		// Enqueuing another procedure must not change the active step's wait state.
+		if (active.program.group == previousActive) return true;
+		conn.ClearHoldLatch();
 		if (active.program.group != -1 && active.set.size())
 		{
 			waitForCompletion = !active.sequence->checkIterate( &conn );
@@ -521,14 +521,14 @@ bool ChecklistController::spawnCheck( int group, bool failed, bool automagic )
 	return false;
 }
 
-bool ChecklistController::doSpawnCheck( int group, bool failed, bool automagic )
+bool ChecklistController::doSpawnCheck( int group, bool failed, bool automagic, bool explicitSelection )
 {
 	// verify integrity of input.
-	if (group == -1)
+	if (group < 0)
 		return false;
 	if (group >= static_cast<int>(groups.size()))
 		return false;
-	if (!failed && !automagic && !groups[group].manualSelect) // Not a failure spawn, not auto spawn, and not permitted to manual spawn
+	if (!failed && !automagic && !checklist::CanSelectProcedure( groups[group].manualSelect, groups[group].autoSelect, groups[group].relativeEvent != NO_TIME_DEF ))
 		return false;
 	if (!failed && automagic && !groups[group].autoSelect) // Not a failure spawn, auto, not permitted to be auto
 		return false;
@@ -541,8 +541,12 @@ bool ChecklistController::doSpawnCheck( int group, bool failed, bool automagic )
 		if (action[i].program.group == group)
 			location = i;
 
-	// automagic, not essential, leave be
-	if (location > -1 && automagic && !action[location].program.essential)
+	const bool scheduled = groups[group].autoSelect && groups[group].relativeEvent != NO_TIME_DEF;
+	if (checklist::SkipRepeatedSchedule( scheduled, groups[group].called, explicitSelection, failed, location > -1 ))
+		return true;
+
+	// An automatic offer must not move an already queued procedure.
+	if (location > -1 && automagic)
 		return true;
 
 	ChecklistContainer temp;
@@ -555,7 +559,7 @@ bool ChecklistController::doSpawnCheck( int group, bool failed, bool automagic )
 	}
 	else
 	{
-		temp = ChecklistContainer( groups[group], *this, clock );
+		temp = ChecklistContainer( groups[group], *this, clock, true );
 	}
 
 	if (temp.set.size() == 0)
@@ -563,6 +567,9 @@ bool ChecklistController::doSpawnCheck( int group, bool failed, bool automagic )
 		oapiWriteLogV( "(SSV_OV) [WARNING] Checklist: group \"%s\" has no items", groups[group].name );
 		return false;
 	}
+
+	groups[group].called = true;
+	temp.independentStart = automagic || explicitSelection;
 
 	// Case 1: failed
 	if (failed)
@@ -580,57 +587,25 @@ bool ChecklistController::doSpawnCheck( int group, bool failed, bool automagic )
 			return true;
 		}
 	}
-	// Case 2: automagic
-	if (automagic)
+	// Scheduled procedures are advisory: never interrupt the current checklist.
+	switch (checklist::PlaceProcedure( active.program.group != -1, automagic, explicitSelection, active.program.essential ))
 	{
-		if (active.program.group == -1)
-		{
+		case checklist::ProcedurePlacement::Active:
 			active = temp;
-			return true;
-		}
-		if (!temp.program.essential)
-		{
+			break;
+		case checklist::ProcedurePlacement::QueueBack:
 			action.push_back( temp );
-			return true;
-		}
-		if (temp.program.essential)
-		{
-			if (active.program.essential)
-			{
-				action.push_front( temp );
-				return true;
-			}
-			else
-			{
-				active.sequence->setFlashing( &conn, false );
-				action.push_front( active );
-				active = temp;
-				return true;
-			}
-		}
-	}
-	// Case 3: manual
-	if (!automagic)
-	{
-		if (active.program.group == -1)
-		{
-			active = temp;
-			return true;
-		}
-		if (active.program.essential)
-		{
+			break;
+		case checklist::ProcedurePlacement::QueueFront:
 			action.push_front( temp );
-			return true;
-		}
-		if (!active.program.essential)
-		{
+			break;
+		case checklist::ProcedurePlacement::SuspendActive:
 			active.sequence->setFlashing( &conn, false );
 			action.push_front( active );
 			active = temp;
-			return true;
-		}
+			break;
 	}
-	return false;
+	return true;
 }
 
 void ChecklistController::iterate()
@@ -746,7 +721,7 @@ void ChecklistController::timestep( double missiontime, ChecklistEvents eventCon
 	// Check for groups needing spawn
 	for (int i = 0; i < static_cast<int>(groups.size()); i++)
 	{
-		if (groups[i].autoSelect && !groups[i].called)
+		if (checklist::IsOutstandingSchedule( groups[i].autoSelect, groups[i].called, groups[i].relativeEvent != NO_TIME_DEF ))
 		{
 			if (groups[i].checkExec( lastMissionTime, eventController, lastScheduleClock, lastScheduleMet ))
 			{
@@ -874,6 +849,14 @@ bool ChecklistController::closeActive()
 	return true;
 }
 
+bool ChecklistController::startScheduled( int expectedGroup )
+{
+	if (active.program.group != -1) return false;
+	double remaining, met;
+	const auto* next = nextScheduled( remaining, met );
+	return next && next->group == expectedGroup && spawnCheck( expectedGroup, false, false, true );
+}
+
 const ChecklistGroup* ChecklistController::nextScheduled( double& remaining, double& met ) const
 {
 	const ChecklistGroup* next = nullptr;
@@ -881,7 +864,7 @@ const ChecklistGroup* ChecklistController::nextScheduled( double& remaining, dou
 	met = CHECKLIST_NO_TIME;
 	for (const auto& group : groups)
 	{
-		if (!group.autoSelect || group.called || group.relativeEvent == NO_TIME_DEF) continue;
+		if (!checklist::IsOutstandingSchedule( group.autoSelect, group.called, group.relativeEvent != NO_TIME_DEF )) continue;
 		double elapsed;
 		if (group.relativeEvent == MISSION_TIME && events.metValid) elapsed = events.met;
 		else if (!events.since( group.relativeEvent, clock, elapsed ))
@@ -913,7 +896,8 @@ bool ChecklistController::retrieveChecklistContainer( ChecklistContainer *input 
 {
 	if (input->program.group < 0 || input->program.group >= static_cast<int>(groups.size()))
 		return false;
-	if (!groups[input->program.group].manualSelect) // Only manually selectable checklists should be reviewable.
+	const auto& group = groups[input->program.group];
+	if (!checklist::CanSelectProcedure( group.manualSelect, group.autoSelect, group.relativeEvent != NO_TIME_DEF ))
 		return false;
 	*input = ChecklistContainer( groups[input->program.group], *this, clock, true );
 	return true;

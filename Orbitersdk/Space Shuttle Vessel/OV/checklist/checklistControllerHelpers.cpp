@@ -467,9 +467,8 @@ void ChecklistGroup::load( FILEHANDLE scn )
 
 		if (!_strnicmp( line, "CALLED", 6 ))
 		{
-			int i = 0;
-			sscanf( line + 6, "%d", &i );
-			called = (i != 0);
+			int i;
+			if (checklist::ParseScenarioIndex( line, "CALLED", 0, 1, i )) called = (i != 0);
 		}
 	}
 }
@@ -535,6 +534,7 @@ ChecklistContainer::ChecklistContainer( const ChecklistContainer &input )
 	if (input.set.size())
 		sequence += input.sequence->index;
 	startTime = input.startTime;
+	independentStart = input.independentStart;
 }
 
 void ChecklistContainer::operator=( const ChecklistContainer &input )
@@ -545,6 +545,7 @@ void ChecklistContainer::operator=( const ChecklistContainer &input )
 	if (input.set.size())
 		sequence += input.sequence->index;
 	startTime = input.startTime;
+	independentStart = input.independentStart;
 }
 
 void ChecklistContainer::initSet( const ChecklistGroup &program, std::vector<ChecklistItem> &set, ChecklistController &controller )
@@ -591,6 +592,7 @@ void ChecklistContainer::save( FILEHANDLE scn )
 		set[i].save( scn );
 	}
 	if (set.size()) oapiWriteScenario_int( scn, "SEQUENCE", sequence->index );
+	oapiWriteScenario_int( scn, "INDEPENDENT", independentStart ? 1 : 0 );
 	sprintf_s( buf, sizeof(buf), "%.3f", startTime );
 	oapiWriteScenario_string( scn, "TIME", buf );
 	oapiWriteScenario_string( scn, ChecklistContainerEndString, "" );
@@ -620,6 +622,10 @@ void ChecklistContainer::load( FILEHANDLE scn, ChecklistController &controller )
 		if (checklist::ParseScenarioIndex( line, "SEQUENCE", 0, static_cast<int>(set.size()) - 1, integer ))
 		{
 			sequence = set.begin() + integer;
+		}
+		else if (checklist::ParseScenarioIndex( line, "INDEPENDENT", 0, 1, integer ))
+		{
+			independentStart = integer != 0;
 		}
 		else if (!_strnicmp( line, "TIME", 4 ))
 		{

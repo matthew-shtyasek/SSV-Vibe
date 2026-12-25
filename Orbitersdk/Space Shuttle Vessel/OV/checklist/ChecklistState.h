@@ -61,6 +61,41 @@ namespace checklist
 		return std::isfinite( speed ) && speed >= apumodel::UNDERSPEED_PCT && speed <= apumodel::OVERSPEED_PCT && !failed;
 	}
 
+	inline bool CanSelectProcedure( bool manual, bool automatic, bool hasSchedule )
+	{
+		return manual || (automatic && hasSchedule);
+	}
+
+	inline bool IsOutstandingSchedule( bool automatic, bool called, bool hasSchedule )
+	{
+		return automatic && !called && hasSchedule;
+	}
+
+	// A mission call to a schedule already completed or dismissed must not
+	// create a second instance. Resume a queued instance or honor an explicit
+	// NAV selection, and leave failure procedures and auxiliary calls alone.
+	inline bool SkipRepeatedSchedule( bool scheduled, bool called, bool explicitSelection, bool failure, bool queued )
+	{
+		return scheduled && called && !explicitSelection && !failure && !queued;
+	}
+
+	inline bool ShouldRewindCaller( bool independentStart, int callGroup, int failGroup, int closedGroup )
+	{
+		return !independentStart && closedGroup >= 0 && (callGroup == closedGroup || failGroup == closedGroup);
+	}
+
+	// An automatic offer waits behind the active procedure. Explicit NAV selection
+	// may suspend it, even when it is marked essential. Internal call groups keep
+	// the original essential-procedure priority.
+	enum class ProcedurePlacement { Active, QueueBack, QueueFront, SuspendActive };
+	inline ProcedurePlacement PlaceProcedure( bool hasActive, bool automatic, bool explicitSelection, bool activeEssential )
+	{
+		if (!hasActive) return ProcedurePlacement::Active;
+		if (automatic) return ProcedurePlacement::QueueBack;
+		if (!explicitSelection && activeEssential) return ProcedurePlacement::QueueFront;
+		return ProcedurePlacement::SuspendActive;
+	}
+
 	inline bool ScheduledWindowReached( double elapsed, double previousElapsed, double start, double deadline, bool persistent )
 	{
 		return elapsed >= start && (persistent || elapsed - start <= deadline ||

@@ -77,6 +77,7 @@ ChecklistMFD::ChecklistMFD( DWORD w, DWORD h, VESSEL *vessel ) : MFD2( w, h, ves
 	CurrentStep = 0;
 	displayedGroup = -1;
 	displayedIndex = -1;
+	displayedScheduledGroup = -1;
 	TopStep = 0;
 	HiLghtdLine = 0;
 	HiLghtdLineDown = false;
@@ -155,7 +156,7 @@ int ChecklistMFD::ButtonMenu( const MFDBUTTONMENU **menu ) const
 		{"Toggle Flashing",0,'L'},
 		{"Scroll Up","One Page",'['},
 		{"Scroll Up","One Line",'U'},
-		{"Step Succeeds",0,'P'},
+		{"Confirm Step / Open", "Next scheduled checklist", 'P'},
 		{"Step Fails",0,'F'},
 		{"Scroll Down","One Line",'J'},
 		{"Scroll Down","One Page",']'}
@@ -330,6 +331,8 @@ bool ChecklistMFD::ConsumeKeyBuffered( DWORD key )
 				item = conn->GetChecklistItem( -1, CurrentStep );
 				if (item)
 					conn->completeChecklistItem( item );
+				else if (displayedScheduledGroup >= 0)
+					conn->StartScheduled( displayedScheduledGroup );
 			}
 			InvalidateDisplay();
 			InvalidateButtons();
@@ -810,6 +813,7 @@ bool ChecklistMFD::Update( oapi::Sketchpad* skp )
 			StepCnt++;
 		}
 
+		displayedScheduledGroup = -1;
 		if (noChecklist)
 		{
 			skp->SetTextColor( RGB( 0, 255, 0 ) );
@@ -818,6 +822,7 @@ bool ChecklistMFD::Update( oapi::Sketchpad* skp )
 			const auto* next = conn->NextScheduled( remaining, met );
 			if (next)
 			{
+				displayedScheduledGroup = next->group;
 				char line[128];
 				skp->Text( (int)(width * .5), (int)(height * .35), "NEXT CHECKLIST", 14 );
 				skp->Text( (int)(width * .5), (int)(height * .42), next->name, (int)strlen( next->name ) );
@@ -830,13 +835,14 @@ bool ChecklistMFD::Update( oapi::Sketchpad* skp )
 						skp->Text( (int)(width * .5), (int)(height * .49), line, (int)strlen( line ) );
 					}
 					const int seconds = static_cast<int>(remaining > 0.0 ? remaining : 0.0);
-					sprintf_s( line, "WAIT %02d:%02d:%02d", seconds / 3600, (seconds / 60) % 60, seconds % 60 );
+					sprintf_s( line, "IN %02d:%02d:%02d", seconds / 3600, (seconds / 60) % 60, seconds % 60 );
 				}
-				else sprintf_s( line, "WAIT %s", eventName( next->relativeEvent ) );
+				else sprintf_s( line, "EVENT %s", eventName( next->relativeEvent ) );
 				skp->Text( (int)(width * .5), (int)(height * .56), line, (int)strlen( line ) );
 			}
 			else skp->Text( (int)(width * .5), (int)(height * .4), "(No active checklist)", 21 );
-			skp->Text( (int)(width * .5), (int)(height * .64), "NAV to select one", 17 );
+			const char* hint = next ? "PRO to open / NAV to select" : "NAV to select one";
+			skp->Text( (int)(width * .5), (int)(height * .64), hint, (int)strlen( hint ) );
 		}
 	}
 	else if (screen == PROG_CHKLSTNAV)
