@@ -89,6 +89,7 @@ namespace vc
 			void ConnectIDP( unsigned int num, dps::IDP* p_idp );
 
 			void DefineGroup( UINT* _grpIndex );
+			UINT GetKeyGroupIndex(char key) const { return key >= 1 && key <= 32 ? keyGrp[key - 1] : (UINT)-1; }
 			virtual void DefineVCAnimations( UINT vc_idx ) override;
 			virtual bool OnMouseEvent( int _event, float x, float y ) override;
 	};

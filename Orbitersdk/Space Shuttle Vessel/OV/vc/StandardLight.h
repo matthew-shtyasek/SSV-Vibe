@@ -93,6 +93,7 @@ namespace vc {
 
 			void UpdateUV( void );
 			void DefineMeshGroup( UINT _panelmesh, UINT _grpIndex );
+			UINT GetGroupIndex() const { return grpIndex; }
 			void VisualCreated( void ) override;
 
 			DiscInPort input[2];

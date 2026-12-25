@@ -38,6 +38,9 @@
 
 #include <vector>
 #include <string>
+#include <array>
+#include <map>
+#include "../dps/ChecklistCommand.h"
 #include <OrbiterAPI.h>
 
 class Atlantis;
@@ -81,6 +84,8 @@ public:
 	bool GetStateString(const char *n, char *buffer, unsigned long len);
 	/// Is the item at the target? Uses positionText if not empty, else position.
 	bool IsAtTarget(const char *n, int position, const char *positionText);
+	/// Capture accepted-command serials when the active checklist step changes.
+	void BeginDPSCommandCheck(const char* item, bool force = false);
 
 	/// Move a switch to an integer position.
 	bool SetState(const char *n, int value, bool guard = false, bool hold = false);
@@ -109,6 +114,7 @@ public:
 
 	/// Move/blink the VC marker on the flashing item. Call every time step.
 	void UpdateMarker();
+	void PrepareMarker();
 	/// Remove the marker mesh (call before the vessel's meshes go away).
 	void ReleaseMarker();
 
@@ -142,6 +148,14 @@ public:
 
 private:
 	const char* GetSystemState( const char* name ) const;
+    bool IsDPSCommandAccepted(const char* item) const;
+    bool GetDPSCommandKey(const char* item, std::string& component, char& key) const;
+    std::string dpsCommandItem;
+    dps::checklistcommand::Target dpsCommandTarget;
+    bool dpsCommandValid = false;
+    std::array<uint64_t, 4> dpsCommandBaselines = {};
+    std::map<std::string, VECTOR3> dpsKeyCenters; // local mesh group centres
+
 	vc::BasicVCComponent<Atlantis> *FindComponent(const char *n, vc::BasicPanel<Atlantis> **owner = nullptr);
 
 	Atlantis *sts;

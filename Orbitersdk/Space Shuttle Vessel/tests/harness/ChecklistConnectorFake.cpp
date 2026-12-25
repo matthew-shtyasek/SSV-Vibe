@@ -23,3 +23,5 @@ bool ChecklistConnector::OmsBurnCompleted() const { return false; }
 
 bool ChecklistConnector::MpsDumpCompleted() const { return false; }
 bool ChecklistConnector::CanManuallyVerifyMissingDumpData() const { return false; }
+
+void ChecklistConnector::BeginDPSCommandCheck(const char*, bool) {}

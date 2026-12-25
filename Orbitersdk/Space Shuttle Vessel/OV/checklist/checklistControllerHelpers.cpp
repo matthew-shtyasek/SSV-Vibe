@@ -338,6 +338,7 @@ void ChecklistItem::init( std::vector<BasicExcelCell> &cells, const std::vector<
 
 void ChecklistItem::setFlashing( ChecklistConnector *conn, bool flashing )
 {
+	if (!_strnicmp(item, "CFG:", 4)) return;
 	conn->SetFlashing( item, flashing );
 }
 
@@ -365,6 +366,9 @@ bool ChecklistItem::iterate( ChecklistConnector *conn, bool autoexec )
 
 bool ChecklistItem::checkIterate( ChecklistConnector *conn )
 {
+	// AUTO acknowledges crew actions only. Instrument readings and timing
+	// decisions always require the crew's confirmation.
+	if (kind != checklist::StepKind::Action) return false;
 	// NASSP: position -1 completes immediately when auto complete is on.
 	// Items with no item name at all are "read and do" steps that need PRO
 	// on the MFD.
@@ -495,6 +499,7 @@ void ChecklistGroup::save( FILEHANDLE scn )
 
 bool ChecklistGroup::checkExec( double lastMissionTime, ChecklistEvents &eventController, double previousClock, double previousMet )
 {
+	if (obsolete(eventController)) return false;
 	double t = 0.0;
 	switch (relativeEvent)
 	{
@@ -514,6 +519,41 @@ bool ChecklistGroup::checkExec( double lastMissionTime, ChecklistEvents &eventCo
 	else if (relativeEvent > NO_TIME_DEF && previousClock != CHECKLIST_NO_TIME)
 		eventController.since( relativeEvent, previousClock, previous );
 	return checklist::ScheduledWindowReached( t, previous, time, deadline, relativeEvent >= OMS1_MODE && deadline == 0.0 );
+}
+
+bool ChecklistGroup::obsolete(const ChecklistEvents& events) const
+{
+	const auto happened = [&](RelativeEvent event) { return events.eventTime[event] != CHECKLIST_NO_TIME; };
+	const bool landing = happened(LANDING_MODE) || happened(TOUCHDOWN);
+	const bool entry = landing || happened(ENTRY_MODE);
+	const bool deorbit = entry || happened(DEORBIT_MODE);
+	const bool orbit = deorbit || happened(ORBIT_OPS_MODE);
+	const bool coast = orbit || happened(COAST_MODE) || happened(OMS2_COMPLETE);
+	const bool insertion = coast || happened(OMS1_MODE) || happened(OMS2_MODE);
+	switch (relativeEvent)
+	{
+		case MISSION_TIME:
+			if (time < 0) return events.launched || insertion;
+			// Expire ascent MET windows at coast without rejecting later
+			// mission-specific MET appointments during orbital operations.
+			if (happened(LIFTOFF))
+			{
+				for (auto phase : { OMS2_COMPLETE, COAST_MODE, ORBIT_OPS_MODE, DEORBIT_MODE, ENTRY_MODE, LANDING_MODE })
+					if (happened(phase)) return time + deadline < events.eventTime[phase] - events.eventTime[LIFTOFF];
+			}
+			return false;
+		case LIFTOFF: return insertion || happened(ET_SEPARATION);
+		case SRB_SEPARATION: return insertion || happened(ET_SEPARATION);
+		case ET_SEPARATION: return coast;
+		case OMS1_MODE:
+			return coast || (happened(OMS2_MODE) && (!_stricmp(name,"OMS-1 Burn") || !_stricmp(name,"Insertion Burn Setup")));
+		case OMS1_COMPLETE: case OMS2_MODE: return coast;
+		case OMS2_COMPLETE: case COAST_MODE: case ORBIT_OPS_MODE: return deorbit;
+		case DEORBIT_MODE: return entry;
+		case ENTRY_MODE: return landing;
+		case LANDING_MODE: return happened(TOUCHDOWN);
+		default: return false;
+	}
 }
 
 

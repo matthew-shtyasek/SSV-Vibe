@@ -79,6 +79,7 @@ Date         Developer
 
 #include <vector>
 #include "dps_defs.h"
+#include "ChecklistCommand.h"
 #include "../AtlantisSubsystem.h"
 #include <DiscInPort.h>
 #include <map>
@@ -137,6 +138,8 @@ namespace dps
 		char cScratchPadLine[64];
 		short sScratchPadLength;
 		bool syntaxerr;
+		bool checklistCommandAccepted = false;
+		checklistcommand::Journal checklistCommands;
 		unsigned short usGPCDriver;
 		unsigned short usSelectedFC;
 		DiscInPort Power;
@@ -145,8 +148,8 @@ namespace dps
 		DiscInPort MajorFuncGNC;
 		DiscInPort MajorFuncPL;
 
-		SimpleGPCSystem* pGPC1;
-		SimpleGPCSystem* pGPC2;
+		SimpleGPCSystem* pGPC1 = nullptr;
+		SimpleGPCSystem* pGPC2 = nullptr;
 		IO_Control* pIO_Control;
 		SSME_Operations* pSSME_Operations;
 		AscentDAP* pAscentDAP;
@@ -195,6 +198,9 @@ namespace dps
 		void PrintFaultMessageLine( vc::MDU* pMDU ) const;
 
 		virtual bool PutKey(unsigned short usKeyboardID, char cKey);
+		const checklistcommand::Journal& GetChecklistCommands() const { return checklistCommands; }
+		int GetChecklistMajorMode() const;
+		int GetChecklistDisplay() const { return GetDisp() == MODE_UNDEFINED ? GetSpec() : GetDisp(); }
 		void SetSpec(unsigned short spec);
 		void SetDisp(unsigned short disp);
 		void OnSaveState(FILEHANDLE scn) const override;

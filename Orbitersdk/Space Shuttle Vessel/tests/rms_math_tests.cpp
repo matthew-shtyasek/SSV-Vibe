@@ -13,6 +13,7 @@ static char g_debugstring[1024];
 #include "../OV/RMSMath.h"
 #include "../OV/PTGMath.h"
 #include "../OV/ControllerMath.h"
+#include "../OV/dps/ChecklistCommand.h"
 #include "../OV/RCSMath.h"
 #include "../OV/ADIMath.h"
 #include "../OV/APUModel.h"
@@ -367,6 +368,45 @@ static void test_controller_analog_rhc(void)
     CHECK(!analog);
     CHECK_NEAR(ctrlmath::AdvanceRhcPosition(0.0, 0.0, 1.0, 0.1, analog), 0.1, 1e-12);
     CHECK_NEAR(ctrlmath::AdvanceRhcPosition(0.5, 0.0, 0.0, 0.1, analog), 0.4, 1e-12);
+}
+
+static void test_checklist_dps_command(void)
+{
+    using namespace dps::checklistcommand;
+    Target load, rms, ops, exec;
+    CHECK(Parse("DPS:GNC:104:ITEM 22 EXEC", load));
+    CHECK(load.keys == std::string({SSV_KEY_ITEM, SSV_KEY_2, SSV_KEY_2, SSV_KEY_EXEC}));
+    CHECK(load.display == BaseDisplay);
+    CHECK(Parse("DPS:SM:201:94:ITEM 5 EXEC", rms));
+    CHECK(rms.display == 94);
+    CHECK(Parse("DPS:GNC:104:OPS 105 PRO", ops));
+    CHECK(ops.display == AnyDisplay);
+    CHECK(Parse("DPS:GNC:104:EXEC", exec));
+    CHECK(!Parse("DPS:GNC:104:ITEM 22 PRO", exec));
+    CHECK(!Parse("DPS:GNC:104xyz:EXEC", exec));
+    CHECK(!Parse("DPS:GNC:104:ITEM XXX EXEC", exec));
+    CHECK(NextKey(load, {}, false) == SSV_KEY_ITEM);
+    CHECK(NextKey(load, std::string({SSV_KEY_ITEM, SSV_KEY_2}), false) == SSV_KEY_2);
+    CHECK(NextKey(load, std::string({SSV_KEY_ITEM, SSV_KEY_2, SSV_KEY_2}), false) == SSV_KEY_EXEC);
+    CHECK(NextKey(load, std::string({SSV_KEY_ITEM, SSV_KEY_1}), false) == SSV_KEY_CLEAR);
+    CHECK(NextKey(load, "previous complete line", true) == SSV_KEY_ITEM);
+    Journal journal;
+    journal.Record(dps::GNC, 104, BaseDisplay, load.keys);
+    CHECK(journal.AcceptedSince(load, 0));
+    const auto baseline = journal.Serial();
+    CHECK(!journal.AcceptedSince(load, baseline));
+    journal.Record(dps::GNC, 104, 20, load.keys);
+    journal.Record(dps::GNC, 105, BaseDisplay, load.keys);
+    journal.Record(dps::SM, 104, BaseDisplay, load.keys);
+    CHECK(!journal.AcceptedSince(load, baseline));
+    journal.Record(dps::GNC, 104, BaseDisplay, load.keys);
+    journal.Record(dps::GNC, 104, BaseDisplay, exec.keys);
+    CHECK(journal.AcceptedSince(load, baseline)); // later receipt doesn't erase it
+    CHECK(journal.AcceptedSince(exec, baseline));
+    journal.Record(dps::SM, 201, 93, rms.keys);
+    CHECK(!journal.AcceptedSince(rms, baseline));
+    journal.Record(dps::SM, 201, 94, rms.keys);
+    CHECK(journal.AcceptedSince(rms, baseline));
 }
 
 static void test_controller_pov( void )
@@ -5742,6 +5782,7 @@ static const TestCase TESTS[] = {
 		{"celestial", test_celestial},
 		{"controller_axes", test_controller_axes},
 		{"controller_pov", test_controller_pov},
+        {"checklist_dps_command", test_checklist_dps_command},
         {"controller_analog_rhc", test_controller_analog_rhc},
 		{"controller_config", test_controller_config},
 		{"load_scale", test_load_scale},

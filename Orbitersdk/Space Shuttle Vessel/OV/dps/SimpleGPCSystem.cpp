@@ -1536,7 +1536,7 @@ void SimpleGPCSystem::OnSaveState(FILEHANDLE scn) const
 	}
 }
 
-void SimpleGPCSystem::ItemInput( int spec, int item, const char* Data, unsigned short crt )
+bool SimpleGPCSystem::ItemInput( int spec, int item, const char* Data, unsigned short crt )
 {
 	bool illegalentry = false;
 
@@ -1556,7 +1556,7 @@ void SimpleGPCSystem::ItemInput( int spec, int item, const char* Data, unsigned 
 		illegalentryfault |= (1 << (crt - 1));
 		WriteCOMPOOL_IS( SCP_ILLEGAL_ENTRY_FAULT, illegalentryfault );
 	}
-	return;
+	return !illegalentry;
 }
 
 void SimpleGPCSystem::IORESET( void )

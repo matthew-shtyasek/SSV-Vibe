@@ -36,14 +36,19 @@
 #include "../RMS.h"
 #include "../ParameterValues.h"
 #include "../dps/SimpleGPCSystem.h"
+#include "../dps/IDP.h"
+#include "../Atlantis_vc_defs.h"
+#include "../vc/Keyboard.h"
 #include "../dps/Software/GNC/OrbitDAP.h"
 #include "../dps/Software/GNC/OMSBurnSoftware.h"
 #include "../vc/BasicSwitch.h"
 #include "../vc/BasicRotarySwitch.h"
 #include "../vc/CircuitBreaker.h"
 #include "../vc/SelectorWheel.h"
+#include "../vc/PushButtonIndicator.h"
 #include <PanelGroup.h>
 #include <set>
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -208,7 +213,66 @@ vc::BasicVCComponent<Atlantis> *ChecklistConnector::FindComponent( const char *n
 
 bool ChecklistConnector::Exists( const char *n )
 {
+    if (n && !_strnicmp(n, "DPS:", 4))
+    {
+        dps::checklistcommand::Target target;
+        return dps::checklistcommand::Parse(n, target);
+    }
 	return FindComponent( n ) != nullptr;
+}
+
+void ChecklistConnector::BeginDPSCommandCheck(const char* item, bool force)
+{
+    const std::string name = item ? item : "";
+    if (!force && name == dpsCommandItem) return;
+    dpsCommandItem = name;
+    dpsCommandValid = dps::checklistcommand::Parse(name, dpsCommandTarget);
+    dpsCommandBaselines.fill(0);
+    if (!dpsCommandValid || !sts) return;
+    for (unsigned short i = 1; i <= 4; ++i)
+        if (const auto* idp = sts->GetIDP(i)) dpsCommandBaselines[i - 1] = idp->GetChecklistCommands().Serial();
+}
+
+bool ChecklistConnector::IsDPSCommandAccepted(const char* item) const
+{
+    if (!sts || !dpsCommandValid || !item || dpsCommandItem != item) return false;
+    for (unsigned short i = 1; i <= 4; ++i)
+        if (const auto* idp = sts->GetIDP(i))
+            if (idp->GetChecklistCommands().AcceptedSince(dpsCommandTarget, dpsCommandBaselines[i - 1])) return true;
+    return false;
+}
+
+bool ChecklistConnector::GetDPSCommandKey(const char* item, std::string& component, char& key) const
+{
+    if (!sts || !item || !dpsCommandValid || dpsCommandItem != item || IsDPSCommandAccepted(item)) return false;
+    const auto& target = dpsCommandTarget;
+    // Prefer the keyboard near the current crew station. IDP/CRT selects
+    // which of the four physical IDPs actually receives each keyboard.
+    unsigned short keyboards[] = {1, 2, 3};
+    const int view = sts->GetVCMode();
+    if (view == VC_PLT || view == VC_PANELR4) std::swap(keyboards[0], keyboards[1]);
+    else if (view >= VC_STBDSTATION && view <= VC_DOCKCAM) std::swap(keyboards[0], keyboards[2]);
+    const char* names[] = {"C2:LH KEYBOARD", "C2:RH KEYBOARD", "R12L:KEYBOARD"};
+    for (const unsigned short keyboard : keyboards)
+    {
+        for (unsigned short id = 1; id <= 4; ++id)
+        {
+            const auto* idp = sts->GetIDP(id);
+            if (!idp || !idp->IsKeyboardSelected(keyboard) || idp->GetMajfunc() != target.function ||
+                idp->GetChecklistMajorMode() != target.majorMode) continue;
+            if (!dps::checklistcommand::ContextMatches(target, idp->GetMajfunc(), idp->GetChecklistMajorMode(), idp->GetChecklistDisplay()))
+            {
+                // RESUME is the real key needed to return to the base page.
+                if (target.display != dps::checklistcommand::BaseDisplay) continue;
+                key = SSV_KEY_RESUME;
+            }
+            else key = dps::checklistcommand::NextKey(target, idp->GetScratchPadLineScan(), idp->IsCompleteLine());
+            if (!key) continue;
+            component = names[keyboard - 1];
+            return true;
+        }
+    }
+    return false;
 }
 
 bool ChecklistConnector::SetFlashing( const char *n, bool flash )
@@ -303,8 +367,17 @@ void ChecklistConnector::UpdateHold()
 
 bool ChecklistConnector::GetItemPosition( const char *n, VECTOR3 &pos )
 {
+    std::string keyboardComponent;
+    char keyboardKey = 0;
+    const bool dps = n && !_strnicmp(n, "DPS:", 4);
+    if (dps && !GetDPSCommandKey(n, keyboardComponent, keyboardKey)) return false;
 	vc::BasicPanel<Atlantis> *owner = nullptr;
-	vc::BasicVCComponent<Atlantis> *p = FindComponent( n, &owner );
+	vc::BasicVCComponent<Atlantis> *p = FindComponent(dps ? keyboardComponent.c_str() : n, &owner);
+    if (!p && keyboardComponent == "R12L:KEYBOARD")
+    {
+        keyboardComponent = "R11L:KEYBOARD";
+        p = FindComponent(keyboardComponent.c_str(), &owner);
+    }
 	if (!p || !owner) return false;
 
 	// the mesh the component's animations act on
@@ -316,10 +389,18 @@ bool ChecklistConnector::GetItemPosition( const char *n, VECTOR3 &pos )
 	// best: the centre of the component's own mesh group (the switch lever,
 	// cover, knob, wheel or breaker), from the mesh template
 	UINT grp = (UINT)-1;
-	if (vc::BasicSwitch *sw = dynamic_cast<vc::BasicSwitch*>(p)) grp = sw->GetGroupIndex();
+    const std::string keyId = dps ? keyboardComponent + keyboardKey : "";
+    if (dps)
+    {
+        const auto cached = dpsKeyCenters.find(keyId);
+        if (cached != dpsKeyCenters.end()) { pos = ofs + cached->second; return true; }
+        if (auto* keyboard = dynamic_cast<vc::Keyboard*>(p)) grp = keyboard->GetKeyGroupIndex(keyboardKey);
+    }
+	else if (vc::BasicSwitch *sw = dynamic_cast<vc::BasicSwitch*>(p)) grp = sw->GetGroupIndex();
 	else if (vc::BasicRotarySwitch *rs = dynamic_cast<vc::BasicRotarySwitch*>(p)) grp = rs->GetGroupIndex();
 	else if (vc::CircuitBreaker *cb = dynamic_cast<vc::CircuitBreaker*>(p)) grp = cb->GetGroupIndex();
 	else if (vc::SelectorWheel *wh = dynamic_cast<vc::SelectorWheel*>(p)) grp = wh->GetGroupIndex();
+	else if (vc::PushButtonIndicatorSingleLight *button = dynamic_cast<vc::PushButtonIndicatorSingleLight*>(p)) grp = button->GetGroupIndex();
 
 	MESHHANDLE hMesh = sts->GetMeshTemplate( mesh );
 	if (hMesh && (grp != (UINT)-1) && (grp < (UINT)oapiMeshGroupCount( hMesh )))
@@ -329,10 +410,14 @@ bool ChecklistConnector::GetItemPosition( const char *n, VECTOR3 &pos )
 		{
 			VECTOR3 c = _V( 0.0, 0.0, 0.0 );
 			for (DWORD i = 0; i < g->nVtx; i++) c += _V( g->Vtx[i].x, g->Vtx[i].y, g->Vtx[i].z );
-			pos = ofs + c / (double)g->nVtx;
+            c /= (double)g->nVtx;
+            if (dps) dpsKeyCenters.emplace(keyId, c);
+            pos = ofs + c;
 			return true;
 		}
 	}
+
+    if (dps) return false; // a keyboard pivot is not the selected key
 
 	// fallback: the animation pivot ("reference"). Only a rough guide, as
 	// panels often reuse one point on a row's hinge line for every switch.
@@ -344,6 +429,15 @@ bool ChecklistConnector::GetItemPosition( const char *n, VECTOR3 &pos )
 	}
 
 	return false;
+}
+
+void ChecklistConnector::PrepareMarker()
+{
+	if (!sts || markerIdx != (UINT)-1) return;
+	if (!hMarkerTpl) hMarkerTpl = CreateMarkerMesh();
+	if (!hMarkerTpl) return;
+	markerIdx = sts->AddMesh(hMarkerTpl);
+	if (markerIdx != (UINT)-1) sts->SetMeshVisibilityMode(markerIdx, MESHVIS_NEVER);
 }
 
 void ChecklistConnector::UpdateMarker()
@@ -362,7 +456,7 @@ void ChecklistConnector::UpdateMarker()
 	// (re)place the marker when the item changes, and once a second in case
 	// the meshes moved (centre of gravity changes)
 	const double now = oapiGetSysTime();
-	if ((flashingItem != markerItem) || (now >= markerNextCheck))
+	if ((flashingItem != markerItem) || (now >= markerNextCheck) || !_strnicmp(flashingItem.c_str(), "DPS:", 4))
 	{
 		markerNextCheck = now + 1.0;
 		markerItem = flashingItem;
@@ -370,25 +464,23 @@ void ChecklistConnector::UpdateMarker()
 		VECTOR3 pos;
 		if (!GetItemPosition( flashingItem.c_str(), pos ))
 		{
-			if (Exists( flashingItem.c_str() )) WarnNoPosition( flashingItem.c_str() );
+			if (_strnicmp(flashingItem.c_str(), "DPS:", 4) && Exists(flashingItem.c_str())) WarnNoPosition(flashingItem.c_str());
 			if ((markerIdx != (UINT)-1) && markerShown) sts->SetMeshVisibilityMode( markerIdx, MESHVIS_NEVER );
 			markerShown = false;
 			markerPos = _V( 0.0, 0.0, 0.0 );
 			return;
 		}
 
-		if ((markerIdx == (UINT)-1) || (length( pos - markerPos ) > 1e-4))
+		if (markerIdx == (UINT)-1) PrepareMarker();
+		VECTOR3 actual;
+		if (markerIdx == (UINT)-1 || !sts->GetMeshOffset(markerIdx, actual)) return;
+		if (length(pos - actual) > 1e-4)
 		{
-			if (!hMarkerTpl) hMarkerTpl = CreateMarkerMesh();
-			if (!hMarkerTpl) return;
-
-			// InsertMesh replaces the mesh in our slot, so the index stays the same
-			if (markerIdx == (UINT)-1) markerIdx = sts->AddMesh( hMarkerTpl, &pos );
-			else sts->InsertMesh( hMarkerTpl, markerIdx, &pos );
-			markerPos = pos;
-			sts->SetMeshVisibilityMode( markerIdx, MESHVIS_NEVER );
-			markerShown = false;
+			// Keep the device mesh alive. InsertMesh recreates it in the graphics
+			// client on every move, even when the mesh geometry is unchanged.
+			if (!sts->ShiftMesh(markerIdx, pos - actual)) return;
 		}
+		markerPos = pos;
 	}
 	else if (length( markerPos ) == 0.0) return;// item has no position
 
@@ -588,6 +680,38 @@ const char* ChecklistConnector::GetSystemState( const char* name ) const
 
 bool ChecklistConnector::GetStateString( const char *n, char *buffer, unsigned long len )
 {
+	// DAP selector buttons are momentary; acknowledge the accepted GPC
+	// selection, not the physical press or a lamp test.
+	if (n && !_strnicmp(n, "C3:C3_PBI", 9) && sts && sts->pSimpleGPC && sts->Get_status() == STATE_ORBITER)
+	{
+		const auto* gpc = sts->pSimpleGPC;
+		if (gpc->GetMajorMode() >= 104 && gpc->GetMajorMode() <= 303)
+		{
+			const auto* dap = dynamic_cast<const dps::OrbitDAP*>(gpc->FindSoftware("OrbitDAP"));
+			if (dap)
+			{
+				bool selected;
+				if (!_stricmp(n, "C3:C3_PBI2")) selected = gpc->ReadCOMPOOL_IS(SCP_FWD_DAP_SELECT_B_LT) != 0;
+				else if (!_stricmp(n, "C3:C3_PBI3")) selected = dap->GetDAPMode() == dps::OrbitDAP::AUTO;
+				else if (!_stricmp(n, "C3:C3_PBI10")) selected = gpc->ReadCOMPOOL_IS(SCP_FWD_RCS_JETS_NORM_LT) != 0;
+				else if (!_stricmp(n, "C3:C3_PBI16")) selected = gpc->ReadCOMPOOL_IS(SCP_FWD_ROT_ROLL_DISC_LT) != 0;
+				else if (!_stricmp(n, "C3:C3_PBI17")) selected = gpc->ReadCOMPOOL_IS(SCP_FWD_ROT_PITCH_DISC_LT) != 0;
+				else if (!_stricmp(n, "C3:C3_PBI18")) selected = gpc->ReadCOMPOOL_IS(SCP_FWD_ROT_YAW_DISC_LT) != 0;
+				else return false;
+				return sprintf_s(buffer, len, selected ? "SELECTED" : "NOT SELECTED") >= 0;
+			}
+		}
+		return false;
+	}
+    if (n && !_strnicmp(n, "DPS:", 4))
+    {
+        if (IsDPSCommandAccepted(n)) return sprintf_s(buffer, len, "DONE") >= 0;
+        if (!dpsCommandValid || dpsCommandItem != n) return sprintf_s(buffer, len, "WAIT STEP") >= 0;
+        std::string component;
+        char key = 0;
+        return sprintf_s(buffer, len, GetDPSCommandKey(n, component, key) ? "WAIT COMMAND" : "CHECK IDP MODE/PAGE") >= 0;
+    }
+
 	if (n && (!_stricmp( n, "SYS:OMS_GUIDANCE" ) || !_stricmp( n, "SYS:OMS_ORIENT" )))
 	{
 		if (!sts || !sts->pSimpleGPC) return false;

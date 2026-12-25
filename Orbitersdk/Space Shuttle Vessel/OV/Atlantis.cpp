@@ -1588,6 +1588,7 @@ void Atlantis::clbkPostCreation( void )
 		pgAft->Realize();
 		pgAftStbd->Realize();
 		if (!pChecklist->isInitialised()) pChecklist->init();
+		pChecklist->getConnector()->PrepareMarker();
 
 		RealizeSubsystemConnections();
 

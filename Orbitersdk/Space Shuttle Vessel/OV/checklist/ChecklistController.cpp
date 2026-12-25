@@ -99,7 +99,6 @@ bool ChecklistController::failChecklistItem( ChecklistItem* input )
 		return false;
 	if (input->index >= static_cast<int>(active.set.size()))
 		return false;
-	if (input->required && !conn.IsAtTarget(input->item, input->position, input->positionText)) return false;
 	active.set[input->index].status = FAILED;
 	active.set[input->index].setFlashing( &conn, false );
 	lastItemTime = clock;
@@ -116,10 +115,6 @@ bool ChecklistController::completeChecklistItem( ChecklistItem* input )
 		return false;
 	if (input->index >= static_cast<int>(active.set.size()))
 		return false;
-	if (input->required && !conn.IsAtTarget(input->item, input->position, input->positionText))
-	{
-		if (_stricmp(input->item, "SYS:MPS_DUMP") || !conn.CanManuallyVerifyMissingDumpData()) return false;
-	}
 	active.set[input->index].status = COMPLETE;
 	active.set[input->index].setFlashing( &conn, false );
 	lastItemTime = clock;
@@ -154,11 +149,6 @@ bool ChecklistController::gotoChecklistItem( ChecklistItem* input )
 	{
 		for (int i = currentItem->index; i < input->index; i++)
 		{
-			const auto& step = active.set[i];
-			if (step.required && !conn.IsAtTarget(step.item, step.position, step.positionText)) return false;
-		}
-		for (int i = currentItem->index; i < input->index; i++)
-		{
 			active.set[i].status = COMPLETE;
 			active.set[i].setFlashing( &conn, false );
 			iterate();
@@ -166,6 +156,7 @@ bool ChecklistController::gotoChecklistItem( ChecklistItem* input )
 		}
 	}
 	lastItemTime = clock;
+	if (active.program.group != -1) conn.BeginDPSCommandCheck(active.sequence->item, true);
 	return true;
 }
 
@@ -211,7 +202,10 @@ bool ChecklistController::undoChecklistItem()
 	}
 	lastItemTime = clock;
 	if (active.program.group != -1 && active.set.size())
+	{
+		conn.BeginDPSCommandCheck(active.sequence->item, true);
 		autoexecuteSlowDelay = active.sequence->getAutoexecuteSlowDelay( &conn );
+	}
 	return true;
 }
 
@@ -475,6 +469,9 @@ void ChecklistController::load( FILEHANDLE scn )
 	// no FILE line in the scenario: load the default
 	if (!initCalled) init();
 	if (active.program.group != -1 && active.itemTime != CHECKLIST_NO_TIME) lastItemTime = active.itemTime;
+	iterate();
+	conn.BeginDPSCommandCheck(active.program.group != -1 && !active.set.empty() ? active.sequence->item : "", true);
+	refreshActive();
 }
 
 bool ChecklistController::autoExecute( bool input )
@@ -531,6 +528,7 @@ bool ChecklistController::spawnCheck( int group, bool failed, bool automagic, bo
 	{
 		// Enqueuing another procedure must not change the active step's wait state.
 		if (active.program.group == previousActive) return true;
+		iterate();
 		conn.ClearHoldLatch();
 		if (active.program.group != -1 && active.set.size())
 		{
@@ -541,6 +539,33 @@ bool ChecklistController::spawnCheck( int group, bool failed, bool automagic, bo
 			waitForCompletion = false;
 		return true;
 	}
+	return false;
+}
+
+bool ChecklistController::completedOneShot(int group) const
+{
+	if (group < 0 || !groups[group].oneShot) return false;
+	return std::any_of(history.begin(), history.end(), [&](const ChecklistContainer& saved) {
+		return saved.program.group == group && !saved.set.empty() &&
+			saved.sequence->index == static_cast<int>(saved.set.size()) - 1 && saved.sequence->status == COMPLETE;
+	});
+}
+
+bool ChecklistController::hasOnlyCompletedCalls(int group) const
+{
+	const auto& items = preparedItems[group];
+	return !items.empty() && std::all_of(items.begin(), items.end(), [&](const ChecklistItem& item) {
+		return completedOneShot(item.callGroup);
+	});
+}
+
+bool ChecklistController::unavailableCall(const ChecklistItem& item) const
+{
+	if (item.callGroup < 0 || !sts) return false;
+	const auto* mission = sts->GetMissionData();
+	if (!mission) return false;
+	if (!_stricmp(item.item, "CFG:RMS")) return !mission->HasRMS(true);
+	if (!_stricmp(item.item, "CFG:ODS")) return !mission->HasODS();
 	return false;
 }
 
@@ -557,6 +582,11 @@ bool ChecklistController::doSpawnCheck( int group, bool failed, bool automagic, 
 		return false;
 	if (active.program.group == group) // Already active
 		return true;
+	if (!explicitSelection && !failed && (completedOneShot(group) || hasOnlyCompletedCalls(group)))
+	{
+		groups[group].called = true;
+		return true;
+	}
 
 	// Begin checking if it's queued up.
 	int location = -1;
@@ -653,8 +683,13 @@ bool ChecklistController::doSpawnCheck( int group, bool failed, bool automagic, 
 
 void ChecklistController::iterate()
 {
-	while (active.program.group != -1 && active.set.size() && active.sequence->status != PENDING)
+	while (active.program.group != -1 && active.set.size())
 	{
+		if (active.sequence->status == PENDING)
+		{
+			if (!completedOneShot(active.sequence->callGroup) && !unavailableCall(*active.sequence)) break;
+			active.sequence->status = COMPLETE;
+		}
 		if (active.sequence->index == (static_cast<int>(active.set.size()) - 1))
 		{
 			rememberActive();
@@ -663,6 +698,7 @@ void ChecklistController::iterate()
 		else
 		{
 			active.sequence++;
+			conn.BeginDPSCommandCheck(active.sequence->item, true);
 			autoexecuteSlowDelay = active.sequence->getAutoexecuteSlowDelay( &conn );
 		}
 
@@ -718,6 +754,7 @@ void ChecklistController::timestep( double missiontime, ChecklistEvents eventCon
 		}
 		else if (active.sequence->checkExec( missiontime + 1, active.startTime, lastItemTime, eventController, true ))
 		{
+			conn.BeginDPSCommandCheck(active.sequence->item);
 			active.sequence->setFlashing( &conn, flashing );
 		}
 	}
@@ -891,6 +928,7 @@ void ChecklistController::activate(const ChecklistContainer& container)
 		active.started = true;
 	}
 	lastItemTime = active.itemTime != CHECKLIST_NO_TIME ? active.itemTime : active.startTime;
+	conn.BeginDPSCommandCheck(active.program.group != -1 && !active.set.empty() ? active.sequence->item : "", true);
 }
 
 void ChecklistController::refreshActive()
@@ -913,6 +951,8 @@ void ChecklistController::rememberActive()
 
 void ChecklistController::advanceQueue()
 {
+	while (!action.empty() && !action.front().started &&
+		(action.front().program.obsolete(events) || completedOneShot(action.front().program.group) || hasOnlyCompletedCalls(action.front().program.group))) action.pop_front();
 	if (action.empty()) activate(ChecklistContainer());
 	else { activate(action.front()); action.pop_front(); }
 	refreshActive();
@@ -945,6 +985,7 @@ bool ChecklistController::closeActive()
 		groups[active.program.group].called = false;
 	rememberActive();
 	advanceQueue();
+	iterate();
 	return true;
 }
 
@@ -956,6 +997,7 @@ const char* ChecklistController::idleScheduleText() const
 	for (const auto& group : groups)
 	{
 		if (!group.autoSelect || group.relativeEvent == NO_TIME_DEF) continue;
+		if (group.obsolete(events) || completedOneShot(group.group) || hasOnlyCompletedCalls(group.group)) continue;
 		scheduled = true;
 		if (!group.called)
 		{
@@ -983,15 +1025,17 @@ const ChecklistGroup* ChecklistController::nextScheduled( double& remaining, dou
 	const ChecklistGroup* next = nullptr;
 	remaining = CHECKLIST_NO_TIME;
 	met = CHECKLIST_NO_TIME;
-	if (!action.empty())
+	for (const auto& queued : action)
 	{
+		if (!queued.started && (queued.program.obsolete(events) || completedOneShot(queued.program.group) || hasOnlyCompletedCalls(queued.program.group))) continue;
 		remaining = 0.0;
 		met = events.metValid ? events.met : CHECKLIST_NO_TIME;
-		return &groups[action.front().program.group];
+		return &groups[queued.program.group];
 	}
 	for (const auto& group : groups)
 	{
 		if (!checklist::IsOutstandingSchedule( group.autoSelect, group.called, group.relativeEvent != NO_TIME_DEF )) continue;
+		if (group.obsolete(events) || completedOneShot(group.group) || hasOnlyCompletedCalls(group.group)) continue;
 		double elapsed;
 		if (group.relativeEvent == MISSION_TIME && events.metValid) elapsed = events.met;
 		else if (!events.since( group.relativeEvent, clock, elapsed ))

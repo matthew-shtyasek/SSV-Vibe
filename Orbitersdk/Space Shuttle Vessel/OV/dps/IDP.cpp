@@ -182,9 +182,21 @@ namespace dps {
 	{
 		if (IsKeyboardSelected( usKeyboardID ) == false) return false;
 
+        // Observe the actual GPC/display context before a terminating key changes it.
+        const MAJORFUNCTION function = GetMajfunc();
+        const int majorMode = GetChecklistMajorMode();
+        const int display = GetChecklistDisplay();
+        std::string command;
+        if (cKey == SSV_KEY_EXEC || cKey == SSV_KEY_PRO)
+        {
+            if (!(cKey == SSV_KEY_EXEC && IsCompleteLine())) command = GetScratchPadLineScan();
+        }
+        checklistCommandAccepted = false;
+
 		switch(cKey) {
 			case SSV_KEY_RESUME:
 				OnResume();
+				checklistCommandAccepted = true;
 				ClearScratchPadLine();
 				AppendScratchPadLine( cKey );
 				break;
@@ -210,25 +222,34 @@ namespace dps {
 				break;
 			case SSV_KEY_SYSSUMM:
 				OnSysSummary();
+				checklistCommandAccepted = function != PL;
 				ClearScratchPadLine();
 				AppendScratchPadLine( cKey );
 				break;
 			case SSV_KEY_FAULTSUMM:
 				OnFaultSummary();
+				checklistCommandAccepted = true;
 				ClearScratchPadLine();
 				AppendScratchPadLine( cKey );
 				break;
 			case SSV_KEY_MSGRESET:
 				OnMsgReset();
+				checklistCommandAccepted = true;
 				break;
 			case SSV_KEY_ACK:
 				OnAck();
+				checklistCommandAccepted = true;
 				break;
 			default:
 				if(IsCompleteLine()) ClearScratchPadLine();
 				AppendScratchPadLine(cKey);
 				break;
 		}
+        if (checklistCommandAccepted && majorMode >= 0)
+        {
+            command += cKey;
+            checklistCommands.Record(function, majorMode, display, std::move(command));
+        }
 		return true;
 	}
 
@@ -299,7 +320,11 @@ namespace dps {
 	void IDP::OnExec() {
 		// check if EXEC was pressed without any ITEM input
 		if(cScratchPadLine[0] == 0 || IsCompleteLine()) {
-			GetGPC()->ExecPressed(GetSpec());
+			checklistCommandAccepted = GetGPC()->ExecPressed(GetSpec());
+            // OMS software consumes EXEC even before the burn enable window.
+            // A checklist receipt requires the actual EXEC command latch.
+            if (GetMajfunc() == GNC && pOMSBurnSoftware)
+                checklistCommandAccepted &= pOMSBurnSoftware->IsChecklistExecCommanded();
 		}
 		else {
 			std::string scratchPad=GetScratchPadLineString();
@@ -410,10 +435,19 @@ namespace dps {
 				// pass inputs to GPCs if no error
 				if (!syntaxerr)
 				{
+					checklistCommandAccepted = !items.empty();
 					for (unsigned int k = 0; k < items.size(); k++)
 					{
 						// HACK pick actual shown display
-						GetGPC()->ItemInput( (GetDisp() == dps::MODE_UNDEFINED) ? GetSpec() : GetDisp(), items[k].first, items[k].second.c_str(), usIDPID );
+						const int page = GetChecklistDisplay();
+                        checklistCommandAccepted &= GetGPC()->ItemInput(page, items[k].first, items[k].second.c_str(), usIDPID);
+                        // A burn attitude command is meaningful only with a loaded maneuver.
+                        if (GetMajfunc() == GNC && page == MODE_UNDEFINED && items[k].first == 27 && pOMSBurnSoftware)
+                        {
+                            const int mode = GetChecklistMajorMode();
+                            if (mode == 104 || mode == 105 || mode == 106 || mode == 202 || mode == 302)
+                                checklistCommandAccepted &= pOMSBurnSoftware->IsChecklistManeuverLoaded();
+                        }
 					}
 				}
 			}
@@ -424,6 +458,7 @@ namespace dps {
 				{
 					// HACK sent i/o reset
 					STS()->pSimpleGPC->IORESET();
+					checklistCommandAccepted = true;
 				}
 				else syntaxerr = true;
 			}
@@ -467,6 +502,7 @@ namespace dps {
 
 					if (GetGPC()->SetMajorModeKB( newMM, usIDPID ))
 					{
+						checklistCommandAccepted = true;
 						// if OPS transition, clear SPEC and DISP displays
 						// HACK only clears the displays on this IDP
 						if ((int)(newMM / 100) != (int)(GetGPC()->GetMajorMode() / 100))
@@ -516,6 +552,7 @@ namespace dps {
 			{
 				// HACK, this should be set in GPC
 				unsigned short tmp = GetGPC()->SetSPECDISP( newSpec, usIDPID );
+				checklistCommandAccepted = tmp != 0;
 				if (tmp == 1)
 				{
 					SetSpec( static_cast<unsigned short>(newSpec) );
@@ -1270,6 +1307,12 @@ namespace dps {
 	{
 		return pAscentDAP->GetDeltaInclination();
 	}
+
+    int IDP::GetChecklistMajorMode() const
+    {
+        const auto* gpc = GetGPC();
+        return gpc ? gpc->GetMajorMode() : -1;
+    }
 
 	SimpleGPCSystem* IDP::GetGPC( void ) const
 	{

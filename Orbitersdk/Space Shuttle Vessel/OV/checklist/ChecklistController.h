@@ -188,6 +188,7 @@ struct ChecklistGroup
 	void save(FILEHANDLE);
 	/// Check whether this group should be loaded in this timestep
 	bool checkExec(double, ChecklistEvents &, double previousClock, double previousMet);
+	bool obsolete(const ChecklistEvents&) const;
 
 	/// index defined at runtime.
 	int group;
@@ -397,6 +398,9 @@ private:
 	void advanceQueue();
 	bool restorePrevious();
 	void refreshActive();
+	bool completedOneShot(int group) const;
+	bool hasOnlyCompletedCalls(int group) const;
+	bool unavailableCall(const ChecklistItem& item) const;
 	ChecklistContainer active;
 	double lastMissionTime;
 	double lastScheduleClock;

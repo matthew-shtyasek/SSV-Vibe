@@ -176,7 +176,7 @@ public:
 	 * @param Data string containing data entered
 	 * @param crt source CRT
 	 */
-	void ItemInput( int spec, int item, const char* Data, unsigned short crt );
+	bool ItemInput( int spec, int item, const char* Data, unsigned short crt );
 
 	// HACK temporary function for I/O RESET key
 	void IORESET( void );
