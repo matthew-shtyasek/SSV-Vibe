@@ -27,6 +27,7 @@
 
   **************************************************************************/
 #include "ChecklistController.h"
+#include "ChecklistState.h"
 #include "BasicExcelVC6.hpp"
 #include <cstdio>
 #include <cstring>
@@ -376,8 +377,8 @@ void ChecklistItem::load( FILEHANDLE scn )
 
 		if (!_strnicmp( line, "STATUS", 6 ))
 		{
-			sscanf( line + 6, "%d", &i );
-			status = static_cast<Status>(i);
+			if (checklist::ParseScenarioIndex( line, "STATUS", FAILED, COMPLETE, i ))
+				status = static_cast<Status>(i);
 		}
 	}
 }
@@ -589,42 +590,41 @@ void ChecklistContainer::save( FILEHANDLE scn )
 void ChecklistContainer::load( FILEHANDLE scn, ChecklistController &controller )
 {
 	char *line;
-	int integer;
-
+	int integer = -1;
 	if (!oapiReadScenario_nextline( scn, line )) return;
-	if (!_strnicmp( line, "INDEX", 5 ))
+	if (checklist::IsScenarioMarker( line, ChecklistContainerEndString )) return;
+	if (checklist::ParseScenarioIndex( line, "INDEX", 0, static_cast<int>(controller.groups.size()) - 1, integer ))
 	{
-		sscanf( line + 5, "%d", &integer );
-		if ((integer >= 0) && (integer < static_cast<int>(controller.groups.size())))
-		{
-			*this = ChecklistContainer( controller.groups[integer], controller, 0 );
-		}
-		else
-			return;
+		*this = ChecklistContainer( controller.groups[integer], controller, 0 );
 	}
 	else
+	{
+		// Consume the rejected container so its contents cannot be interpreted as controller records.
+		while (oapiReadScenario_nextline( scn, line ))
+			if (checklist::IsScenarioMarker( line, ChecklistContainerEndString )) break;
 		return;
+	}
 
 	while (oapiReadScenario_nextline( scn, line ))
 	{
-		if (!_strnicmp( line, ChecklistContainerEndString, strlen( ChecklistContainerEndString ) )) break;
-
-		if (!_strnicmp( line, "SEQUENCE", 8 ))
+		if (checklist::IsScenarioMarker( line, ChecklistContainerEndString )) break;
+		if (checklist::ParseScenarioIndex( line, "SEQUENCE", 0, static_cast<int>(set.size()) - 1, integer ))
 		{
-			sscanf( line + 8, "%d", &integer );
-			if ((integer >= 0) && (integer < static_cast<int>(set.size())))
-				sequence = set.begin() + integer;
+			sequence = set.begin() + integer;
 		}
 		else if (!_strnicmp( line, "TIME", 4 ))
 		{
 			sscanf( line + 4, "%lf", &startTime );
 		}
-		else if (!_strnicmp( line, ChecklistItemStartString, strlen( ChecklistItemStartString ) ))
+		else if (checklist::IsScenarioMarker( line, ChecklistItemStartString ))
 		{
 			if (!oapiReadScenario_nextline( scn, line )) break;
-			sscanf( line + 5, "%d", &integer );
-			if ((integer >= 0) && (integer < static_cast<int>(set.size())))
+			if (checklist::IsScenarioMarker( line, ChecklistItemEndString )) continue;
+			if (checklist::ParseScenarioIndex( line, "INDEX", 0, static_cast<int>(set.size()) - 1, integer ))
 				set[integer].load( scn );
+			else
+				while (oapiReadScenario_nextline( scn, line ))
+					if (checklist::IsScenarioMarker( line, ChecklistItemEndString )) break;
 		}
 	}
 }

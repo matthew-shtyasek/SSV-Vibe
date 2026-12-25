@@ -27,6 +27,7 @@
 
   **************************************************************************/
 #include "ChecklistController.h"
+#include "ChecklistState.h"
 #include "BasicExcelVC6.hpp"
 #include "../Atlantis.h"
 #include "../ParameterValues.h"
@@ -438,13 +439,13 @@ void ChecklistController::load( FILEHANDLE scn )
 		{
 			if (!initCalled) init();
 			if (!oapiReadScenario_nextline( scn, line )) break;
+			if (checklist::IsScenarioMarker( line, ChecklistGroupEndString )) continue;
 			int i = -1;
-			if (!_strnicmp( line, "INDEX", 5 ))
-			{
-				sscanf( line + 5, "%d", &i );
-				if ((i >= 0) && (i < static_cast<int>(groups.size())))
-					groups[i].load( scn );
-			}
+			if (checklist::ParseScenarioIndex( line, "INDEX", 0, static_cast<int>(groups.size()) - 1, i ))
+				groups[i].load( scn );
+			else
+				while (oapiReadScenario_nextline( scn, line ))
+					if (checklist::IsScenarioMarker( line, ChecklistGroupEndString )) break;
 		}
 	}
 	// no FILE line in the scenario: load the default

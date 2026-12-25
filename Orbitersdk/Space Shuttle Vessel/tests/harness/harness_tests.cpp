@@ -1232,6 +1232,24 @@ static void test_checklist_state_matches_only_known_target( void )
 	CHECK( !checklist::PositionMatches( 1, "OFF", 0, "ON" ) );
 }
 
+static void test_checklist_scenario_index_validation( void )
+{
+	CHECK( checklist::IsScenarioMarker( "</item> \t", "</item>" ) );
+	CHECK( !checklist::IsScenarioMarker( "</item>junk", "</item>" ) );
+	int value = 2;
+	CHECK( checklist::ParseScenarioIndex( "INDEX 0", "INDEX", 0, 3, value ) && value == 0 );
+	CHECK( checklist::ParseScenarioIndex( "index\t3 ", "INDEX", 0, 3, value ) && value == 3 );
+	CHECK( !checklist::ParseScenarioIndex( "INDEX", "INDEX", 0, 3, value ) );
+	CHECK( !checklist::ParseScenarioIndex( "INDEX broken", "INDEX", 0, 3, value ) );
+	CHECK( !checklist::ParseScenarioIndex( "INDEX 999999999999999999999999", "INDEX", 0, 3, value ) );
+	CHECK( !checklist::ParseScenarioIndex( "INDEX -1", "INDEX", 0, 3, value ) );
+	CHECK( !checklist::ParseScenarioIndex( "INDEX 4", "INDEX", 0, 3, value ) );
+	CHECK( !checklist::ParseScenarioIndex( "INDEX 2junk", "INDEX", 0, 3, value ) );
+	CHECK( !checklist::ParseScenarioIndex( "INDEXED 2", "INDEX", 0, 3, value ) );
+	CHECK( value == 3 );
+	CHECK( checklist::ParseScenarioIndex( "STATUS -1", "STATUS", -1, 1, value ) && value == -1 );
+}
+
 // Verify actual packaged BIFF workbooks with the reader used by Checklist MFD.
 static void test_checklist_workbooks_load( void )
 {
@@ -5362,6 +5380,7 @@ static const TestCase TESTS[] = {
 		{"vcai_preserves_click_edges", test_vcai_preserves_click_edges},
 		{"checklist_workbooks_load", test_checklist_workbooks_load},
 		{"checklist_state_matches_only_known_target", test_checklist_state_matches_only_known_target},
+		{"checklist_scenario_index_validation", test_checklist_scenario_index_validation},
 		{"lateral_aerodynamic_units", test_lateral_aerodynamic_units},
 		{"mdms_are_powered_by_two_main_buses", test_mdms_are_powered_by_two_main_buses},
 		{"mdm_loads_follow_their_buses", test_mdm_loads_follow_their_buses},
