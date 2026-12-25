@@ -5,6 +5,9 @@
 #include <charconv>
 #include <cstring>
 #include <cmath>
+#include <string>
+#include <algorithm>
+#include <cctype>
 #include "../EPSModel.h"
 #include "../APUModel.h"
 
@@ -60,6 +63,38 @@ namespace checklist
 	{
 		return std::isfinite( speed ) && speed >= apumodel::UNDERSPEED_PCT && speed <= apumodel::OVERSPEED_PCT && !failed;
 	}
+
+    // The turn duration is a lower bound. Reserve time for acceleration,
+    // settling and the EXEC preparation window; the crew controls the DAP.
+    inline bool HasTurnMargin(double angle, double rate, double ttig)
+    {
+        return std::isfinite(angle) && std::isfinite(rate) && std::isfinite(ttig) &&
+            rate > 0.0 && angle >= 0.0 && ttig > angle / rate + 15.0;
+    }
+
+    enum class StepKind { Action, Check, Nested };
+    // Explicit metadata takes precedence; upstream/custom worksheets without
+    // it retain a semantic interpretation independent of AUTO.
+    inline StepKind ClassifyStep(const char* text, const char* item, int child, const char* kind = nullptr)
+    {
+        if (child >= 0) return StepKind::Nested;
+        if (kind && (!_stricmp(kind, "ACTION") || !_stricmp(kind, "ACTION_GATE"))) return StepKind::Action;
+        if (kind && (!_stricmp(kind, "CHECK") || !_stricmp(kind, "GATE"))) return StepKind::Check;
+        if (!text) return StepKind::Check;
+        std::string normalized(text);
+        std::transform(normalized.begin(), normalized.end(), normalized.begin(), [](unsigned char ch) { return static_cast<char>(std::toupper(ch)); });
+        text = normalized.c_str();
+        const char* checks[] = {"CHECK", "VERIFY", "CONFIRM", "MONITOR", "WAIT", "REVIEW", "NOTE", "WARNING", "AWAIT", "REPORT", "OBSERVE"};
+        for (const char* prefix : checks)
+            if (!_strnicmp(text, prefix, strlen(prefix))) return StepKind::Check;
+        if (strstr(text, " - CHECK") || strstr(text, " - VERIFY") || strstr(text,"WAIT FOR TALKBACK")) return StepKind::Check;
+        if ((strstr(text," TB ") || strstr(text," TALKBACK")) && (!item || !*item)) return StepKind::Check;
+        if (item && *item && _strnicmp(item, "SYS:", 4)) return StepKind::Action;
+        const char* commands[] = {" EXEC", " PRO", " - ", " - PUSH", "ITEM ", "GPC/CRT", "SPEC ", "SELECT ", "SET ", "PRESS ", "ENTER ", "OPEN ", "CLOSE ", "ARM ", "MANEUVER", "RESET ", "ACKNOWLEDGE", "DEPLOY "};
+        for (const char* command : commands)
+            if (strstr(text, command)) return StepKind::Action;
+        return StepKind::Check;
+    }
 
 	inline bool CanSelectProcedure( bool manual, bool automatic, bool hasSchedule )
 	{

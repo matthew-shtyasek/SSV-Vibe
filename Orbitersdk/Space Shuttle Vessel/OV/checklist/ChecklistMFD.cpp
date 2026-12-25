@@ -27,6 +27,7 @@
 
   **************************************************************************/
 #include "ChecklistMFD.h"
+#include "ChecklistState.h"
 #include "../Atlantis.h"
 #include "../mission/Mission.h"
 #include <cstdio>
@@ -763,7 +764,7 @@ bool ChecklistMFD::Update( oapi::Sketchpad* skp )
 				// Highlighted box
 				if (StepCnt == 0 || StepCnt == -CurrentStep)
 				{
-					hBr = oapiCreateBrush( (StepCnt == -CurrentStep) ? RGB( 0, 100, 0 ) : RGB( 0, 50, 0 ) );
+					hBr = oapiCreateBrush( (StepCnt == -CurrentStep) ? RGB( 35, 38, 48 ) : RGB( 18, 22, 30 ) );
 					oapi::Brush *oldBrush = skp->SetBrush( hBr );
 					oapi::Pen* oldPen = skp->SetPen( nullptr );
 					skp->Rectangle( (int)(width * .01), (int)(height * (LINE0 + cnt * HLINE + .008)), (int)(width * .99), (int)(height * (LINE1 + cnt * HLINE + .01)) );
@@ -773,8 +774,12 @@ bool ChecklistMFD::Update( oapi::Sketchpad* skp )
 				}
 
 				// Step
-				if (item->callGroup == -1) skp->SetTextColor( item->automatic ? RGB( 0, 255, 0 ) : RGB( 255, 255, 0 ) );
-				else skp->SetTextColor( RGB( 0, 255, 255 ) );
+				switch (item->kind)
+				{
+				case checklist::StepKind::Action: skp->SetTextColor(RGB(0,255,0)); break;
+				case checklist::StepKind::Nested: skp->SetTextColor(RGB(0,255,255)); break;
+				default: skp->SetTextColor(RGB(255,255,0)); break;
+				}
 				skp->SetTextAlign( oapi::Sketchpad::LEFT );
 
 				char buffer[1000];

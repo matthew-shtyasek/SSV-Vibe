@@ -1327,9 +1327,8 @@ static void test_checklist_workbooks_load( void )
         const std::string mission = entry.path().stem().string();
         const bool standard = mission == "STS-1" || mission == "STS-3" || mission == "STS-8";
         const bool generic = mission == "SSV Default Checklist";
-        const bool directGeneric = mission == "STS-101" || mission == "STS-31";
-        CHECK( autoSystem == (standard || generic ? 17 : (directGeneric || mission == "STS-126" ? 16 : 15)) );
-        CHECK( manualSystem == (standard ? 50 : (generic ? 52 : (directGeneric ? 45 : 43))) );
+        CHECK( autoSystem == (standard || generic ? 33 : (mission == "STS-126" ? 27 : 26)) );
+        CHECK( manualSystem == (standard || generic ? 50 : (mission == "STS-126" ? 47 : 44)) );
 
 	}
 	CHECK( workbookCount == 10 );
@@ -1489,27 +1488,260 @@ static void test_checklist_oms_semantics(void)
         if (entry.path().extension() != ".xls") continue;
         YExcel::BasicExcel book;
         CHECK(book.Load(entry.path().string().c_str()));
+        auto find = [](YExcel::BasicExcelWorksheet* sheet, const char* text, int col = 0) {
+            for (int row = 1; row < static_cast<int>(sheet->GetTotalRows()); ++row)
+            {
+                const char* cell = sheet->Cell(row, col)->GetString();
+                if (cell && strstr(cell, text)) return row;
+            }
+            return -1;
+        };
+        auto verifySetup = [&](YExcel::BasicExcelWorksheet* sheet) {
+            const int load = find(sheet,"ITEM 22"), target = find(sheet,"computed target"), profile = find(sheet,"DAP B / PRI"),
+                command = find(sheet,"ITEM 27"), timer = find(sheet,"ITEM 23"), autoMode = find(sheet,"C3 DAP AUTO");
+            CHECK(load > 0 && load < target && target < profile && profile < autoMode && autoMode < command && command < timer);
+            CHECK(find(sheet,"SYS:DAP_B_PRI",8) == profile);
+            CHECK(find(sheet,"SYS:MM",8) == 1);
+            CHECK(find(sheet,"XXX") == -1);
+        };
+        auto verifyBurn = [&](YExcel::BasicExcelWorksheet* sheet) {
+            const int arm = find(sheet,"ARM/PRESS"), att = find(sheet,"SYS:OMS_ATT",8), exec = find(sheet,"TIG-15"),
+                cutoff = find(sheet,"SYS:OMS_CUTOFF",8), off = find(sheet,"OMS ENG LEFT - OFF");
+            CHECK(arm > 0 && arm < att && att < exec && exec < cutoff && cutoff < off);
+            CHECK(find(sheet,"XXX") == -1);
+            if (cutoff > 0) CHECK(!strcmp(sheet->Cell(cutoff,14)->GetString(),"GATE"));
+            if (off > 0) CHECK(sheet->Cell(off,10)->GetInteger() == 0);
+        };
         for (const char* name : {"OMS-1 Burn", "OMS-2 Burn", "OMS-2 Followup"})
         {
             auto* sheet = book.GetWorksheet(name);
             if (!sheet) continue;
-            auto text = [&](int row) { const char* value = sheet->Cell(row,0)->GetString(); return std::string(value ? value : ""); };
-            CHECK(text(3).find("ITEM 22") != std::string::npos);
-            CHECK(text(4).find("computed target") != std::string::npos);
-            CHECK(text(5).find("ITEM 23") != std::string::npos);
-            CHECK(text(6).find("AUTO") != std::string::npos);
-            CHECK(text(7).find("ITEM 27") != std::string::npos);
-            CHECK(text(16).find("Defer") != std::string::npos);
-            for (int row = 17; row <= 21; ++row) CHECK(sheet->Cell(row,10)->GetInteger() == 0);
-            for (int row = 1; row < static_cast<int>(sheet->GetTotalRows()); ++row)
-                CHECK(text(row).find("XXX") == std::string::npos);
-            CHECK(strstr(sheet->Cell(1,8)->GetString(),"SYS:MM") != nullptr);
-            const char* mode = sheet->Cell(1,9)->GetString();
-            CHECK(mode && !strncmp(mode, "MM", 2));
+            verifySetup(sheet);
+            verifyBurn(sheet);
+            if (strcmp(name,"OMS-1 Burn"))
+            {
+                const int start = find(sheet,"ITEM 27");
+                CHECK(find(sheet,"APU Shutdown",11) > start);
+                CHECK(find(sheet,"MPS Power Down",11) > find(sheet,"APU Shutdown",11));
+                CHECK(find(sheet,"ET Umbilical Doors",11) > find(sheet,"MPS Power Down",11));
+            }
+        }
+        if (auto* setup = book.GetWorksheet("OMS 2 Burn Setup"))
+        {
+            verifySetup(setup);
+            const int start = find(setup,"ITEM 27");
+            CHECK(find(setup,"APU HYD Shutdown",11) > start);
+            CHECK(find(setup,"MPS Power Down",11) > find(setup,"APU HYD Shutdown",11));
+            CHECK(find(setup,"ET Umbilical Door Closure",11) > find(setup,"MPS Power Down",11));
+            CHECK(find(setup,"OMS 2 Burn",11) > find(setup,"ET Umbilical Door Closure",11));
+            verifyBurn(book.GetWorksheet("OMS 2 Burn"));
+        }
+        auto* apu = book.GetWorksheet("APU Shutdown");
+        if (!apu) apu = book.GetWorksheet("APU HYD Shutdown");
+        CHECK(apu != nullptr);
+        if (apu)
+        {
+            CHECK(find(apu,"SYS:MPS_DUMP",8) < find(apu,"APU OPERATE 1 - OFF"));
+            CHECK(find(apu,"MASTER ALARM") > find(apu,"APU OPERATE 3 - OFF"));
+            CHECK(find(apu,"APU CNTLR PWR 1 - ON") > find(apu,"APU FUEL TK VLV 3 - CLOSE"));
+        }
+        auto* mps = book.GetWorksheet("MPS Power Down");
+        CHECK(mps && find(mps,"MPS ENGINE POWER LEFT AC2 - OFF") > find(mps,"SYS:MPS_DUMP",8));
+        auto* doors = book.GetWorksheet("ET Umbilical Doors");
+        if (!doors) doors = book.GetWorksheet("ET Umbilical Door Closure");
+        CHECK(doors != nullptr);
+        if (doors)
+        {
+            const int mode = find(doors,"MODE - GPC/MAN"), stow = find(doors,"CENTERLINE LATCH - STOW"), close = find(doors,"LEFT DOOR - CLOSE"), latch = find(doors,"LEFT LATCH - LATCH");
+            CHECK(mode > 0 && mode < stow && stow < close && close < latch);
+            CHECK(find(doors,"Verify both door talkbacks CLOSED") < latch);
         }
         for (const char* name : {"Post insertion and coast", "Orbit operations", "Deorbit preparation", "Entry preparation", "Landing and rollout", "Postlanding safing"})
             CHECK(book.GetWorksheet(name) != nullptr);
     }
+}
+
+namespace fake { extern std::string checklistTarget; }
+static void test_checklist_nested_deferred(void)
+{
+    const auto path = std::filesystem::path(g_root) / "Doc/SSV/Checklists/STS-1.xls";
+    ChecklistController controller;
+    CHECK(controller.init(path.string().c_str()));
+    const auto groups = *controller.getChecklistList();
+    auto group = [&](const char* name) {
+        for (const auto& entry : groups) if (!strcmp(entry.name,name)) return entry.group;
+        return -1;
+    };
+    const int parent = group("OMS-2 Burn"), apu = group("APU Shutdown"), mps = group("MPS Power Down"), doors = group("ET Umbilical Doors"), deferred = group("Deferred safing");
+    CHECK(parent >= 0 && apu >= 0 && mps >= 0 && doors >= 0 && deferred >= 0);
+    if (parent < 0 || apu < 0 || mps < 0 || doors < 0) return;
+    CHECK(controller.getChecklistItem(parent,0) != nullptr);
+    ChecklistItem* item = nullptr;
+    for (int offset = 0; (item = controller.getChecklistItem(-1,offset)) && item->callGroup != apu; ++offset) {}
+    CHECK(item && item->kind == checklist::StepKind::Nested);
+    if (!item) return;
+    CHECK(controller.gotoChecklistItem(item));
+    CHECK(controller.failChecklistItem(controller.getChecklistItem(-1,0))); // defer APU until cutoff
+    item = controller.getChecklistItem(-1,0);
+    CHECK(item && item->callGroup == mps);
+    CHECK(controller.completeChecklistItem(item));
+    CHECK(controller.activeGroup() == mps);
+    item = controller.getChecklistItem(-1,0);
+    CHECK(item && item->required);
+    CHECK(!controller.completeChecklistItem(item)); // actual dump is not complete
+    CHECK(!controller.failChecklistItem(item));
+    CHECK(!controller.gotoChecklistItem(controller.getChecklistItem(-1,1)));
+    fake::File saved;
+    controller.save(&saved);
+    ChecklistController restored;
+    char* line;
+    CHECK(oapiReadScenario_nextline(&saved,line));
+    restored.load(&saved);
+    CHECK(restored.activeGroup() == mps);
+    fake::checklistTarget = "SYS:MPS_DUMP";
+    CHECK(restored.completeChecklistItem(restored.getChecklistItem(-1,0)));
+    fake::checklistTarget.clear();
+    for (int n = 0; n < 100 && restored.activeGroup() == mps; ++n) { if (!restored.completeChecklistItem(restored.getChecklistItem(-1,0))) { CHECK(false); break; } }
+    CHECK(restored.activeGroup() == parent);
+    item = restored.getChecklistItem(-1,0);
+    CHECK(item && item->callGroup == doors);
+    CHECK(restored.failChecklistItem(item));
+    restored.fireEvent(OMS2_COMPLETE);
+    restored.timestep(10.0,restored.getEvents());
+    CHECK(restored.activeGroup() == parent);
+    double remaining, met;
+    auto* next = restored.nextScheduled(remaining,met);
+    CHECK(next && next->group == deferred);
+    CHECK(restored.closeActive());
+    CHECK(restored.activeGroup() == deferred);
+    CHECK(restored.completeChecklistItem(restored.getChecklistItem(-1,0)));
+    CHECK(restored.activeGroup() == apu);
+    fake::checklistTarget = "SYS:MPS_DUMP";
+    CHECK(restored.completeChecklistItem(restored.getChecklistItem(-1,0)));
+    fake::checklistTarget.clear();
+    for (int n = 0; n < 100 && restored.activeGroup() == apu; ++n) { if (!restored.completeChecklistItem(restored.getChecklistItem(-1,0))) { CHECK(false); break; } }
+    CHECK(restored.activeGroup() == deferred);
+    CHECK(restored.completeChecklistItem(restored.getChecklistItem(-1,0)));
+    CHECK(restored.activeGroup() == deferred); // completed MPS is not repeated
+    CHECK(restored.completeChecklistItem(restored.getChecklistItem(-1,0)));
+    CHECK(restored.activeGroup() == doors);
+}
+
+static void test_checklist_route_all_missions(void)
+{
+    const auto folder = std::filesystem::path(g_root) / "Doc/SSV/Checklists";
+    int missions = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(folder))
+    {
+        if (entry.path().extension() != ".xls") continue;
+        ++missions;
+        ChecklistController controller;
+        CHECK(controller.init(entry.path().string().c_str()));
+        const auto groups = *controller.getChecklistList();
+        auto find = [&](const char* name) {
+            for (const auto& group : groups) if (!strcmp(group.name,name)) return group.group;
+            return -1;
+        };
+        const int standard = find("OMS-1 Burn"), direct = find("OMS-2 Burn"), detailed = find("OMS 2 Burn Setup");
+        const int profile = find("Insertion Burn Setup"), followup = find("OMS-2 Followup");
+        int apuStart = find("T-5 APU Start");
+        if (apuStart < 0) apuStart = find("APU HYD Start");
+        int arm = find("T-30 OMS and Boilers");
+        if (arm < 0) arm = find("T-30 OMS GN2 and WSB");
+        if (arm < 0) arm = find("OMS and boiler readiness");
+        CHECK(apuStart >= 0 && arm >= 0);
+        if (apuStart < 0 || arm < 0) continue;
+        CHECK(controller.getChecklistItem(arm,0) != nullptr);
+        bool armedLeft = false, armedRight = false;
+        for (int n = 0; const auto* step = controller.getChecklistItem(-1,n); ++n)
+        {
+            armedLeft |= !strcmp(step->item,"C3:OMS ENG LEFT") && !strcmp(step->positionText,"ARM/PRESS");
+            armedRight |= !strcmp(step->item,"C3:OMS ENG RIGHT") && !strcmp(step->positionText,"ARM/PRESS");
+        }
+        CHECK(armedLeft && armedRight);
+        CHECK(controller.closeActive());
+        CHECK(controller.getChecklistItem(apuStart,0) != nullptr);
+        bool low = false, speed = false, high = false;
+        for (int n = 0; n < 100 && controller.activeGroup() == apuStart; ++n)
+        {
+            auto* step = controller.getChecklistItem(-1,0);
+            CHECK(step != nullptr);
+            if (!step) break;
+            if (step->required)
+            {
+                CHECK(!controller.completeChecklistItem(step));
+                fake::checklistTarget = step->item;
+                low |= !strcmp(step->positionText,"ALL LOW RANGE");
+                speed |= !strcmp(step->positionText,"ALL IN RANGE");
+                high |= !strcmp(step->positionText,"ALL >=2800 PSI");
+            }
+            if (strstr(step->item,"HYD MAIN PUMP PRESS") && !strcmp(step->positionText,"NORM")) CHECK(low && speed);
+            const bool completed = controller.completeChecklistItem(step);
+            fake::checklistTarget.clear();
+            CHECK(completed);
+            if (!completed) break;
+        }
+        CHECK(low && speed && high);
+        CHECK(controller.activeGroup() != apuStart);
+        int post = find("Post MECO");
+        if (post < 0) post = find("Ascent Procedures");
+        if (post < 0) post = profile;
+        CHECK(post >= 0);
+        if (post < 0) continue;
+        CHECK(controller.getChecklistItem(post,0) != nullptr);
+        if (direct >= 0 || detailed >= 0 || standard >= 0)
+        {
+            const int expected = detailed >= 0 ? detailed : (standard >= 0 ? standard : direct);
+            ChecklistItem* child = nullptr;
+            for (int n = 0; (child = controller.getChecklistItem(-1,n)) && child->callGroup != expected; ++n) {}
+            CHECK(child != nullptr);
+            if (child)
+            {
+                CHECK(child->kind == checklist::StepKind::Nested);
+                CHECK(controller.gotoChecklistItem(child));
+                CHECK(controller.completeChecklistItem(controller.getChecklistItem(-1,0)));
+                CHECK(controller.activeGroup() == expected);
+                CHECK(controller.closeActive());
+            }
+        }
+        else CHECK(followup >= 0); // known direct profile first selects MM105
+        const int deferred = find("Deferred safing"), orbit = find("Orbit operations");
+        CHECK(deferred >= 0 && orbit >= 0);
+        if (orbit < 0) continue;
+        CHECK(controller.getChecklistItem(orbit,0) != nullptr);
+        bool plbd = false;
+        for (int n = 0; const auto* step = controller.getChecklistItem(-1,n); ++n)
+            if (step->callGroup >= 0 && (strstr(step->text,"PLB") || strstr(step->text,"Payload bay"))) plbd = true;
+        CHECK(plbd);
+    }
+    CHECK(missions == 10);
+}
+
+static void test_checklist_semantic_colors_and_turn_margin(void)
+{
+    using checklist::ClassifyStep;
+    using checklist::StepKind;
+    CHECK(ClassifyStep("ITEM 22 EXEC", "", -1) == StepKind::Action);
+    CHECK(ClassifyStep("OMS ENG LEFT - OFF", "C3:OMS ENG LEFT", -1) == StepKind::Action);
+    CHECK(ClassifyStep("Check OMS thrust", "SYS:OMS_THRUST", -1) == StepKind::Check);
+    CHECK(ClassifyStep("APU/HYD READY TO START tb (three) - GREY", "", -1) == StepKind::Check);
+    CHECK(ClassifyStep("PLB DOORS - WAIT FOR TALKBACK OP", "", -1) == StepKind::Check);
+    CHECK(ClassifyStep("APU shutdown", "", 1) == StepKind::Nested);
+    CHECK(ClassifyStep("Wait for actual cutoff", "SYS:OMS_CUTOFF", -1, "GATE") == StepKind::Check);
+    CHECK(ClassifyStep("TIG-15 s: EXEC", "SYS:OMS_EXEC", -1, "ACTION_GATE") == StepKind::Action);
+    CHECK(!checklist::HasTurnMargin(22.567,0.2,98.004));
+    CHECK(!checklist::HasTurnMargin(22.567,0.5,47.371));
+    CHECK(checklist::HasTurnMargin(22.567,0.5,98.004));
+    CHECK(!checklist::HasTurnMargin(22.567,0.0,98.004));
+    ChecklistEvents events;
+    events.eventTime[MPS_DUMP_COMPLETE] = 123.0;
+    fake::File scn;
+    events.save(&scn);
+    char* marker;
+    CHECK(oapiReadScenario_nextline(&scn,marker));
+    ChecklistEvents restored;
+    restored.load(&scn);
+    CHECK_NEAR(restored.eventTime[MPS_DUMP_COMPLETE],123.0,1e-12);
 }
 
 // A combined switch and equipment-indication item must wait for manual
@@ -1527,7 +1759,7 @@ static void test_checklist_mixed_indications_manual( void )
 	const Case cases[] = {
 		{"Release ROEU Latches", "PRI PL MNC - OFF (tb-OFF)", false},
 		{"OBSS Handoff SRMS to SSRMS", "MODE - OPR CMD, ENTER (READY lt on)", false},
-		{"OMS 2 Burn", "TIG-2: OMS ENG L - ARM/PRESS", false},
+		{"OMS 2 Burn", "Selected LEFT OMS ENG - ARM/PRESS or retain armed", false},
 		{"Ingress Switch Check", "RAD LAT CNTL SYS A - CHECK OFF", false},
 		{"Ingress Switch Check", "L HUD MODE (F6U) - CHECK NORM", true},
 	};
@@ -5752,6 +5984,9 @@ static const TestCase TESTS[] = {
 		{"checklist_advisory_schedule", test_checklist_advisory_schedule},
         {"checklist_controller_history", test_checklist_controller_history},
         {"checklist_oms_semantics", test_checklist_oms_semantics},
+        {"checklist_nested_deferred", test_checklist_nested_deferred},
+        {"checklist_route_all_missions", test_checklist_route_all_missions},
+        {"checklist_semantic_colors_and_turn_margin", test_checklist_semantic_colors_and_turn_margin},
 		{"lateral_aerodynamic_units", test_lateral_aerodynamic_units},
 		{"mdms_are_powered_by_two_main_buses", test_mdms_are_powered_by_two_main_buses},
 		{"mdm_loads_follow_their_buses", test_mdm_loads_follow_their_buses},

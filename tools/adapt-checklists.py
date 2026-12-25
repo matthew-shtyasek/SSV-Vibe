@@ -10,19 +10,19 @@ import xlrd
 from xlutils.copy import copy
 
 
-def row(text, panel='', item='', position='', info=''):
-    return [text, '', '', panel, '', '', '', info, item, position, int(bool(item)), '', '', '']
+def row(text, panel='', item='', position='', info='', kind=''):
+    return [text, '', '', panel, '', '', '', info, item, position, int(bool(item)), '', '', '', kind]
 
 
 def switch(panel, name, position, info='Check the actual switch and system response; confirm indications separately.'):
-    return row(f'{name} - {position}', panel, f'{panel}:{name}', position, info)
+    return row(f'{name} - {position}', panel, f'{panel}:{name}', position, info, 'ACTION')
 
 
-def system(text, panel, name, target='', info=''):
+def system(text, panel, name, target='', info='', kind='CHECK'):
     # A blank target is an indication for manual interpretation, never auto-completed.
     if name == 'MM' and target:
         target = 'MM' + target  # preserve label rather than numeric switch position
-    result = row(text, panel, f'SYS:{name}', target, info)
+    result = row(text, panel, f'SYS:{name}', target, info, kind)
     result[10] = int(bool(target))
     return result
 
@@ -111,35 +111,144 @@ PROCEDURES = {
 }
 
 
-def oms_insertion(first, standard):
+def nested(name, info='', timed=False):
+    step = system(name + ' (PRO / FAIL)', 'GNC', 'OMS_GUIDANCE', '', info) if timed else row(name + ' (PRO / FAIL)', info=info)
+    step[11] = name
+    return step
+
+
+def wait(seconds, text, panel='R2', info=''):
+    step = row(text, panel, info=info, kind='CHECK')
+    step[1], step[2] = seconds, 'LAST_ITEM_RELATIVE'
+    return step
+
+
+def manual_action(text, panel, item='', position='', info=''):
+    step = row(text, panel, item, position, info, 'ACTION')
+    step[10] = 0
+    return step
+
+
+def apu_start():
+    return [row('At mission APU start point; verify boiler water and supply', 'R2', info='Nominal countdown uses T-5 min. Confirm crew and launch commit conditions.'),
+            *[switch('R2',f'BOILER PWR {i}','ON') for i in range(1,4)],
+            *[switch('R2',f'BOILER CNTLR/HTR {i}','A') for i in range(1,4)],
+            *[switch('R2',f'BOILER N2 SUPPLY {i}','ON') for i in range(1,4)],
+            *[switch('R2',f'APU CNTLR PWR {i}','ON') for i in range(1,4)],
+            *[switch('R2',f'APU FUEL TK VLV {i}','OPEN') for i in range(1,4)],
+            *[switch('R2',f'HYD MAIN PUMP PRESS {i}','LOW') for i in range(1,4)],
+            *[switch('R2',f'APU OPERATE {i}','START/RUN') for i in range(1,4)],
+            system('Verify actual APU speeds in range', 'DPS','APU_SPEED','ALL IN RANGE','Confirm temperatures and warning status separately.', 'GATE'),
+            system('Verify actual low hydraulic pressure', 'DPS','HYD_PRESS','ALL LOW RANGE','Check LO pressure on all systems before NORM.', 'GATE'),
+            *[switch('R2',f'HYD MAIN PUMP PRESS {i}','NORM') for i in range(1,4)],
+            system('Verify all actual hydraulic pressures', 'DPS','HYD_PRESS','ALL >=2800 PSI','Check temperatures, leaks and launch readiness.', 'GATE')]
+
+
+def apu_shutdown():
+    return [system('Wait for actual MPS dump/stow completion', 'DPS', 'MPS_DUMP', 'COMPLETE', 'Nominal MPS dump and stow must complete before APU shutdown. The modeled dump may take longer than the historical timing. For a preinitialized orbit scenario verify actual stow manually.', 'GATE'),
+            row('Verify MPS/TVC isolation - historical R4 check', 'R4', info='R4 isolation valves are not modeled; verify engine stow and guidance status.'),
+            *[switch('R2', f'APU AUTO SHUT DOWN {i}', 'ENABLE') for i in range(1,4)],
+            *[switch('R2', f'BOILER CNTLR/HTR {i}', 'OFF') for i in range(1,4)],
+            *[switch('R2', f'APU OPERATE {i}', 'OFF') for i in range(1,4)],
+            system('Verify actual APU speeds rundown and hydraulic pressure', 'DPS', 'APU_SPEED', '', 'Check APU speeds, HYD pressure and expected shutdown warnings.'),
+            manual_action('Acknowledge MASTER ALARM after identifying expected shutdown', 'F2/F4', info='Investigate unexpected faults. Press MASTER ALARM after identifying the warning.'),
+            *[switch('R2', f'APU FUEL TK VLV {i}', 'CLOSE') for i in range(1,4)],
+            *[switch('R2', f'APU CNTLR PWR {i}', 'ON') for i in range(1,4)],
+            row('Verify HYD MAIN PUMP PRESS switches remain NORM', 'R2', kind='CHECK'),
+            *[switch('R2', f'BOILER N2 SUPPLY {i}', 'OFF') for i in range(1,4)],
+            *[switch('A12', f'APU HEATER GAS GEN/FUEL PUMP {i}', 'A AUTO') for i in range(1,4)],
+            system('Verify APU rundown and actual HYD pressures', 'DPS', 'HYD_PRESS', '', 'Confirm expected rundown, remaining pressure and no unexplained faults.')]
+
+
+def mps_safing():
+    return [system('Wait for actual MPS dump completion', 'DPS', 'MPS_DUMP', 'COMPLETE', 'Do not power down engines while the nominal automatic dump or stow is in progress.', 'GATE'),
+            *[switch('R2', 'MPS ENGINE POWER ' + name, 'OFF') for name in ('LEFT AC2','LEFT AC3','CTR AC1','CTR AC2','RIGHT AC3','RIGHT AC1')],
+            *[switch('R2', f'MPS He ISOLATION {bank} {engine}', 'GPC') for bank in ('A','B') for engine in ('LEFT','CTR','RIGHT')],
+            switch('R2', 'MPS PNEUMATICS He ISOL', 'GPC'),
+            *[switch('R2', f'MPS He INTERCONNECT {engine}', 'GPC') for engine in ('LEFT','CTR','RIGHT')],
+            row('Confirm MPS vacuum inerting and safing indications', 'DPS', info='Nominal automatic vacuum inerting is modeled. Historical R4 vent/fill-drain controls are not modeled.')]
+
+
+def et_doors():
+    return [switch('R2','ET UMBILICAL DOOR MODE','GPC/MAN', 'Only after MPS safing and when TIG permits; if required, defer via FAIL on parent.'),
+            switch('R2','ET UMBILICAL DOOR CENTERLINE LATCH','STOW'),
+            wait(6, 'Verify centerline latch talkback STOW', info='Allow 12 s if operating on one motor; actual indication must agree.'),
+            switch('R2','ET UMBILICAL DOOR CENTERLINE LATCH','GND'),
+            *[switch('R2', f'ET UMBILICAL DOOR {side} LATCH','RELEASE') for side in ('LEFT','RIGHT')],
+            row('Verify both door latches released', 'R2', kind='CHECK'),
+            *[switch('R2', f'ET UMBILICAL DOOR {side} DOOR','CLOSE') for side in ('LEFT','RIGHT')],
+            wait(24, 'Verify both door talkbacks CLOSED', info='Allow 48 s on one motor. Confirm actual indications before latch commands.'),
+            *[switch('R2', f'ET UMBILICAL DOOR {side} LATCH','LATCH') for side in ('LEFT','RIGHT')],
+            wait(6, 'Verify both latch talkbacks LATCHED', info='Allow 12 s on one motor. Actual position is required.'),
+            *[switch('R2', f'ET UMBILICAL DOOR {side} {device}','OFF') for device in ('LATCH','DOOR') for side in ('LEFT','RIGHT')],
+            switch('R2','ET UMBILICAL DOOR MODE','GPC'),
+            row('Verify closed and latched indications after mode GPC', 'R2', kind='CHECK')]
+
+
+def plbd_open(ku=False):
+    result = [row('Verify planned opening attitude and thermal conditions', 'DPS', info='Use UNIV PTG mission target and actual attitude; hold the required attitude. Confirm GO for doors.', kind='CHECK'),
+              manual_action('GNC OPS 201 only if still MM106','C2 LH',info='If already MM201, skip repeat command.'),
+              manual_action('IDP/CRT 2 MAJ FUNC - SM','C2',info='Use the SM CRT for the following commands.'),
+              manual_action('SM OPS 201 PRO if needed, then OPS 202 PRO','C2 RH',info='Verify SM PL BAY DOORS page. Skip command if already in target mode.'),
+              switch('R13L','PL BAY DOOR','STOP'),
+              manual_action('SM ITEM 1 EXEC - AC POWER ON','C2 RH',info='Verify AC POWER ON star; skip if already set.'),
+              manual_action('SM ITEM 3 EXEC - AUTO MODE SEL if no star','C2 RH',info='ITEM 3 toggles auto mode with door switch STOP. Verify AUTO MODE SEL star.'),
+              *[switch('R13L',f'PL BAY MECH PWR SYS {i}','ON') for i in (1,2)],
+              *[switch('R13L',f'PL BAY DOOR SYS {i}','ENABLE') for i in (1,2)],
+              switch('R13L','PL BAY DOOR','OPEN'), row('Wait for actual open door and latch talkbacks','R13L',kind='CHECK'),
+              switch('R13L','PL BAY DOOR','STOP'),
+              *[switch('R13L',f'RADIATOR LATCH CONTROL SYS {side}','RELEASE') for side in ('A','B')],
+              row('Wait for both radiator latch RELEASE indications','R13L',kind='CHECK'),
+              *[switch('R13L',f'RADIATOR LATCH CONTROL SYS {side}','OFF') for side in ('A','B')],
+              *[switch('R13L',f'RADIATOR CONTROL SYS {side}','DEPLOY') for side in ('A','B')],
+              row('Wait for actual radiator deployed talkbacks','R13L',kind='CHECK'),
+              *[switch('R13L',f'RADIATOR CONTROL SYS {side}','OFF') for side in ('A','B')]]
+    if ku:
+        result += [switch('R13L','KU ANTENNA DIRECT STOW','OFF'), switch('R13L','KU ANTENNA','DEPLOY'), row('Confirm actual Ku antenna deployment','R13L',kind='CHECK')]
+    result += [row('Verify no active unexpected warnings','DPS',kind='CHECK')]
+    return result
+
+def oms_setup(first):
     mode = '104' if first else '105'
-    initial = 'Verify automatic MM104; no OPS 104 PRO' if first else 'If MM104 select OPS 105 PRO; verify MM105'
-    next_mode = '105' if first else '106'
-    items = [system(initial, 'GNC', 'MM', mode, 'Verify ET physically separated. Confirm mission insertion profile; OPS 105 only from MM104 after a planned OMS-1, or for direct insertion.'),
-            system('Review mission I-load TIG, engine selection and target', 'GNC', 'OMS_GUIDANCE', '', 'MNVR shows the preloaded TIG and targeting parameters. Verify against the mission plan; do not enter a generic time, delta-V or roll angle.'),
-            row('ITEM 22 EXEC - LOAD', 'GNC', info='LOAD computes burn attitude and VGO from the selected mission solution. If already loaded, verify it matches the intended burn.'),
-            system('Verify computed target, TIG, attitude and VGO', 'GNC', 'OMS_GUIDANCE', '', 'Check MNVR and engine selection; use INFO for live TTIG and VGO in ft/s.'),
-            row('ITEM 23 EXEC - TIMER', 'GNC', info='Start timer after LOAD; verify time remaining on MNVR.'),
-            row('DAP - AUTO / PRI / DISC RATE', 'C3', info='Establish AUTO for immediate burn-attitude maneuver. Do not select FREE unless a manual maneuver is specifically needed.'),
-            system('ITEM 27 EXEC - begin AUTO maneuver now', 'GNC', 'OMS_ORIENT', '', 'Start as early as possible. INFO shows actual attitude error and minimum turn time; START NOW indicates little time to settle.'),
-            row('Check MPS propellant dump configuration', 'R2', info='Verify MPS PRPLT DUMP SEQUENCE GPC and actual dump status per mission. Do not stop a nominal automatic dump or power down early.'),
-            system('Check maneuver progress and time remaining', 'DAP', 'OMS_ORIENT', '', 'Manual preorientation only if needed and safe per mission; CDR/PLT controller power ON, INRTL ADI, FREE/PRI/PULSE for manual maneuver, then AUTO and ITEM 27 again.'),
-            switch('F6', 'ADI ATTITUDE', 'INRTL'), switch('F8', 'ADI ATTITUDE', 'INRTL'),
-            row('Set event timer for actual TIG', 'GNC', info='Use MNVR time-to-go; verify the timer agreed with ITEM 23.'),
-            system('Verify RCS feed and DAP operation', 'DAP', 'RCS_FEED', '', 'Check available jets and actual attitude rates.'),
-            row('Confirm selected engines and OMS feed/pressure', 'O8', info='Check GNC SYS SUMM 2 and mission engine selection; single-engine burns need only selected engine armed.'),
-            system('Verify attitude error and remaining TIG', 'DAP', 'OMS_ORIENT', '', 'If insufficient time, review guidance and procedure; do not change targets or accelerate DAP just to satisfy checklist.'),
-            row('Defer APU/HYD safing and ET doors if TIG is near', 'R2', info='OMS-1 priority. After OMS-1 or direct insertion, prepare OMS-2 and establish AUTO first. If time permits use NAV APU Shutdown, then MPS Power Down, then ET Umbilical Doors; CLOSE resumes this card. If not, defer.'),
-            row('TIG-2 min: selected LEFT OMS ENG ARM/PRESS', 'C3', 'C3:OMS ENG LEFT', 'ARM/PRESS', 'Only if selected and actual pressure conditions are met; if less than 120 s remain, arm promptly after LOAD and attitude command. Verify manually.'),
-            row('TIG-2 min: selected RIGHT OMS ENG ARM/PRESS', 'C3', 'C3:OMS ENG RIGHT', 'ARM/PRESS', 'Only if selected and actual pressure conditions are met; if less than 120 s remain, arm promptly after LOAD and attitude command. Verify manually.'),
-            system('TIG-15 s: EXEC; monitor actual ignition and cutoff', 'GNC', 'OMS_GUIDANCE', '', 'Press EXEC in the permitted window. Monitor real engine thrust, VGO, attitude and cutoff; no automatic confirmation from switch position.'),
-            row('After actual cutoff: OMS ENG LEFT - OFF', 'C3', 'C3:OMS ENG LEFT', 'OFF', 'Verify cutoff and residuals before safing.'),
-            row('After actual cutoff: OMS ENG RIGHT - OFF', 'C3', 'C3:OMS ENG RIGHT', 'OFF', 'Verify cutoff and residuals before safing.'),
-            switch('F6', 'FLT CNTLR POWER', 'OFF'), switch('F8', 'FLT CNTLR POWER', 'OFF'),
-            system(f'If MM{mode} select OPS {next_mode} PRO; verify MM{next_mode}', 'GNC', 'MM', next_mode, 'Only after actual cutoff and mission residual checks. If already in target mode skip the command.')]
-    for idx in (16, 17, 19, 20):
-        items[idx][10] = 0  # time/cutoff and engine selection require manual confirmation
-    return items
+    initial = 'Verify automatic MM104 (no OPS 104 PRO)' if first else 'If MM104 select OPS 105 PRO; verify MM105'
+    return [system(initial,'GNC','MM',mode,'Verify ET separated. For direct insertion, OPS105 only from MM104; standard insertion completes OMS-1 first.', 'CHECK' if first else 'ACTION'),
+            system('Check preloaded mission TIG and engine selection; LOAD promptly', 'GNC','OMS_GUIDANCE','', 'MNVR shows mission I-loads. Verify selected engines and targeting; do not enter generic values.'),
+            manual_action('ITEM 22 EXEC - LOAD now','GNC',info='LOAD computes burn attitude and VGO from selected mission solution.'),
+            system('Verify computed target, TIG and burn attitude', 'GNC','OMS_GUIDANCE','', 'Compare MNVR attitude/target to mission. Proceed directly to attitude command.'),
+            system('C3 DAP B / PRI / DISC RATE all three axes', 'C3','DAP_B_PRI','READY', 'Select B, PRI and ROLL/PITCH/YAW DISC RATE. SSV default B1 is 0.5 deg/s for OMS burns; A1 is 0.2. Verify actual rate. Historical STS-1 used manual PRI/PULSE preorientation.', 'ACTION'),
+            system('C3 DAP AUTO', 'C3','DAP','AUTO','Establish AUTO before ITEM27; avoid FREE unless manual preorientation is required.', 'ACTION'),
+            system('ITEM 27 EXEC - command attitude immediately', 'GNC','OMS_ORIENT','', 'Start now; INFO shows angle, rate, minimum turn time and TTIG. Use the existing B profile, not a changed I-load.', 'ACTION'),
+            manual_action('ITEM 23 EXEC - TIMER','GNC',info='Start timer after LOAD and attitude command; verify time remaining.'),
+            switch('F6','ADI ATTITUDE','INRTL'), switch('F8','ADI ATTITUDE','INRTL'),
+            switch('F6','FLT CNTLR POWER','ON'), switch('F8','FLT CNTLR POWER','ON'),
+            switch('R2','MPS PRPLT DUMP SEQUENCE','GPC', 'Check actual dump configuration. Do not stop a nominal automatic dump.'),
+            system('Check attitude progress and time remaining','DAP','OMS_ORIENT','', 'When manual preorientation is needed, use PRI/PULSE per mission and compare ADI with CRT; return to B/PRI/AUTO and ITEM27. Low margin requires immediate action.'),
+            ]
+
+
+def oms_burn(first):
+    mode, next_mode = ('104','105') if first else ('105','106')
+    return [system('Verify selected OMS engines, propellant and actual feed', 'DPS','RCS_FEED','', 'Check OMS selected engines, chamber/feed pressures and mission conditions on GNC SYS SUMM 2; verify tank/He isolation.'),
+            manual_action('Selected LEFT OMS ENG - ARM/PRESS or retain armed','C3','C3:OMS ENG LEFT','ARM/PRESS','For standard insertion armed at T-30; retain if selected. If required arm at prescribed time, promptly if less than 120 s. Skip only unselected engine.'),
+            manual_action('Selected RIGHT OMS ENG - ARM/PRESS or retain armed','C3','C3:OMS ENG RIGHT','ARM/PRESS','For standard insertion armed at T-30; retain if selected. If required arm at prescribed time, promptly if less than 120 s. Skip only unselected engine.'),
+            system('Verify actual burn attitude within 5 deg', 'GNC','OMS_ATT','WITHIN 5 DEG','Cross-check ADI INRTL with MNVR and DAP. If unsafe follow mission contingencies; never modify TIG or force higher DAP rate.', 'GATE'),
+            system('TIG-15 s: EXEC to command burn', 'GNC','OMS_EXEC','COMMANDED', 'Verify selected engines, live TIG, target and pressure. Press EXEC in permitted window; wait for actual command acceptance.', 'ACTION_GATE'),
+            system('Monitor actual ignition and OMS thrust', 'DPS','OMS_THRUST','', 'Monitor Pc, VGO, attitude and guidance. Wait for actual cutoff.'),
+            system('WAIT - actual OMS cutoff and zero engine thrust', 'DPS','OMS_CUTOFF','COMPLETE', 'Wait until guidance reports BurnCompleted AND both engine thrust levels are zero. Do not use absence of thrust before ignition as cutoff.', 'GATE'),
+            manual_action('OMS ENG LEFT - OFF after actual cutoff','C3','C3:OMS ENG LEFT','OFF','Verify actual cutoff and residual VGO before action.'),
+            manual_action('OMS ENG RIGHT - OFF after actual cutoff','C3','C3:OMS ENG RIGHT','OFF','Verify actual cutoff and residual VGO before action.'),
+            row('Verify achieved orbit, VGO residuals and attitude', 'GNC',kind='CHECK'),
+            switch('F6','FLT CNTLR POWER','OFF'), switch('F8','FLT CNTLR POWER','OFF'),
+            system(f'If MM{mode} select OPS {next_mode} PRO; verify MM{next_mode}', 'GNC','MM',next_mode, 'Only after actual cutoff and mission residual checks. If already in target mode skip the command.', 'ACTION')]
+
+
+def oms_insertion(first, apu='APU Shutdown', doors='ET Umbilical Doors'):
+    steps = oms_setup(first)
+    if not first:
+        steps += [nested(apu,'After setup and start of maneuver, PRO if enough time to complete before TIG. FAIL defers until actual OMS-2 completion.',True),
+                  nested('MPS Power Down','Only after actual dump/stow; PRO if time permits. FAIL defers until actual OMS-2 completion.',True),
+                  nested(doors,'Only after MPS safing, PRO if time permits. FAIL defers until actual OMS-2 completion.',True)]
+    return steps + oms_burn(first)
 
 
 PHASE_EVENTS = {'Prelaunch readiness':'MISSION_TIME', 'Ascent and separation':'LIFTOFF',
@@ -172,7 +281,8 @@ def adapt(source, destination, panel_root):
     book = copy(original)
     group = original.sheet_by_name('GROUPS')
     group_table = book.get_sheet(original.sheet_names().index('GROUPS'))
-    headers = original.sheet_by_index(1).row_values(0)
+    group_table.write(0, 10, 'Repeat policy')
+    headers = original.sheet_by_index(1).row_values(0) + ['Semantic']
     if source.name == 'SSV Default Checklist.xls':
         # Upstream test groups remain available manually, never auto-start in real missions.
         for i in range(1, group.nrows):
@@ -228,28 +338,31 @@ def adapt(source, destination, panel_root):
         page = book.get_sheet(original.sheet_names().index(name))
         for col, value in enumerate(values):
             page.write(index, col, value)
+    def replace_sheet(name, items):
+        sheet = original.sheet_by_name(name)
+        replace(name, 0, headers)
+        for index in range(1, max(sheet.nrows, len(items)+1)):
+            replace(name, index, items[index-1] if index <= len(items) else [''] * 15)
+    if 'T-5 APU Start' in names:
+        replace('T-5 APU Start', 4, system('Wait for actual LO hydraulic pressure on all systems','DPS','HYD_PRESS','ALL LOW RANGE','Verify original LO/GREEN indications and no leaks.', 'GATE'))
+        replace('T-5 APU Start', 5, system('Wait for actual APU speeds in operating range','DPS','APU_SPEED','ALL IN RANGE','Verify original APU/HYD READY talkbacks separately.', 'GATE'))
+        replace('T-5 APU Start', 9, system('Verify actual normal hydraulic pressure on all systems','DPS','HYD_PRESS','ALL >=2800 PSI','Check HI/GREEN and temperatures, leak and warning status separately.', 'GATE'))
     schedule('OMS-1 Burn', 'OMS1_MODE')
     schedule('OMS-2 Burn', 'OMS2_MODE' if standard else 'OMS1_MODE')
     schedule('Post OMS 2', 'OMS2_COMPLETE')
     if 'Post MECO' in names:
-        replace('Post MECO', 9, system('Check live insertion TIG; prioritize MNVR', 'GNC', 'OMS_GUIDANCE', '', 'OMS-1 may be imminent. In MM104 load the burn and begin AUTO maneuver before optional safing. For direct insertion select MM105.'))
-        replace('Post MECO', 10, row('Continue to insertion burn procedure', 'GNC', info='Keep APU/HYD available until planned shutdown. Do MPS dump configuration before OMS-1; defer doors until after OMS-1 and only if time permits.'))
-    if 'APU Shutdown' in names:
-        schedule('APU Shutdown', 'OMS2_COMPLETE')
-        # Early safing is a crew-selected interruption of the OMS-2 card only
-        # after targeting and attitude maneuver are established.
-        page = book.get_sheet(original.sheet_names().index('APU Shutdown'))
-        page.write(original.sheet_by_name('APU Shutdown').nrows-1, 11, '')
-    if 'ET Umbilical Doors' in names:
-        # Do not power down MPS as a consequence of door closure. MPS powerdown
-        # and doors are separately selected after the time-critical targeting.
-        book.get_sheet(original.sheet_names().index('ET Umbilical Doors')).write(original.sheet_by_name('ET Umbilical Doors').nrows-1, 11, '')
+        steps = [row('Monitor MECO guidance and main engine shutdown lights', 'DPS', kind='CHECK'),
+                 switch('F6','ADI ATTITUDE','INRTL'), switch('F8','ADI ATTITUDE','INRTL'),
+                 row('Prepare C3 DAP B / PRI / DISC RATE for MM104', 'C3', info='DAP is available upon MM104. Prepare the controls; load and start attitude immediately after separation.',kind='CHECK')]
+        if standard:
+            steps += [row('Verify selected OMS ENG remain ARM/PRESS from T-30', 'C3', info='Nominal standard insertion: selected engines remain armed. OFF only after actual cutoff or contingency.',kind='CHECK')]
+        else:
+            steps += [manual_action(f'If no OMS-1 required: OMS ENG {side} - OFF', 'C3',f'C3:OMS ENG {side}','OFF','Only after confirming direct insertion and no required OMS-1.') for side in ('LEFT','RIGHT')]
+        steps += [system('Verify actual ET separation', 'DPS','ET','SEPARATED','Confirm separation and rates. Do not duplicate automatic separation translation.'), nested('OMS-1 Burn' if standard else 'OMS-2 Burn','PRO opens time-critical insertion card on MM104; skip only if no burn required.')]
+        replace_sheet('Post MECO',steps)
     for name in ('OMS-1 Burn', 'OMS-2 Burn'):
-        if name not in names:
-            continue
-        first = name == 'OMS-1 Burn'
-        for index, values in enumerate(oms_insertion(first, standard), 1):
-            replace(name, index, values)
+        if name in names:
+            replace_sheet(name, oms_insertion(name == 'OMS-1 Burn'))
     if 'OMS 2 Burn Setup' in names:
         schedule('OMS 2 Burn Setup', 'OMS1_MODE')
         if 'Ascent Procedures' in names:
@@ -279,59 +392,57 @@ def adapt(source, destination, panel_root):
         replace('Post OMS 2', 10, system('If MM105 select OPS 106 PRO; verify MM106', 'GNC', 'MM', '106', 'After actual cutoff and residual check. MM106 COAST is for RCS residual trim, not another OMS burn.'))
         if 'FES Htr and OPS 105' in names:
             replace('FES Htr and OPS 105', 17, system('If needed, OPS 105 PRO only from MM104', 'GNC', 'MM', '', 'If OMS-2 setup was completed early do not repeat it. If past MM105, skip this historical mode entry and retain the current mode.'))
-    # Generic and user-defined missions have no borrowed TIG or target. Their
-    # insertion procedure asks the crew to establish the profile explicitly.
     extras = dict(PROCEDURES)
-    if not ({'OMS-2 Burn', 'OMS 2 Burn Setup'} & names.keys()):
-        if destination.stem in ('STS-101', 'STS-31'):
-            extras['Insertion Burn Setup'] = [system('Direct insertion: OPS 105 PRO from MM104', 'GNC', 'MM', '105', 'Verify ET separation and no OMS-1 in the mission plan. If already MM105 do not reenter it.')]
+    apu_name = 'APU HYD Shutdown' if 'APU HYD Shutdown' in names else 'APU Shutdown'
+    doors_name = 'ET Umbilical Door Closure' if 'ET Umbilical Door Closure' in names else 'ET Umbilical Doors'
+    for name, items in ((apu_name, apu_shutdown()), ('MPS Power Down', mps_safing()), (doors_name, et_doors())):
+        if name in names:
+            replace_sheet(name, items)
+            group_table.write(names[name], 3, '')
+            group_table.write(names[name], 5, 0)
+            group_table.write(names[name], 6, 1)
+            group_table.write(names[name], 10, 'ONCE')
         else:
-            extras['Insertion Burn Setup'] = [row('Confirm standard or direct insertion in mission plan', 'GNC', info='Standard: retain MM104 and continue to planned OMS-1 steps below. Direct: after ET separation enter OPS 105 PRO from MM104 and CLOSE this procedure; OMS-2 Followup will be offered. Never reenter the current major mode.'), *oms_insertion(True, True)]
-        extras['OMS-2 Followup'] = oms_insertion(False, True)
-    if 'MPS Power Down' not in names and 'OMS 2 Burn Setup' not in names:
-        extras['MPS Power Down'] = [row('Confirm MECO and scheduled MPS dump complete', 'R2', info='Inspect actual MPS indications before powerdown. MPS PRPLT DUMP SEQUENCE normally GPC. Do not stop a nominal dump.'), *[switch('R2', f'MPS He ISOLATION {bank} {engine}', 'GPC') for bank in ('A','B') for engine in ('LEFT','CTR','RIGHT')], switch('R2','MPS PNEUMATICS He ISOL','GPC'), row('Confirm actual MPS safing indications', 'DPS')]
-        extras['ET Umbilical Doors'] = [row('If MPS safing complete and TIG permits, close doors', 'R2', info='Defer until after OMS-2 if time is insufficient.'), switch('R2','ET UMBILICAL DOOR MODE','GPC/MAN'), switch('R2','ET UMBILICAL DOOR CENTERLINE LATCH','STOW'), row('Confirm centerline latches stowed', 'R2'), *[switch('R2', f'ET UMBILICAL DOOR {side} LATCH','RELEASE') for side in ('LEFT','RIGHT')], row('Confirm both latches released', 'R2'), *[switch('R2', f'ET UMBILICAL DOOR {side} DOOR','CLOSE') for side in ('LEFT','RIGHT')], row('Confirm both doors closed', 'R2'), *[switch('R2', f'ET UMBILICAL DOOR {side} LATCH','LATCH') for side in ('LEFT','RIGHT')], row('Confirm both latches engaged', 'R2'), *[switch('R2', f'ET UMBILICAL DOOR {side} {device}','OFF') for device in ('LATCH','DOOR') for side in ('LEFT','RIGHT')], switch('R2','ET UMBILICAL DOOR MODE','GPC')]
-        extras['APU HYD Start'] = PROCEDURES['Fork APU HYD Start'][:-1] + [*[switch('R2',f'HYD MAIN PUMP PRESS {i}','NORM') for i in range(1,4)], PROCEDURES['Fork APU HYD Start'][-1]]
-        extras['APU Shutdown'] = [row('When mission allows, confirm no further APU/HYD operation needed', 'R2'), *[switch('R2',f'HYD MAIN PUMP PRESS {i}','LOW') for i in range(1,4)], *[switch('R2',f'APU OPERATE {i}','OFF') for i in range(1,4)], *[switch('R2',f'APU FUEL TK VLV {i}','CLOSE') for i in range(1,4)], system('Confirm actual APU rundown and pressure decay','DPS','APU_SPEED','', 'Check actual speeds, hydraulic pressure and warnings. Identify expected alarm then acknowledge MASTER ALARM if required.')]
+            extras[name] = items
+    if 'OMS 2 Burn Setup' in names:
+        setup = oms_setup(False) + [nested(apu_name,'PRO after attitude command if time permits; FAIL defers to OMS-2 cutoff.',True), nested('MPS Power Down','PRO only after dump; FAIL defers to cutoff.',True), nested(doors_name,'PRO only after MPS safing; FAIL defers to cutoff.',True), nested('OMS 2 Burn','Proceed with arm, EXEC and actual cutoff checks.')]
+        replace_sheet('OMS 2 Burn Setup', setup)
+        replace_sheet('OMS 2 Burn', oms_burn(False))
+        replace_sheet('OMS 2 Burn Prep and Mnvr', [system('Verify loaded maneuver and attitude command', 'GNC','OMS_ORIENT','', 'If not set, open OMS 2 Burn Setup before burn.'), nested('OMS 2 Burn','Review burn card when ready.')])
+        replace('Ascent Procedures', 14, nested('OMS 2 Burn Setup','Direct insertion: prioritize early LOAD and ITEM 27.'))
+    if not ({'OMS-2 Burn', 'OMS 2 Burn Setup'} & names.keys()):
+        if destination.stem in ('STS-101','STS-31'):
+            extras['Insertion Burn Setup'] = [system('Direct insertion: OPS 105 PRO from MM104','GNC','MM','105','Verify ET separation and no OMS-1 in mission plan.', 'ACTION')]
+        else:
+            extras['Insertion Burn Setup'] = [row('Confirm standard or direct insertion in mission plan','GNC',info='Standard: PRO the OMS-1 child. Direct: FAIL the OMS-1 child and continue to MM105.'), nested('OMS-1 Burn','PRO if planned OMS-1; FAIL for direct insertion.'), system('If MM104 select OPS 105 PRO; verify MM105','GNC','MM','105','If already MM105 skip repeated command.', 'ACTION')]
+            extras['OMS-1 Burn'] = oms_insertion(True)
+        extras['OMS-2 Followup'] = oms_insertion(False)
+        extras['APU HYD Start'] = apu_start()
+        extras['OMS and boiler readiness'] = [manual_action('Selected OMS ENG LEFT - ARM/PRESS at prescribed time','C3','C3:OMS ENG LEFT','ARM/PRESS','Confirm planned engine selection and pressure; for user missions use mission timing.'), manual_action('Selected OMS ENG RIGHT - ARM/PRESS at prescribed time','C3','C3:OMS ENG RIGHT','ARM/PRESS','Confirm planned engine selection and pressure; for user missions use mission timing.'), *[switch('R2',f'BOILER N2 SUPPLY {i}','ON') for i in range(1,4)]]
     extras.update(PHASE_PROCEDURES)
-    if 'ET Umbilical Doors' in original.sheet_names():
-        sheet = original.sheet_by_name('ET Umbilical Doors')
-        target = book.get_sheet(original.sheet_names().index(sheet.name))
-        # The existing first row is a timing advisory. Preserve its index and
-        # require the MAN position before any of the manual door commands.
-        if sheet.nrows > 1 and 'If time allows' in str(sheet.cell_value(1, 0)):
-            target.write(1, 0, 'ET UMBILICAL DOOR MODE - GPC/MAN')
-            target.write(1, 7, 'If time allows before OMS-2, otherwise after OMS-2. Select GPC/MAN before manual door/latch commands; check actual talkbacks.')
-            target.write(1, 8, 'R2:ET UMBILICAL DOOR MODE')
-            target.write(1, 9, 'GPC/MAN')
-            target.write(1, 10, 1)
-    for name in ('APU Shutdown', 'APU HYD Shutdown'):
-        if name not in original.sheet_names():
-            continue
-        sheet = original.sheet_by_name(name)
-        target = book.get_sheet(original.sheet_names().index(name))
-        # Defer the call to the existing next procedure until actual shutdown
-        # indications and acknowledgment of normal alarms have been checked.
-        last = sheet.nrows - 1
-        next_group = '' if name == 'APU Shutdown' else (sheet.cell_value(last, 11) if sheet.ncols > 11 else '')
-        if next_group:
-            target.write(last, 11, '')
-        additions = [system('Confirm actual APU rundown and pressure decay', 'DPS', 'APU_SPEED', '', 'Check APU speed and HYD pressure indications; follow any unexpected caution or warning.'),
-                     row('Acknowledge MASTER ALARM if required', 'F2/F4', info='After identifying the expected hydraulic shutdown warning, acknowledge the master alarm. Investigate active unexpected faults; do not suppress them.')]
-        additions[-1][11] = next_group
-        for i, item in enumerate(additions, sheet.nrows):
-            for col, value in enumerate(item):
-                target.write(i, col, value)
+    plbd = next((name for name in ('PLB Doors','PLB Doors and Ku','Config for PLBD Ops') if name in names), None)
+    if plbd is None:
+        plbd = 'Payload bay doors and radiators'
+        extras[plbd] = plbd_open()
+    else:
+        group_table.write(names[plbd], 10, 'ONCE')
+        if 'Open PLBDs' in names:
+            group_table.write(names['Open PLBDs'], 10, 'ONCE')
+        else:
+            replace_sheet(plbd, plbd_open('Ku' in plbd))
+    extras['Orbit operations'] = [*PHASE_PROCEDURES['Orbit operations'][:3], nested(plbd,'PRO if mission requires opening payload bay. FAIL if mission does not require opening; confirm payload and thermal constraints.'), *PHASE_PROCEDURES['Orbit operations'][4:]]
+    extras['Deferred safing'] = [nested(apu_name,'Complete pending APU/HYD shutdown.'), nested('MPS Power Down','Complete pending MPS safing before doors.'), nested(doors_name,'Complete pending ET umbilical closure.')]
+    extras['Post insertion and coast'] = [*PHASE_PROCEDURES['Post insertion and coast'][:2], nested(apu_name,'If complete this step returns immediately; otherwise continue shutdown.'), nested('MPS Power Down','Complete pending MPS safing.'), nested(doors_name,'Complete pending ET umbilical closure.'), *PHASE_PROCEDURES['Post insertion and coast'][4:]]
     for i, (name, items) in enumerate(extras.items(), group.nrows):
         event = PHASE_EVENTS.get(name, '')
         if name == 'Insertion Burn Setup': event = 'OMS1_MODE'
-        if name == 'APU HYD Start': event = 'MISSION_TIME'
-        if name == 'APU Shutdown': event = 'OMS2_COMPLETE'
+        if name in ('APU HYD Start','OMS and boiler readiness'): event = 'MISSION_TIME'
+        if name == 'Deferred safing': event = 'OMS2_COMPLETE'
         if name == 'OMS-2 Followup': event = 'OMS2_MODE'
         if name == 'Prelaunch readiness' and ('Post MECO' in names or 'OMS 2 Burn Setup' in names): event = ''
         if name == 'Ascent and separation' and ('Post MECO' in names or 'OMS 2 Burn Setup' in names): event = ''
         if name == 'Post insertion and coast' and 'Post OMS 2' in names: event = 'COAST_MODE'
-        for column, value in enumerate([name, -1800 if name == 'Prelaunch readiness' else (-300 if name == 'APU HYD Start' else 0), 1800 if name == 'Prelaunch readiness' else (300 if name == 'APU HYD Start' else 0), event, 'SSV-VIBE', int(bool(event)), 1, 0, '', 0]):
+        for column, value in enumerate([name, -1800 if name in ('Prelaunch readiness','OMS and boiler readiness') else (-300 if name == 'APU HYD Start' else 0), 1800 if name in ('Prelaunch readiness','OMS and boiler readiness') else (300 if name == 'APU HYD Start' else 0), event, 'SSV-VIBE', int(bool(event)), 1, 0, '', 0, 'ONCE' if name in ('APU Shutdown','APU HYD Shutdown','MPS Power Down','ET Umbilical Doors','ET Umbilical Door Closure') else '']):
             group_table.write(i, column, value)
         page = book.add_sheet(name)
         for column, value in enumerate(headers):

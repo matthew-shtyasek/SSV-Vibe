@@ -3135,71 +3135,74 @@ Workbook::SharedStringTable::SharedStringTable() : Record(),
 	stringsTotal_(0), uniqueStringsTotal_(0) {code_ = CODE::SST; dataSize_ = 8; recordSize_ = 12;}
 size_t Workbook::SharedStringTable::Read(const char* data)
 {
-	size_t recordSize = Record::Read(data);
-	LittleEndian::Read(data_, stringsTotal_, 0, 4);
-	LittleEndian::Read(data_, uniqueStringsTotal_, 4, 4);
-	strings_.clear();
-	strings_.resize(uniqueStringsTotal_);
+    const size_t recordSize = Record::Read(data);
+    strings_.clear();
+    if (data_.size() < 8) return recordSize;
+    LittleEndian::Read(data_, stringsTotal_, 0, 4);
+    LittleEndian::Read(data_, uniqueStringsTotal_, 4, 4);
+    if (uniqueStringsTotal_ > (data_.size() - 8) / 3) return recordSize;
+    strings_.resize(uniqueStringsTotal_);
 
-	size_t npos = 8;
-	if (continueIndices_.empty())
-	{
-		for (size_t i=0; i<uniqueStringsTotal_; ++i)
-		{
-			npos += strings_[i].Read(&*(data_.begin())+npos);
-		}
-	}
-	else
-	{
-		// Require special handling since CONTINUE records are present
-		size_t maxContinue = continueIndices_.size();
-
-		for (size_t i=0, c=0; i<uniqueStringsTotal_; ++i)
-		{
-			char unicode;
-			size_t stringSize;
-			LittleEndian::Read(data_, stringSize, npos, 2);
-			LittleEndian::Read(data_, unicode, npos+2, 1);
-			size_t multiplier = unicode & 1 ? 2 : 1;
-			if (c >= maxContinue || npos+stringSize*multiplier+3 <= continueIndices_[c])
-			{
-				// String to be read is not split into two records
-				npos += strings_[i].Read(&*(data_.begin())+npos);
-			}
-			else
-			{
-				// String to be read is split into two or more records
-				int bytesRead = 2;// Start from unicode field
-
-				int size = continueIndices_[c] - npos - 1 - bytesRead;
-				++c;
-				if (size > 0)
-				{
-					size /= multiplier;	// Number of characters available for string in current record.
-					bytesRead += strings_[i].ContinueRead(&*(data_.begin())+npos+bytesRead, size);
-					stringSize -= size;
-					size = 0;
-				}
-				while (c<maxContinue && npos+stringSize+1>continueIndices_[c])
-				{
-					size_t dataSize = (continueIndices_[c] - continueIndices_[c-1] - 1) / multiplier;
-					bytesRead += strings_[i].ContinueRead(&*(data_.begin())+npos+bytesRead, dataSize);
-					stringSize -= dataSize + 1;
-					++c;
-				};
-				if (stringSize>0)
-				{
-					bytesRead += strings_[i].ContinueRead(&*(data_.begin())+npos+bytesRead, stringSize);
-				}
-				npos += bytesRead;
-			}
-		}
-	}
-
-	// Change deviating from original library implementation: The old calculation was assuming that all blocks would be filled.
-	// This lead to an incorrect return value here and thus to a corrupted parsing result.
-	return recordSize;
+    size_t pos = 8, continuation = 0;
+    auto read = [&](size_t width, size_t& value) {
+        if (width > data_.size() - pos) return false;
+        value = 0;
+        for (size_t byte = 0; byte < width; ++byte)
+            value |= static_cast<size_t>(static_cast<unsigned char>(data_[pos++])) << (8 * byte);
+        return true;
+    };
+    for (auto& string : strings_)
+    {
+        // A string header or formatting data at a record boundary has no
+        // continuation option byte. Only a continued character array has one.
+        while (continuation < continueIndices_.size() && continueIndices_[continuation] <= pos)
+            ++continuation;
+        size_t count, flags, runs = 0, extension = 0;
+        if (!read(2, count) || !read(1, flags)) return recordSize;
+        if ((flags & 8) && !read(2, runs)) return recordSize;
+        if ((flags & 4) && !read(4, extension)) return recordSize;
+        bool wide = (flags & 1) != 0, useWide = wide;
+        vector<wchar_t> characters;
+        characters.reserve(count);
+        while (continuation < continueIndices_.size() && continueIndices_[continuation] < pos)
+            ++continuation;
+        while (count)
+        {
+            if (continuation < continueIndices_.size() && pos == continueIndices_[continuation])
+            {
+                ++continuation;
+                size_t option;
+                if (!read(1, option)) return recordSize;
+                wide = (option & 1) != 0;
+            }
+            const size_t end = continuation < continueIndices_.size() ? continueIndices_[continuation] : data_.size();
+            const size_t width = wide ? 2 : 1;
+            if (pos > end) return recordSize;
+            const size_t segment = (std::min)(count, (end - pos) / width);
+            if (segment == 0) return recordSize; // truncated character data
+            for (size_t i = 0; i < segment; ++i)
+            {
+                size_t character;
+                if (!read(width, character)) return recordSize;
+                useWide |= character > 255;
+                characters.push_back(static_cast<wchar_t>(character));
+            }
+            count -= segment;
+        }
+        // The text reader does not retain rich-text runs or phonetic data.
+        if (runs > (data_.size() - pos) / 4) return recordSize;
+        pos += runs * 4;
+        if (extension > data_.size() - pos) return recordSize;
+        pos += extension;
+        string.unicode_ = useWide ? 1 : 0;
+        string.richtext_ = 0;
+        string.phonetic_ = 0;
+        if (useWide) string.wname_ = characters;
+        else for (wchar_t character : characters) string.name_.push_back(static_cast<char>(character));
+    }
+    return recordSize;
 }
+
 size_t Workbook::SharedStringTable::Write(char* data)
 {
 	data_.resize(DataSize());
@@ -5677,6 +5680,7 @@ void BasicExcelWorksheet::UpdateCells()
 				case CODE::LABELSST:
 				{
 					vector<LargeString>& ss = excel_->workbook_.sst_.strings_;
+					if (rCellBlocks[j].labelsst_.SSTRecordIndex_ >= ss.size()) break;
 					if (ss[rCellBlocks[j].labelsst_.SSTRecordIndex_].unicode_ & 1)
 					{
 						wstr = ss[rCellBlocks[j].labelsst_.SSTRecordIndex_].wname_;

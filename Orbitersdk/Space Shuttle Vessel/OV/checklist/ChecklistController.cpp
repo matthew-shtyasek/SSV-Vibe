@@ -36,6 +36,7 @@
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
+#include <algorithm>
 
 #pragma warning ( push )
 #pragma warning ( disable:4018 )
@@ -93,11 +94,12 @@ std::vector<ChecklistGroup> *ChecklistController::getChecklistList()
 
 bool ChecklistController::failChecklistItem( ChecklistItem* input )
 {
-	int failure = input->failGroup;
+	int failure = input->callGroup >= 0 ? -1 : input->failGroup;
 	if (input->group != active.program.group)
 		return false;
 	if (input->index >= static_cast<int>(active.set.size()))
 		return false;
+	if (input->required && !conn.IsAtTarget(input->item, input->position, input->positionText)) return false;
 	active.set[input->index].status = FAILED;
 	active.set[input->index].setFlashing( &conn, false );
 	lastItemTime = clock;
@@ -114,6 +116,10 @@ bool ChecklistController::completeChecklistItem( ChecklistItem* input )
 		return false;
 	if (input->index >= static_cast<int>(active.set.size()))
 		return false;
+	if (input->required && !conn.IsAtTarget(input->item, input->position, input->positionText))
+	{
+		if (_stricmp(input->item, "SYS:MPS_DUMP") || !conn.CanManuallyVerifyMissingDumpData()) return false;
+	}
 	active.set[input->index].status = COMPLETE;
 	active.set[input->index].setFlashing( &conn, false );
 	lastItemTime = clock;
@@ -146,6 +152,11 @@ bool ChecklistController::gotoChecklistItem( ChecklistItem* input )
 	}
 	else
 	{
+		for (int i = currentItem->index; i < input->index; i++)
+		{
+			const auto& step = active.set[i];
+			if (step.required && !conn.IsAtTarget(step.item, step.position, step.positionText)) return false;
+		}
 		for (int i = currentItem->index; i < input->index; i++)
 		{
 			active.set[i].status = COMPLETE;
@@ -269,7 +280,7 @@ bool ChecklistController::init( const char *checkFile )
 			// Ignore empty texts
 			if (checklistCellHasText( sheet->Cell( i, 0 ) ))
 			{
-				for (int ii = 0; ii < 10 /* Number of columns in accepted sheet */; ii++)
+				for (int ii = 0; ii < 11 /* Optional one-shot policy in column 10 */; ii++)
 				{
 					cells.push_back( *sheet->Cell( i, ii ) );
 					checklistNormalizeCell( cells.back() );
@@ -553,9 +564,16 @@ bool ChecklistController::doSpawnCheck( int group, bool failed, bool automagic, 
 		if (action[i].program.group == group)
 			location = i;
 
-	const bool scheduled = groups[group].autoSelect && groups[group].relativeEvent != NO_TIME_DEF;
-	if (checklist::SkipRepeatedSchedule( scheduled, groups[group].called, explicitSelection, failed, location > -1 ))
-		return true;
+    const bool scheduled = groups[group].autoSelect && groups[group].relativeEvent != NO_TIME_DEF;
+    const bool nested = !automagic && !explicitSelection && !failed;
+    const auto archived = std::find_if(history.begin(), history.end(), [&](const ChecklistContainer& saved) {
+        return saved.program.group == group;
+    });
+    const bool archivedComplete = archived != history.end() && !archived->set.empty() &&
+        archived->sequence->index == static_cast<int>(archived->set.size()) - 1 && archived->sequence->status != PENDING;
+    if (nested && groups[group].oneShot && archivedComplete && location == -1) return true;
+    if (checklist::SkipRepeatedSchedule(scheduled, groups[group].called, explicitSelection, failed, location > -1) &&
+        (!nested || archived == history.end() || archivedComplete)) return true;
 
 	// An automatic offer must not move an already queued procedure.
 	if (location > -1 && automagic)
@@ -571,7 +589,7 @@ bool ChecklistController::doSpawnCheck( int group, bool failed, bool automagic, 
 	}
 	else
 	{
-		if (explicitSelection)
+		if (explicitSelection || ((nested || automagic) && !archivedComplete))
 		{
 			for (auto it = history.begin(); it != history.end(); ++it)
 			{
@@ -612,7 +630,7 @@ bool ChecklistController::doSpawnCheck( int group, bool failed, bool automagic, 
 		}
 	}
 	// Scheduled procedures are advisory: never interrupt the current checklist.
-	switch (checklist::PlaceProcedure( active.program.group != -1, automagic, explicitSelection, active.program.essential ))
+	switch (checklist::PlaceProcedure( active.program.group != -1, automagic, explicitSelection || nested, active.program.essential ))
 	{
 		case checklist::ProcedurePlacement::Active:
 			activate( temp );
@@ -826,6 +844,7 @@ void ChecklistController::vesselStep( double simdt, StepProfiler* profile, doubl
 		if (mm == 301 || mm == 302) fireEvent( DEORBIT_MODE );
 		if (mm == 303 || mm == 304) fireEvent( ENTRY_MODE );
 		if (mm == 305) fireEvent( LANDING_MODE );
+		if (conn.MpsDumpCompleted()) fireEvent(MPS_DUMP_COMPLETE);
 		bool onGround = sts->GroundContact();
 		if (!onGround) wasAirborne = true;
 		else if (wasAirborne) fireEvent( TOUCHDOWN );
@@ -920,6 +939,10 @@ bool ChecklistController::closeActive()
 {
 	if (active.program.group == -1) return false;
 	if (!active.set.empty()) active.sequence->setFlashing(&conn, false);
+	// Closing an unfinished nested scheduled procedure defers its remaining
+	// steps until the configured actual flight event.
+	if (!active.independentStart && active.program.autoSelect && active.program.relativeEvent != NO_TIME_DEF)
+		groups[active.program.group].called = false;
 	rememberActive();
 	advanceQueue();
 	return true;

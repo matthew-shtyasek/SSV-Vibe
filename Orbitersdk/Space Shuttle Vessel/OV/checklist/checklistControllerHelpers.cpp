@@ -61,7 +61,8 @@ static const char *ChecklistEventNames[NUM_CHECKLIST_EVENTS] = {
 	"ORBIT_OPS_MODE",
 	"DEORBIT_MODE",
 	"ENTRY_MODE",
-	"LANDING_MODE"
+	"LANDING_MODE",
+	"MPS_DUMP_COMPLETE"
 };
 
 const char *eventName( RelativeEvent ev )
@@ -231,6 +232,7 @@ ChecklistItem::ChecklistItem()
 	hold = false;
 	lineFeed = false;
 	status = PENDING;
+	kind = checklist::StepKind::Check;
 }
 
 bool ChecklistItem::operator==( ChecklistItem input )
@@ -329,6 +331,9 @@ void ChecklistItem::init( std::vector<BasicExcelCell> &cells, const std::vector<
 		copyCell( varlist, cells[13].GetString(), sizeof(varlist) );
 	else
 		varlist[0] = 0;
+	const char* semantic = cells.size() > 14 ? cells[14].GetString() : nullptr;
+	kind = checklist::ClassifyStep(text, item, callGroup, semantic);
+	required = semantic && (!_stricmp(semantic, "GATE") || !_stricmp(semantic, "ACTION_GATE"));
 }
 
 void ChecklistItem::setFlashing( ChecklistConnector *conn, bool flashing )
@@ -462,6 +467,7 @@ void ChecklistGroup::init( std::vector<BasicExcelCell> &cells )
 	if (cells[8].GetString())
 		copyCell( soundFile, cells[8].GetString(), sizeof(soundFile) );
 	autoSlow = (cells[9].GetInteger() != 0);
+	oneShot = cells.size() > 10 && cells[10].GetString() && !_stricmp(cells[10].GetString(), "ONCE");
 }
 
 void ChecklistGroup::load( FILEHANDLE scn )
@@ -578,7 +584,7 @@ void ChecklistContainer::initSet( const ChecklistGroup &program, std::vector<Che
 		// Ignore empty texts
 		if (checklistCellHasText( sheet->Cell( i, 0 ) ))
 		{
-			for (int ii = 0; ii < 14; ii++)
+			for (int ii = 0; ii < 15; ii++)
 			{
 				vec_temp.push_back( *(sheet->Cell( i, ii )) );
 				checklistNormalizeCell( vec_temp.back() );

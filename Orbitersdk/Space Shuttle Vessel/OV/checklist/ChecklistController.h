@@ -111,6 +111,7 @@ enum RelativeEvent
 	DEORBIT_MODE,
 	ENTRY_MODE,
 	LANDING_MODE,
+	MPS_DUMP_COMPLETE,
 	NUM_CHECKLIST_EVENTS
 };
 
@@ -123,6 +124,8 @@ const char* eventName(RelativeEvent ev);
 /// '\'' / '"', others -> '?') so the rows are not skipped.
 bool checklistCellHasText(YExcel::BasicExcelCell *cell);
 void checklistNormalizeCell(YExcel::BasicExcelCell &cell);
+
+namespace checklist { enum class StepKind; }
 
 enum Status
 {
@@ -211,6 +214,7 @@ struct ChecklistGroup
 	char soundFile[100];
 	/// Boolean defining if this has been called yet.
 	bool called;
+	bool oneShot = false; // a completed nested safing procedure need not repeat
 };
 
 /// -------------------------------------------------------------
@@ -244,6 +248,8 @@ struct ChecklistItem
 	/// group to call on failure / on completion.
 	int failGroup;
 	int callGroup;
+	checklist::StepKind kind;
+	bool required = false; // an actual technical condition; FAIL remains an explicit skip
 	/// Text to display.
 	char text[100];
 	/// Panel number or description

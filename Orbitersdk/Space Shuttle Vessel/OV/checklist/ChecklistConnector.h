@@ -128,6 +128,8 @@ public:
 	int ActiveGroup() const;
 	const char* IdleScheduleText() const;
 	bool OmsBurnCompleted() const;
+	bool MpsDumpCompleted() const;
+	bool CanManuallyVerifyMissingDumpData() const;
 	bool StartScheduled( int expectedGroup );
 	const ChecklistGroup* NextScheduled(double& remaining, double& met) const;
 	bool RetrieveChecklist(ChecklistContainer *);

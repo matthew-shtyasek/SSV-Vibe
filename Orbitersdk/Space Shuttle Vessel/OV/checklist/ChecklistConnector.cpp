@@ -507,6 +507,48 @@ const char* ChecklistConnector::GetSystemState( const char* name ) const
 		}
 		return "ALL JETS AVAILABLE";
 	}
+    if (!_stricmp(name, "SYS:MPS_DUMP"))
+    {
+        if (!sts->pSimpleGPC || sts->Get_status() != STATE_ORBITER) return nullptr;
+        if (MpsDumpCompleted() || (ctrl && ctrl->getEvents().eventTime[MPS_DUMP_COMPLETE] != CHECKLIST_NO_TIME)) return "COMPLETE";
+        return CanManuallyVerifyMissingDumpData() ? "NO DUMP DATA" : "WAIT";
+    }
+    if (!_stricmp(name, "SYS:OMS_CUTOFF"))
+    {
+        if (!sts->pSimpleGPC || sts->Get_status() != STATE_ORBITER) return nullptr;
+        return OmsBurnCompleted() && sts->GetOMSThrustLevel(0) == 0.0 && sts->GetOMSThrustLevel(1) == 0.0 ? "COMPLETE" : "WAIT";
+    }
+    if (!_stricmp(name, "SYS:OMS_EXEC"))
+    {
+        if (!sts->pSimpleGPC || sts->Get_status() != STATE_ORBITER) return nullptr;
+        const auto* oms = dynamic_cast<const dps::OMSBurnSoftware*>(sts->pSimpleGPC->FindSoftware("OMSBurnSoftware"));
+        return oms && oms->IsChecklistExecCommanded() ? "COMMANDED" : "WAIT";
+    }
+    if (!_stricmp(name, "SYS:OMS_ATT"))
+    {
+        if (!sts->pSimpleGPC || sts->Get_status() != STATE_ORBITER) return nullptr;
+        const auto* oms = dynamic_cast<const dps::OMSBurnSoftware*>(sts->pSimpleGPC->FindSoftware("OMSBurnSoftware"));
+        if (!oms || !oms->IsChecklistManeuverLoaded()) return "NOT LOADED";
+        MATRIX3 rotation;
+        sts->GetRotationMatrix(rotation);
+        const VECTOR3& burn = oms->GetBurnAttitude();
+        const MATRIX3 target = GetRotationMatrixYZX(_V(burn.z, burn.x, burn.y) * RAD);
+        VECTOR3 axis;
+        const double error = CalcEulerAngle(GetRotationErrorMatrix(ConvertOrbitersimRotationMatrixToM50(rotation), target), axis) * DEG;
+        return std::isfinite(error) && error <= 5.0 ? "WITHIN 5 DEG" : "CHECK ATTITUDE";
+    }
+    if (!_stricmp(name, "SYS:DAP_B_PRI"))
+    {
+        if (!sts->pSimpleGPC || sts->Get_status() != STATE_ORBITER) return nullptr;
+        const auto* dap = dynamic_cast<const dps::OrbitDAP*>(sts->pSimpleGPC->FindSoftware("OrbitDAP"));
+        if (!dap) return nullptr;
+        const auto* gpc = sts->pSimpleGPC;
+        return gpc->ReadCOMPOOL_IS(SCP_FWD_DAP_SELECT_B_LT) &&
+            gpc->ReadCOMPOOL_IS(SCP_FWD_RCS_JETS_NORM_LT) &&
+            gpc->ReadCOMPOOL_IS(SCP_FWD_ROT_ROLL_DISC_LT) &&
+            gpc->ReadCOMPOOL_IS(SCP_FWD_ROT_PITCH_DISC_LT) &&
+            gpc->ReadCOMPOOL_IS(SCP_FWD_ROT_YAW_DISC_LT) && dap->GetDAPRate() >= 0.5 ? "READY" : "CHECK DAP";
+    }
 	if (!_stricmp( name, "SYS:OMS_THRUST" ))
 	{
 		if (sts->Get_status() != STATE_ORBITER) return nullptr;
@@ -554,7 +596,7 @@ bool ChecklistConnector::GetStateString( const char *n, char *buffer, unsigned l
 		if (!oms || !dap) return false;
 		const double ttig = oms->GetChecklistTimeToIgnition();
 		if (!oms->IsChecklistManeuverLoaded())
-			return sprintf_s( buffer, len, "MNVR NOT LOADED TTIG %+.0fs", ttig ) >= 0;
+			return sprintf_s( buffer, len, "LOAD NOW TTIG %+.0fs RATE %.2fdeg/s", ttig, dap->GetDAPRate() ) >= 0;
 		if (!_stricmp( n, "SYS:OMS_GUIDANCE" ))
 			return sprintf_s( buffer, len, "TTIG %+.0fs VGO %.1fft/s %s", ttig, oms->GetChecklistVgo(), oms->IsChecklistExecCommanded() ? "EXEC" : "NO EXEC" ) >= 0;
 		MATRIX3 localToGlobal;
@@ -567,7 +609,7 @@ bool ChecklistConnector::GetStateString( const char *n, char *buffer, unsigned l
 		const double rate = dap->GetDAPRate();
 		if (!(rate > 0.0) || !std::isfinite( error )) return sprintf_s( buffer, len, "CHECK MNVR ATTITUDE" ) >= 0;
 		const double turn = error / rate; // lower bound, excludes acceleration and settling
-		return sprintf_s( buffer, len, "ERR %.1f MIN TURN %.0fs %s", error, turn, ttig <= turn + 15.0 ? "START NOW" : "" ) >= 0;
+		return sprintf_s( buffer, len, "ERR %.1f RATE %.2f MIN %.0fs TTIG %.0fs %s", error, rate, turn, ttig, checklist::HasTurnMargin(error, rate, ttig) ? "" : "LOW MARGIN" ) >= 0;
 	}
 
 	if (n && !_strnicmp( n, "SYS:", 4 ))
@@ -718,7 +760,20 @@ bool ChecklistConnector::OmsBurnCompleted() const
 {
 	if (!sts || !sts->pSimpleGPC) return false;
 	const auto* oms = dynamic_cast<const dps::OMSBurnSoftware*>( sts->pSimpleGPC->FindSoftware( "OMSBurnSoftware" ) );
-	return oms && oms->IsChecklistBurnCompleted();
+	return oms && oms->IsChecklistBurnCompleted() && sts->GetOMSThrustLevel(0) == 0.0 && sts->GetOMSThrustLevel(1) == 0.0;
+}
+
+bool ChecklistConnector::MpsDumpCompleted() const
+{
+    return sts && sts->pSimpleGPC && sts->Get_status() == STATE_ORBITER &&
+        sts->pSimpleGPC->ReadCOMPOOL_IS(SCP_MPS_LO2_DUMP_STOP) != 0;
+}
+
+bool ChecklistConnector::CanManuallyVerifyMissingDumpData() const
+{
+    // Scenarios initialized in OPS2 or later may have no dump history. The
+    // crew can explicitly confirm actual MPS indications, but AUTO cannot.
+    return sts && sts->Get_status() == STATE_ORBITER && sts->GetGPCMajorMode() >= 201;
 }
 
 bool ChecklistConnector::CloseActive()
