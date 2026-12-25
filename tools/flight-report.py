@@ -577,11 +577,32 @@ class Run:
     def analyse_mass(self):
         pts = [(num(d, 'simt'), num(d, 'mass')) for d in self.rot]
         self.mass_pts = pts
+        # NAV major-mode transitions define the observed ascent interval. Mass
+        # alone may split it at staging, missing samples or the last ET dump.
+        launch = cutoff = None
+        for line in self.nav_lines:
+            if not line.startswith('MM '):
+                continue
+            mode = kv(line)
+            if num(mode, 'from') == 101 and num(mode, 'to') == 102:
+                launch = num(mode, 'simt')
+            elif launch is not None and num(mode, 'from') == 103 and num(mode, 'to') == 104:
+                cutoff = num(mode, 'simt')
+                break
+        mid_ascent = self.entry is not None and num(self.entry, 'mm') in (102, 103) and self.entry.get('met_t', 0) > 0
+        if launch is None and mid_ascent and pts:
+            launch = pts[0][0]
+            cutoff = next((num(d, 'simt') for d in (kv(line) for line in self.nav_lines if line.startswith('MM '))
+                           if num(d, 'from') == 103 and num(d, 'to') == 104), None)
+        nav_ascent = launch is not None and cutoff is not None and cutoff > launch and pts and pts[0][0] <= launch <= cutoff <= pts[-1][0]
         self.segments = []
         cur = None
         for (t0, m0), (t1, m1) in zip(pts, pts[1:]):
             dt = t1 - t0
             if dt <= 0.0:
+                continue
+            if nav_ascent and t0 < cutoff and t1 > launch:
+                cur = None
                 continue
             if (m0 - m1) / dt >= SEGMENT_MIN_FLOW_KG_S:
                 if cur and t0 - cur['t1'] < 1.5 * dt + 1.0:
@@ -597,7 +618,8 @@ class Run:
             sg.update(dm=dm, dur=dur, flow=dm / dur, dv=OMS_ISP_S * G0 * math.log(sg['m0'] / sg['m1']), ctrl=self.state_at(0.5 * (sg['t0'] + sg['t1'])).get('control', '?'))
             if sg['flow'] >= ASCENT_MIN_FLOW_KG_S and dur >= ASCENT_MIN_DURATION_S:
                 sg['kind'] = 'ascent'
-                self.ascent = sg
+                if self.ascent is None or sg['dur'] > self.ascent['dur']:
+                    self.ascent = sg
             elif sg['flow'] >= ASCENT_MIN_FLOW_KG_S:
                 sg['kind'] = 'step'
             elif sg['flow'] >= OMS_DETECT_MIN_FLOW_KG_S and dur >= OMS_DETECT_MIN_S:
@@ -606,7 +628,16 @@ class Run:
             else:
                 sg['kind'] = 'drain'
                 self.drains.append(sg)
-        self.starts_on_pad = bool(pts) and pts[0][1] > ON_PAD_MASS_KG
+        if nav_ascent:
+            m0 = next(m for t, m in reversed(pts) if t <= launch)
+            m1 = next(m for t, m in pts if t >= cutoff)
+            dur = cutoff - launch
+            self.ascent = dict(t0=launch, t1=cutoff, m0=m0, m1=m1, dm=m0 - m1, dur=dur,
+                               flow=(m0 - m1) / dur, dv=0.0, ctrl='?', kind='ascent', source='nav', partial=mid_ascent)
+            self.segments = [sg for sg in self.segments if sg['t1'] <= launch - ASCENT_STEP_MARGIN_S or sg['t0'] >= cutoff]
+            self.segments.append(self.ascent)
+            self.segments.sort(key=lambda sg: sg['t0'])
+        self.starts_on_pad = bool(pts) and pts[0][1] > ON_PAD_MASS_KG and not mid_ascent
         # a payload let go or taken in is an instant step of the mass (not in the ascent: the separations are there)
         self.payload_steps = []
         for (t0, m0), (t1, m1) in zip(pts, pts[1:]):
@@ -706,6 +737,9 @@ class Run:
         self.max_rate = self.max_err = 0.0
         self.rcs_used_kg = 0.0
         self.rcs_first = self.rcs_last = 0.0
+        if self.rcs_sampled:
+            self.key_figures.append(('RCS tank depletion (sampled)', '%.0f lb' % (self.rcs_sampled['kg'] * KG2LB)))
+            self.key_figures.append(('RCS firings (sampled P / V)', '%d / %d' % (self.rcs_sampled['np'], self.rcs_sampled['nv'])))
         if not self.datas:
             return
         si, last = 0, None
@@ -747,8 +781,9 @@ class Run:
                 self.modes[label] = m
         self.rcs_first, self.rcs_last = num(self.datas[0], 'rcs'), num(self.datas[-1], 'rcs')
         self.rcs_used_kg = self.rcs_first - self.rcs_last
-        self.key_figures.append(('RCS propellant used', '%.0f lb' % (self.rcs_used_kg * KG2LB)))
-        self.key_figures.append(('RCS firings (primary / vernier)', '%d / %d' % (self.tot['np'], self.tot['nv'])))
+        if not self.rcs_sampled:
+            self.key_figures.append(('RCS propellant used (DAP interval)', '%.0f lb' % (self.rcs_used_kg * KG2LB)))
+            self.key_figures.append(('RCS firings (DAP interval P / V)', '%d / %d' % (self.tot['np'], self.tot['nv'])))
         for label, m in self.modes.items():
             if m['vern'] and m['hold_t'] >= HOLD_MIN_S and m['ctrl'] in ('LVLH', 'INRTL', 'AUTO'):
                 real, unit, what, src = COMPARE[{'LVLH': 'vern_lvlh', 'INRTL': 'vern_inrtl'}.get(m['ctrl'], 'vern_inrtl_worst')]
@@ -967,6 +1002,20 @@ class Run:
         for a in self.alarms:
             self.event(a['t'], 'C/W', {'PRI': 'Master alarm (primary C/W)', 'BU': 'Backup C/W alarm', 'SM': 'SM ALERT tone'}.get(a['kind'], 'Alarm ' + a['kind']), key=True)
         self.rcs_min = [kv(ln) for ln in self.rcs_lines if ln.startswith('RCS ')]
+        self.rcs_sampled = None
+        if len(self.rcs_min) >= 2:
+            first, last = self.rcs_min[0], self.rcs_min[-1]
+            keys = ('frcs', 'lrcs', 'rrcs', 'n_p', 'n_v')
+            if all(all(k in row for k in keys) for row in self.rcs_min):
+                load_times = [d['met_t'] for d in self.loads_by_kind.get('rcs', [])[1:]]
+                def counter(key):
+                    return sum(num(b, key) if num(b, key) < num(a, key) or any(num(a, 'simt') < t <= num(b, 'simt') for t in load_times)
+                               else num(b, key) - num(a, key) for a, b in zip(self.rcs_min, self.rcs_min[1:]))
+                self.rcs_sampled = dict(t0=num(first, 'simt'), t1=num(last, 'simt'),
+                                        kg=sum(num(first, k) - num(last, k) for k in keys[:3]),
+                                        oms_kg=counter('omsrcs_l') + counter('omsrcs_r') if all('omsrcs_l' in row and 'omsrcs_r' in row for row in self.rcs_min) else None,
+                                        np=counter('n_p'), nv=counter('n_v'))
+
         for op in self.payload_ops:
             op['by_arm'] = 'RMS' in op['latch'].upper() or 'EE' == op['latch'].upper()
             self.event(op['t'], 'PAYLOAD', '%s %s %s (%.0f kg)' % ({'attach': 'Taken in by', 'release': 'Let go by'}.get(op['op'], op['op']), op['latch'].replace('_', ' '), op['name'].replace('_', ' '), op['mass']), key=True, src='latch')
@@ -976,7 +1025,7 @@ class Run:
             self.event(op['t'], 'DOCK', text % op['target'] if '%s' in text else text, key=op['event'] in ('capture', 'hard-mate', 'undock', 'ring-out'), src='dock')
         # the step of the mass that is the same operation is not shown twice
         self.events = [e for e in self.events if not (e.get('src') == 'mass' and any(abs(e['t'] - op['t']) <= PAYLOAD_SAME_S for op in self.payload_ops))]
-        # the ascent ends at the cut-off (major mode 103 to 104), not where the mass stops changing (the tank is let go, the jets follow)
+        # MM104 follows the ET separation and transition; it is not the MECO instant.
         cut = next((m['t'] for m in self.mms if m['frm'] == 103 and m['to'] == 104), None)
         if self.ascent and cut is not None and self.ascent['t0'] < cut < self.ascent['t1']:
             m1 = next((m for t, m in self.mass_pts if t >= cut), self.ascent['m1'])
@@ -1141,8 +1190,8 @@ class Run:
     # ---- the rest of the events
     def finish_anomalies(self):
         if self.ascent:
-            self.event(self.ascent['t0'], 'ASCENT', 'Liftoff (first loss of mass in the log, %.0f t)' % (self.ascent['m0'] / 1000.0), key=True)
-            self.event(self.ascent['t1'], 'ASCENT', 'End of ascent: mass %.0f t, %.0f s of burn' % (self.ascent['m1'] / 1000.0, self.ascent['dur']), key=True)
+            self.event(self.ascent['t0'], 'ASCENT', ('Record begins during ascent (%s, %.0f t)' if self.ascent.get('partial') else 'Liftoff (%s, %.0f t)') % ('NAV MM101 to MM102' if self.ascent.get('source') == 'nav' else 'first loss of mass in the log', self.ascent['m0'] / 1000.0), key=True)
+            self.event(self.ascent['t1'], 'ASCENT', ('End of ascent: mass %.0f t, elapsed %.0f s to transition completion' if self.ascent.get('source') == 'nav' else 'End of ascent: mass %.0f t, %.0f s estimated from mass change') % (self.ascent['m1'] / 1000.0, self.ascent['dur']), key=True)
         for i, b in enumerate(self.burns, 1):
             self.event(b['t0'], 'OMS', 'OMS burn %d: %.0f lb in %.0f s (%.1f engines), dv %.1f m/s' % (i, b['dm'] * KG2LB, b['dur'], b['flow'] / OMS_FLOW_KG_S, b['dv']), key=True)
             if 'OMS' not in b['ctrl'] and b['ctrl'] != '?':
@@ -1622,8 +1671,10 @@ def narrative_summary(run, mission):
     if run.burns:
         dv = sum(b['dv'] for b in run.burns)
         parts.append('%d OMS burn%s %s made, a total velocity change of about %.0f m/s (%.0f lb of propellant).' % (len(run.burns), '' if len(run.burns) == 1 else 's', 'was' if len(run.burns) == 1 else 'were', dv, sum(b['dm'] for b in run.burns) * KG2LB))
-    if run.datas:
-        parts.append('The RCS used %.0f lb of propellant (%d primary and %d vernier firings).' % (run.rcs_used_kg * KG2LB, run.tot['np'], run.tot['nv']))
+    if run.rcs_sampled:
+        parts.append('The RCS minute log records net tank depletion of %.0f lb and %d primary / %d vernier firings.' % (run.rcs_sampled['kg'] * KG2LB, run.rcs_sampled['np'], run.rcs_sampled['nv']))
+    elif run.datas:
+        parts.append('During the orbit DAP record the RCS used %.0f lb (%d primary and %d vernier firings).' % (run.rcs_used_kg * KG2LB, run.tot['np'], run.tot['nv']))
     if run.buses:
         parts.append('The electrical power system generated %.1f kWh.' % run.kwh_gen)
     if run.apu_rows:
@@ -1903,8 +1954,12 @@ def mission_page(run, page):
 
 def section_rcs(run):
     h = ['<h3><span class="n">3.2</span>Reaction control system and attitude control</h3>']
+    if run.rcs_sampled:
+        sampled = run.rcs_sampled
+        h.append('<p>RCS minute log, MET %s to %s: net RCS tank depletion <b>%.1f kg</b>, OMS propellant used by RCS %s, firings %d primary / %d vernier. These sampled totals include ascent and may cover a different interval from the orbit DAP log.</p>' % (
+            esc(run.met(sampled['t0'])), esc(run.met(sampled['t1'])), sampled['kg'], '%.1f kg' % sampled['oms_kg'] if sampled['oms_kg'] is not None else 'unavailable', sampled['np'], sampled['nv']))
     if not run.datas:
-        return h[0] + '<p>There is no orbit DAP log in this run.</p>'
+        return ''.join(h) + '<p>There is no orbit DAP log in this run.</p>'
     h.append('<p>The RCS propellant in the tanks was %.0f lb at the start of the DAP log and %.0f lb at the end: <b>%.0f lb used</b> (%.1f kg). The use by DAP mode is in the table; the hold column counts only the intervals in which the attitude was held (error under %.0f deg, rate under %.2f deg/s).</p>' % (
         run.rcs_first * KG2LB, run.rcs_last * KG2LB, run.rcs_used_kg * KG2LB, run.rcs_used_kg, HOLD_ERR_DEG, HOLD_RATE_DEG_S))
     rows = []
@@ -1914,7 +1969,7 @@ def section_rcs(run):
     if run.other_mode['time'] > 0:
         rows.append(('other (each shorter than %.0f s)' % MIN_TABLE_SECONDS, '%.2f h' % (run.other_mode['time'] / 3600.0), '%.1f' % (run.other_mode['kg'] * KG2LB), '-', '-', '-', '-'))
     h.append(table(['DAP / control mode / control', 'Time', 'Used, lb', 'lb/hr overall', 'lb/hr holding', 'Firings P / V', 'Valves open P / V, s'], rows))
-    h.append('<p>Firings: %d primary jets (valves open %.1f s, %.3f s per firing on average) and %d vernier jets (%.1f s, %.3f s per firing). The hand controller was used in %d logged samples; the largest attitude error in the log was %.1f deg and the largest rate %.3f deg/s.</p>' % (
+    h.append('<p>Firings in DAP intervals: %d primary jets (valves open %.1f s, %.3f s per firing on average) and %d vernier jets (%.1f s, %.3f s per firing). The hand controller was used in %d logged samples; the largest attitude error in the log was %.1f deg and the largest rate %.3f deg/s.</p>' % (
         run.tot['np'], run.tot['onp'], (run.tot['onp'] / run.tot['np']) if run.tot['np'] else 0.0, run.tot['nv'], run.tot['onv'], (run.tot['onv'] / run.tot['nv']) if run.tot['nv'] else 0.0, run.rhc, run.max_err, run.max_rate))
     bands = [(b['t0'], b['t1'], 'OMS burn', '#7a3b8c') for b in run.burns]
     pts = [(num(d, 'simt'), num(d, 'rcs') * KG2LB) for d in run.datas]
@@ -1960,13 +2015,13 @@ def section_oms(run, scn_levels):
     if len(run.mass_pts) < 2:
         return h[0] + '<p>There is no rotation log in this run.</p>'
     m0, m1 = run.mass_pts[0][1], run.mass_pts[-1][1]
-    h.append('<p>The mass of the vehicle was %.1f t at the start of the log and %.1f t at the end (change %.1f t). Losses of mass faster than %.1f kg/s and larger than %.0f kg are classified by their rate: above %.0f kg/s the ascent, from %.1f kg/s over %.0f s an OMS burn (an OMS engine is %.1f kg/s), the rest are RCS firings or dumps.</p>' % (
+    h.append('<p>The mass of the vehicle was %.1f t at the start of the log and %.1f t at the end (change %.1f t). When NAV transitions are present, ascent spans liftoff to MM104. Other losses of mass faster than %.1f kg/s and larger than %.0f kg are estimated by their rate: above %.0f kg/s a candidate ascent without NAV, from %.1f kg/s over %.0f s an OMS burn (an OMS engine is %.1f kg/s), the rest are RCS firings or dumps.</p>' % (
         m0 / 1000.0, m1 / 1000.0, (m1 - m0) / 1000.0, SEGMENT_MIN_FLOW_KG_S, SEGMENT_MIN_KG, ASCENT_MIN_FLOW_KG_S, OMS_DETECT_MIN_FLOW_KG_S, OMS_DETECT_MIN_S, OMS_FLOW_KG_S))
     rows = []
     for sg in sorted(run.segments, key=lambda s: s['t0']):
         if 'kind' not in sg:
             continue
-        kind = {'ascent': 'Ascent (boosters and main engines)', 'oms': 'OMS burn (%.1f engines)' % (sg['flow'] / OMS_FLOW_KG_S), 'drain': 'RCS firings or dump (about %.1f primary jets)' % (sg['flow'] / PRIMARY_JET_FLOW_KG_S)}[sg['kind']]
+        kind = {'ascent': ('Ascent through MM104' if sg.get('source') == 'nav' else 'Ascent (estimated from mass)'), 'oms': 'OMS burn (%.1f engines)' % (sg['flow'] / OMS_FLOW_KG_S), 'drain': 'RCS firings or dump (about %.1f primary jets)' % (sg['flow'] / PRIMARY_JET_FLOW_KG_S)}[sg['kind']]
         rows.append(('<span class="mono">%s</span>' % esc(run.met(sg['t0'])), '%.0f s' % sg['dur'], '%.0f (%.0f)' % (sg['dm'] * KG2LB, sg['dm']), '%.2f' % sg['flow'], ('%.1f' % sg['dv']) if sg['kind'] == 'oms' else '-', esc(sg['ctrl']), esc(kind)))
     if rows:
         h.append(table(['Begin (MET)', 'Duration', 'Mass lost, lb (kg)', 'kg/s', 'dv, m/s', 'DAP control', 'Classification'], rows))
@@ -2387,6 +2442,42 @@ def self_test():
     times3 = [float(re.search(r'simt=(-?[0-9.]+)', ln).group(1)) for ln in ls3]
     check(times3 == [-440.0, 60.0, 160.0], 'the pad part is counted back from the MET of its later lines: %r' % times3)
     check(abs(loads3[0]['met_t'] + 540.0) < 1e-6, 'the MET of the BEGIN of the pad part is -540, got %r' % loads3[0]['met_t'])
+    # With NAV mode changes, gaps in sampled mass and the ET release cannot
+    # replace the full ascent with just its last segment or fake payload events.
+    ascent_dir = os.path.join(root, 'STS1-regression')
+    ascent_rot = os.path.join(ascent_dir, 'Columbia_rot.log')
+    ascent_nav = os.path.join(ascent_dir, 'Columbia_nav.log')
+    put(ascent_rot, ['ROT simt=%d mass=%d' % (t, mass) for t, mass in
+                     ((-20, 2000000), (0, 1990000), (120, 1000000), (128, 700000),
+                      (300, 400000), (525, 150000), (536, 150000), (544, 100000), (600, 100000))])
+    put(ascent_nav, ['MM simt=0.04 met=0.0 from=101 to=102 stage=ascent',
+                     'MM simt=128.71 met=128.6 from=102 to=103 stage=ascent',
+                     'MM simt=543.26 met=543.2 from=103 to=104 stage=ascent'])
+    regression = Run('Columbia', {'id': 'STS1-regression', 'files': {'rot': ascent_rot, 'nav': ascent_nav}}, '', '')
+    check(regression.ascent is not None and abs(regression.ascent['dur'] - 543.22) < 0.01 and not regression.payload_steps,
+          'MM transitions bound ascent and exclude staging from payload steps')
+    # The full acceptance dataset is local and is not redistributed with the repository.
+    acceptance_dir = os.environ.get('SSV_STS1_REGRESSION_DIR')
+    if acceptance_dir:
+        files = {k: os.path.join(acceptance_dir, 'Columbia_' + k + '.log') for k in ('rot', 'nav', 'dap', 'hyd', 'eps', 'rcs')}
+        check(all(os.path.isfile(path) for path in files.values()), 'complete STS-1 acceptance dataset')
+        if all(os.path.isfile(path) for path in files.values()):
+            acceptance = Run('Columbia', {'id': 'B0F73305DE98', 'files': files}, '', '')
+            check(acceptance.ascent is not None and abs(acceptance.ascent['t0'] - 0.04) < 0.1 and
+                  abs(acceptance.ascent['dur'] - 543.22) < 0.2 and not acceptance.payload_steps,
+                  'STS-1: liftoff at MET zero, full ascent and no false payload events')
+            check(acceptance.rcs_sampled is not None and acceptance.rcs_sampled['np'] == 6893 and
+                  acceptance.rcs_sampled['nv'] == 2400 and abs(acceptance.rcs_sampled['kg'] - 142.3) < 0.1,
+                  'STS-1: sampled tank depletion and firings match the RCS log')
+    reset_path = os.path.join(ascent_dir, 'Columbia_rcs.log')
+    put(reset_path, ['BEGIN simt=0.0 met=100.0 new=1',
+                     'RCS simt=0.0 met=100.0 frcs=10 lrcs=10 rrcs=10 n_p=0 n_v=0',
+                     'RCS simt=60.0 met=160.0 frcs=9 lrcs=10 rrcs=10 n_p=4 n_v=1',
+                     'BEGIN simt=0.0 met=170.0 new=0',
+                     'RCS simt=60.0 met=230.0 frcs=8 lrcs=10 rrcs=10 n_p=8 n_v=2'])
+    reset_run = Run('Columbia', {'id': 'rcs-reset', 'files': {'rcs': reset_path}}, '', '')
+    check(reset_run.rcs_sampled is not None and reset_run.rcs_sampled['np'] == 12 and reset_run.rcs_sampled['nv'] == 3 and
+          reset_run.rcs_sampled['oms_kg'] is None, 'RCS counter reset with no orbit DAP record and missing OMS fields')
     # a crash: no END in the part before; a load only a little before the last line is not a rollback, a load far before it is
     crash = os.path.join(root, 'B1B2C3D4E5F6', 'Discovery_rot.log')
     put(crash, ['BEGIN run=B1B2C3D4E5F6 new=1 simt=0.00 met=0.0 real=2026-11-11T10:00:00', 'ROT simt=100.00 mass=1', 'BEGIN run=B1B2C3D4E5F6 new=0 simt=0.00 met=80.0 real=2026-11-11T10:10:00',
