@@ -1325,6 +1325,43 @@ static void test_checklist_workbooks_load( void )
 	CHECK( workbookCount == 10 );
 }
 
+// A combined switch and equipment-indication item must wait for manual
+// confirmation. Keep ordinary switch-position checks automatic.
+static void test_checklist_mixed_indications_manual( void )
+{
+	CHECK( g_root != NULL );
+	if (!g_root) return;
+	const auto path = std::filesystem::path( g_root ) / "Doc/SSV/Checklists/STS-126.xls";
+	YExcel::BasicExcel book;
+	const bool loaded = book.Load( path.string().c_str() );
+	CHECK( loaded );
+	if (!loaded) return;
+	struct Case { const char* sheet; const char* text; bool automatic; };
+	const Case cases[] = {
+		{"Release ROEU Latches", "PRI PL MNC - OFF (tb-OFF)", false},
+		{"OBSS Handoff SRMS to SSRMS", "MODE - OPR CMD, ENTER (READY lt on)", false},
+		{"OMS 2 Burn", "TIG-2: OMS ENG L - ARM/PRESS", false},
+		{"Ingress Switch Check", "RAD LAT CNTL SYS A - CHECK OFF", false},
+		{"Ingress Switch Check", "L HUD MODE (F6U) - CHECK NORM", true},
+	};
+	for (const auto& test : cases)
+	{
+		auto* sheet = book.GetWorksheet( test.sheet );
+		CHECK( sheet != NULL );
+		if (!sheet) continue;
+		bool found = false;
+		for (size_t row = 1; row < sheet->GetTotalRows(); ++row)
+		{
+			const char* text = sheet->Cell( row, 0 )->GetString();
+			if (!text || strcmp( text, test.text )) continue;
+			found = true;
+			CHECK( (sheet->Cell( row, 10 )->GetInteger() != 0) == test.automatic );
+			break;
+		}
+		CHECK( found );
+	}
+}
+
 // Automated clicks must leave a press visible for one simulation step even after a time jump.
 static void test_vcai_preserves_click_edges( void )
 {
@@ -5431,6 +5468,7 @@ static const TestCase TESTS[] = {
 		{"checklist_state_matches_only_known_target", test_checklist_state_matches_only_known_target},
 		{"checklist_scenario_index_validation", test_checklist_scenario_index_validation},
 		{"checklist_system_indications", test_checklist_system_indications},
+		{"checklist_mixed_indications_manual", test_checklist_mixed_indications_manual},
 		{"lateral_aerodynamic_units", test_lateral_aerodynamic_units},
 		{"mdms_are_powered_by_two_main_buses", test_mdms_are_powered_by_two_main_buses},
 		{"mdm_loads_follow_their_buses", test_mdm_loads_follow_their_buses},

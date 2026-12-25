@@ -121,7 +121,7 @@ def adapt(source, destination, panel_root):
             group_table.write(i, 5, 0)
             group_table.write(i, 6, 1)
     panels = {p.stem[5:]: p.read_text(encoding='latin-1') for p in panel_root.glob('Panel*.cpp')}
-    mapped = manual = 0
+    mapped = manual = indication_manual = 0
     for index, sheet in enumerate(original.sheets()):
         if sheet.name == 'GROUPS':
             continue
@@ -142,6 +142,15 @@ def adapt(source, destination, panel_root):
                     old_info = str(sheet.cell_value(i, 7))
                     target.write(i, 7, ('Manual check: ' + item + '. ' + old_info)[:255])
                     manual += 1
+                    continue
+            # A switch command and an independent indication in the same item
+            # cannot be completed merely by observing the switch position.
+            text = str(sheet.cell_value(i, 0))
+            info = str(sheet.cell_value(i, 7))
+            if sheet.cell_value(i, 10) and (re.search(r'\b(?:tb|talkback|ready lt)\b', text, re.I)
+                                           or re.search(r'\b(?:tb|talkback|check|verify|confirm)\b', info, re.I)):
+                target.write(i, 10, 0)
+                indication_manual += 1
     for i, (name, items) in enumerate(PROCEDURES.items(), group.nrows):
         for column, value in enumerate([name, 0, 0, '', 'SSV-VIBE', 0, 1, 0, '', 0]):
             group_table.write(i, column, value)
@@ -152,7 +161,7 @@ def adapt(source, destination, panel_root):
             for column, value in enumerate(item):
                 page.write(line, column, value)
     book.save(str(destination))
-    return mapped, manual
+    return mapped, manual, indication_manual
 
 
 def main():
@@ -162,7 +171,7 @@ def main():
     root = Path(__file__).resolve().parent.parent
     dest = root / 'Doc/SSV/Checklists'
     panels = root / 'Orbitersdk/Space Shuttle Vessel/OV/vc'
-    totals = [0, 0]
+    totals = [0, 0, 0]
     for source in sorted(args.upstream_checklists.glob('*.xls')):
         result = adapt(source, dest / source.name, panels)
         totals = [a + b for a, b in zip(totals, result)]
@@ -170,7 +179,7 @@ def main():
     # historical target, time schedule or I-load is assigned to them.
     for mission in ('STS-101', 'STS-31'):
         adapt(args.upstream_checklists / 'SSV Default Checklist.xls', dest / (mission + '.xls'), panels)
-    print(f'Unqualified controls mapped: {totals[0]}; left manual: {totals[1]}')
+    print(f'Unqualified controls mapped: {totals[0]}; left manual: {totals[1]}; independent indications manual: {totals[2]}')
 
 
 if __name__ == '__main__':
