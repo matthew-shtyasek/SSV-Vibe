@@ -65,6 +65,7 @@ class StepProfiler;
 #define ChecklistGroupStartString "<group>"
 #define ChecklistGroupEndString "</group>"
 #define ChecklistContainerStartString "<container>"
+#define ChecklistHistoryStartString "<history_container>"
 #define ChecklistContainerEndString "</container>"
 
 // Paths are relative to the Orbiter root folder.
@@ -104,6 +105,12 @@ enum RelativeEvent
 	OMS1_MODE,
 	OMS2_MODE,
 	OMS2_COMPLETE,
+	OMS1_COMPLETE,
+	COAST_MODE,
+	ORBIT_OPS_MODE,
+	DEORBIT_MODE,
+	ENTRY_MODE,
+	LANDING_MODE,
 	NUM_CHECKLIST_EVENTS
 };
 
@@ -280,7 +287,7 @@ struct ChecklistContainer
 	ChecklistContainer(const ChecklistContainer &);
 	void operator=(const ChecklistContainer &);
 
-	void save(FILEHANDLE);
+	void save(FILEHANDLE, bool archived = false);
 	void load(FILEHANDLE, ChecklistController &);
 
 	ChecklistGroup program;
@@ -288,6 +295,8 @@ struct ChecklistContainer
 	std::vector<ChecklistItem>::iterator sequence;
 	/// Controller clock when this checklist was started.
 	double startTime;
+	double itemTime = CHECKLIST_NO_TIME;
+	bool started = false; // a queued offer has not yet started relative delays
 	bool independentStart = true; // scheduled or explicitly selected; UNDO must not rewind the suspended procedure
 private:
 	static void initSet(const ChecklistGroup &, std::vector<ChecklistItem> &, ChecklistController &);
@@ -356,6 +365,8 @@ public:
 
 	char *activeName();
 	bool closeActive();
+	int activeGroup() const { return active.program.group; }
+	const char* idleScheduleText() const;
 	bool startScheduled( int expectedGroup );
 	const ChecklistGroup* nextScheduled( double& remaining, double& met ) const;
 	bool retrieveChecklistContainer(ChecklistContainer *);
@@ -374,6 +385,12 @@ private:
 	bool complete;
 	bool initCalled;
 	std::deque<ChecklistContainer> action;
+	std::deque<ChecklistContainer> history;
+	void rememberActive();
+	void activate(const ChecklistContainer&);
+	void advanceQueue();
+	bool restorePrevious();
+	void refreshActive();
 	ChecklistContainer active;
 	double lastMissionTime;
 	double lastScheduleClock;

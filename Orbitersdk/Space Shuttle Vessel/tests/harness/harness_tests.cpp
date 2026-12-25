@@ -27,6 +27,7 @@
 #include "../../OV/VCAI.h"
 #include "../../OV/checklist/BasicExcelVC6.hpp"
 #include "../../OV/checklist/ChecklistState.h"
+#include "../../OV/checklist/ChecklistController.h"
 #include <AerodynamicLookupTables.h>
 
 #include <algorithm>
@@ -1323,11 +1324,13 @@ static void test_checklist_workbooks_load( void )
 				else ++manualSystem;
 			}
 		}
-		CHECK( autoSystem == 11 );
-		const std::string mission = entry.path().stem().string();
-		const int expectedManual = (mission == "STS-1" || mission == "STS-3" || mission == "STS-8") ? 26 :
-			((mission == "STS-107" || mission == "STS-26R" || mission == "STS-76") ? 23 : (mission == "STS-126" ? 20 : 19));
-		CHECK( manualSystem == expectedManual );
+        const std::string mission = entry.path().stem().string();
+        const bool standard = mission == "STS-1" || mission == "STS-3" || mission == "STS-8";
+        const bool generic = mission == "SSV Default Checklist";
+        const bool directGeneric = mission == "STS-101" || mission == "STS-31";
+        CHECK( autoSystem == (standard || generic ? 17 : (directGeneric || mission == "STS-126" ? 16 : 15)) );
+        CHECK( manualSystem == (standard ? 50 : (generic ? 52 : (directGeneric ? 45 : 43))) );
+
 	}
 	CHECK( workbookCount == 10 );
 }
@@ -1382,7 +1385,7 @@ static void test_checklist_mission_insertion_schedule( void )
 	CHECK( !checklist::ScheduledWindowReached( 99.0, 90.0, 100.0, 10.0, true ) );
 	CHECK( g_root != NULL );
 	if (!g_root) return;
-	for (const char* mission : { "STS-1", "STS-107", "STS-126" })
+	for (const char* mission : { "STS-1", "STS-3", "STS-8", "STS-26R", "STS-76", "STS-107", "STS-126", "STS-101", "STS-31", "SSV Default Checklist" })
 	{
 		YExcel::BasicExcel book;
 		const auto path = std::filesystem::path( g_root ) / "Doc/SSV/Checklists" / (std::string( mission ) + ".xls");
@@ -1391,6 +1394,7 @@ static void test_checklist_mission_insertion_schedule( void )
 		CHECK( groups != NULL );
 		if (!groups) continue;
 		bool oms1 = false, oms2 = false, post = false;
+        const bool standard = !strcmp(mission, "STS-1") || !strcmp(mission, "STS-3") || !strcmp(mission, "STS-8");
 		for (size_t row = 1; row < groups->GetTotalRows(); ++row)
 		{
 			const char* event = groups->Cell( row, 3 )->GetString();
@@ -1398,13 +1402,14 @@ static void test_checklist_mission_insertion_schedule( void )
 			if (!event || !name || groups->Cell( row, 5 )->GetInteger() == 0) continue;
 			oms1 |= strcmp( name, "OMS-1 Burn" ) == 0 && strcmp( event, "OMS1_MODE" ) == 0;
 			if (strcmp( name, "OMS-2 Burn" ) == 0 || strcmp( name, "OMS 2 Burn Setup" ) == 0)
-				oms2 |= strcmp( event, strcmp( mission, "STS-1" ) == 0 ? "OMS2_MODE" : "OMS1_MODE" ) == 0;
-			post |= strcmp( event, "OMS2_COMPLETE" ) == 0;
+				oms2 |= strcmp( event, standard ? "OMS2_MODE" : "OMS1_MODE" ) == 0;
+			oms2 |= !strcmp(name, "OMS-2 Followup") && !strcmp(event, "OMS2_MODE");
+            post |= !strcmp(name, "Post insertion and coast") && !strcmp(event, "COAST_MODE");
 		}
-		CHECK( oms1 == (strcmp( mission, "STS-1" ) == 0) );
+		CHECK( oms1 == standard );
 		CHECK( oms2 );
 		CHECK( post );
-		if (strcmp( mission, "STS-126" ))
+		if (strcmp( mission, "STS-126" ) && strcmp(mission, "STS-101") && strcmp(mission, "STS-31") && strcmp(mission, "SSV Default Checklist"))
 		{
 			auto* doors = book.GetWorksheet( "ET Umbilical Doors" );
 			CHECK( doors != NULL );
@@ -1415,6 +1420,96 @@ static void test_checklist_mission_insertion_schedule( void )
 			}
 		}
 	}
+}
+
+static void test_checklist_controller_history(void)
+{
+    const auto path = std::filesystem::path(g_root) / "Doc/SSV/Checklists/STS-1.xls";
+    ChecklistController controller;
+    CHECK(controller.init(path.string().c_str()));
+    const auto groups = *controller.getChecklistList();
+    auto group = [&](const char* name) {
+        for (const auto& entry : groups) if (!strcmp(entry.name, name)) return entry.group;
+        return -1;
+    };
+    const int first = group("OMS-1 Burn"), second = group("OMS-2 Burn");
+    CHECK(first >= 0 && second >= 0);
+    if (first < 0 || second < 0) return;
+    auto* item = controller.getChecklistItem(first, 0);
+    CHECK(item && item->index == 0);
+    if (!item) return;
+    CHECK(controller.completeChecklistItem(item));
+    CHECK(controller.getChecklistItem(-1, 0)->index == 1);
+    CHECK(controller.closeActive());
+    CHECK(controller.activeGroup() == -1);
+    CHECK(controller.undoChecklistItem());
+    CHECK(controller.activeGroup() == first);
+    CHECK(controller.getChecklistItem(-1, 0)->index == 1);
+    CHECK(controller.closeActive());
+    CHECK(controller.getChecklistItem(second, 0) != nullptr);
+    CHECK(controller.activeGroup() == second);
+    fake::File saved;
+    controller.save(&saved);
+    ChecklistController restored;
+    char* line;
+    CHECK(oapiReadScenario_nextline(&saved, line));
+    restored.load(&saved);
+    CHECK(restored.activeGroup() == second);
+    CHECK(restored.undoChecklistItem());
+    CHECK(restored.activeGroup() == first);
+    CHECK(restored.getChecklistItem(-1, 0)->index == 1);
+    CHECK(restored.closeActive());
+    CHECK(restored.activeGroup() == second);
+    CHECK(restored.getChecklistItem(-1, 0)->index == 0);
+    // Opening both early persisted called flags; the due mode must not repeat either one.
+    CHECK(restored.closeActive());
+    restored.fireEvent(OMS1_MODE);
+    restored.fireEvent(OMS2_MODE);
+    restored.timestep(10.0, restored.getEvents());
+    CHECK(restored.activeGroup() == -1);
+    // The automatic offer for a distinct group queues but does not interrupt.
+    ChecklistController queued;
+    CHECK(queued.init(path.string().c_str()));
+    CHECK(queued.getChecklistItem(first, 0) != nullptr);
+    queued.fireEvent(OMS2_MODE);
+    queued.timestep(10.0, queued.getEvents());
+    CHECK(queued.activeGroup() == first);
+    double remaining, met;
+    const auto* next = queued.nextScheduled(remaining, met);
+    CHECK(next && next->group == second);
+    CHECK(queued.closeActive());
+    CHECK(queued.activeGroup() == second);
+    CHECK(queued.getChecklistItem(-1, 0)->index == 0);
+}
+
+static void test_checklist_oms_semantics(void)
+{
+    for (const auto& entry : std::filesystem::directory_iterator(std::filesystem::path(g_root) / "Doc/SSV/Checklists"))
+    {
+        if (entry.path().extension() != ".xls") continue;
+        YExcel::BasicExcel book;
+        CHECK(book.Load(entry.path().string().c_str()));
+        for (const char* name : {"OMS-1 Burn", "OMS-2 Burn", "OMS-2 Followup"})
+        {
+            auto* sheet = book.GetWorksheet(name);
+            if (!sheet) continue;
+            auto text = [&](int row) { const char* value = sheet->Cell(row,0)->GetString(); return std::string(value ? value : ""); };
+            CHECK(text(3).find("ITEM 22") != std::string::npos);
+            CHECK(text(4).find("computed target") != std::string::npos);
+            CHECK(text(5).find("ITEM 23") != std::string::npos);
+            CHECK(text(6).find("AUTO") != std::string::npos);
+            CHECK(text(7).find("ITEM 27") != std::string::npos);
+            CHECK(text(16).find("Defer") != std::string::npos);
+            for (int row = 17; row <= 21; ++row) CHECK(sheet->Cell(row,10)->GetInteger() == 0);
+            for (int row = 1; row < static_cast<int>(sheet->GetTotalRows()); ++row)
+                CHECK(text(row).find("XXX") == std::string::npos);
+            CHECK(strstr(sheet->Cell(1,8)->GetString(),"SYS:MM") != nullptr);
+            const char* mode = sheet->Cell(1,9)->GetString();
+            CHECK(mode && !strncmp(mode, "MM", 2));
+        }
+        for (const char* name : {"Post insertion and coast", "Orbit operations", "Deorbit preparation", "Entry preparation", "Landing and rollout", "Postlanding safing"})
+            CHECK(book.GetWorksheet(name) != nullptr);
+    }
 }
 
 // A combined switch and equipment-indication item must wait for manual
@@ -5655,6 +5750,8 @@ static const TestCase TESTS[] = {
 		{"checklist_mixed_indications_manual", test_checklist_mixed_indications_manual},
 		{"checklist_mission_insertion_schedule", test_checklist_mission_insertion_schedule},
 		{"checklist_advisory_schedule", test_checklist_advisory_schedule},
+        {"checklist_controller_history", test_checklist_controller_history},
+        {"checklist_oms_semantics", test_checklist_oms_semantics},
 		{"lateral_aerodynamic_units", test_lateral_aerodynamic_units},
 		{"mdms_are_powered_by_two_main_buses", test_mdms_are_powered_by_two_main_buses},
 		{"mdm_loads_follow_their_buses", test_mdm_loads_follow_their_buses},

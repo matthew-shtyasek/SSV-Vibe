@@ -125,6 +125,8 @@ public:
 	bool undoChecklistItem();
 	char *checklistName();
 	bool CloseActive();
+	int ActiveGroup() const;
+	const char* IdleScheduleText() const;
 	bool OmsBurnCompleted() const;
 	bool StartScheduled( int expectedGroup );
 	const ChecklistGroup* NextScheduled(double& remaining, double& met) const;

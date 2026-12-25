@@ -100,6 +100,7 @@ bool ChecklistController::failChecklistItem( ChecklistItem* input )
 		return false;
 	active.set[input->index].status = FAILED;
 	active.set[input->index].setFlashing( &conn, false );
+	lastItemTime = clock;
 	iterate();
 	if (failure != -1)
 		return spawnCheck( failure, true );
@@ -115,7 +116,7 @@ bool ChecklistController::completeChecklistItem( ChecklistItem* input )
 		return false;
 	active.set[input->index].status = COMPLETE;
 	active.set[input->index].setFlashing( &conn, false );
-	lastItemTime = lastMissionTime;
+	lastItemTime = clock;
 	iterate();
 	if (callGroup != -1)
 	{
@@ -153,7 +154,7 @@ bool ChecklistController::gotoChecklistItem( ChecklistItem* input )
 			// We don't want to perform a spawn check; that will perform call groups.
 		}
 	}
-	lastItemTime = lastMissionTime;
+	lastItemTime = clock;
 	return true;
 }
 
@@ -170,8 +171,10 @@ bool ChecklistController::undoChecklistItem()
 	// No last item, i.e. this checklist has just begun.
 	if (!lastItem)
 	{
+		if (active.program.group == -1) return restorePrevious();
 		const int closedGroup = active.program.group;
 		const bool independentStart = active.independentStart;
+		if (independentStart && restorePrevious()) return true;
 		if (!closeActive()) return false;
 		// Only a called child can undo the actual calling step. A scheduled or
 		// explicitly selected procedure returns to the suspended step as-is.
@@ -195,7 +198,7 @@ bool ChecklistController::undoChecklistItem()
 		active.set[lastItem->index].setFlashing( &conn, true );
 		active.sequence--;
 	}
-	lastItemTime = lastMissionTime;
+	lastItemTime = clock;
 	if (active.program.group != -1 && active.set.size())
 		autoexecuteSlowDelay = active.sequence->getAutoexecuteSlowDelay( &conn );
 	return true;
@@ -331,10 +334,15 @@ void ChecklistController::save( FILEHANDLE scn )
 	events.save( scn );
 
 	if (active.program.group != -1)
+	{
+		active.itemTime = lastItemTime;
 		active.save( scn );
+	}
 
 	for (size_t i = 0; i < action.size(); i++)
 		action[i].save( scn );
+	for (auto& archived : history)
+		archived.save( scn, true );
 
 	for (size_t i = 0; i < groups.size(); i++)
 		if (groups[i].called)
@@ -424,14 +432,17 @@ void ChecklistController::load( FILEHANDLE scn )
 		{
 			events.load( scn );
 		}
-		else if (!_strnicmp( line, ChecklistContainerStartString, strlen( ChecklistContainerStartString ) ))
+		else if (checklist::IsScenarioMarker( line, ChecklistContainerStartString ) || checklist::IsScenarioMarker( line, ChecklistHistoryStartString ))
 		{
+			const bool archived = checklist::IsScenarioMarker( line, ChecklistHistoryStartString );
 			if (!initCalled) init();// no FILE line: use default so the groups exist
 			ChecklistContainer temp;
 			temp.load( scn, *this );
-			if (temp.program.group != -1)
+			if (temp.program.group != -1 && !temp.set.empty())
 			{
-				if (active.program.group == -1)
+				if (archived)
+					history.push_back( temp );
+				else if (active.program.group == -1)
 					active = temp;
 				else
 					action.push_back( temp );
@@ -452,6 +463,7 @@ void ChecklistController::load( FILEHANDLE scn )
 	}
 	// no FILE line in the scenario: load the default
 	if (!initCalled) init();
+	if (active.program.group != -1 && active.itemTime != CHECKLIST_NO_TIME) lastItemTime = active.itemTime;
 }
 
 bool ChecklistController::autoExecute( bool input )
@@ -559,7 +571,18 @@ bool ChecklistController::doSpawnCheck( int group, bool failed, bool automagic, 
 	}
 	else
 	{
-		temp = ChecklistContainer( groups[group], *this, clock, true );
+		if (explicitSelection)
+		{
+			for (auto it = history.begin(); it != history.end(); ++it)
+			{
+				if (it->program.group != group) continue;
+				temp = *it;
+				history.erase( it );
+				if (!temp.set.empty() && temp.sequence->status != PENDING) temp.sequence->status = PENDING;
+				break;
+			}
+		}
+		if (temp.program.group == -1) temp = ChecklistContainer( groups[group], *this, clock, true );
 	}
 
 	if (temp.set.size() == 0)
@@ -576,14 +599,15 @@ bool ChecklistController::doSpawnCheck( int group, bool failed, bool automagic, 
 	{
 		if (active.program.group == -1)
 		{
-			active = temp;
+			activate( temp );
 			return true;
 		}
 		else
 		{
 			active.sequence->setFlashing( &conn, false );
+			active.itemTime = lastItemTime;
 			action.push_front( active );
-			active = temp;
+			activate( temp );
 			return true;
 		}
 	}
@@ -591,7 +615,7 @@ bool ChecklistController::doSpawnCheck( int group, bool failed, bool automagic, 
 	switch (checklist::PlaceProcedure( active.program.group != -1, automagic, explicitSelection, active.program.essential ))
 	{
 		case checklist::ProcedurePlacement::Active:
-			active = temp;
+			activate( temp );
 			break;
 		case checklist::ProcedurePlacement::QueueBack:
 			action.push_back( temp );
@@ -601,8 +625,9 @@ bool ChecklistController::doSpawnCheck( int group, bool failed, bool automagic, 
 			break;
 		case checklist::ProcedurePlacement::SuspendActive:
 			active.sequence->setFlashing( &conn, false );
+			active.itemTime = lastItemTime;
 			action.push_front( active );
-			active = temp;
+			activate( temp );
 			break;
 	}
 	return true;
@@ -614,13 +639,8 @@ void ChecklistController::iterate()
 	{
 		if (active.sequence->index == (static_cast<int>(active.set.size()) - 1))
 		{
-			if (action.size() > 0)
-			{
-				active = action[0];
-				action.pop_front();
-			}
-			else
-				active = ChecklistContainer();
+			rememberActive();
+			advanceQueue();
 		}
 		else
 		{
@@ -791,12 +811,21 @@ void ChecklistController::vesselStep( double simdt, StepProfiler* profile, doubl
 	if (status == STATE_ORBITER)
 	{
 		const unsigned int mm = sts->GetGPCMajorMode();
-		if (mm == 104) fireEvent( OMS1_MODE );
+		if (mm == 104)
+		{
+			fireEvent( OMS1_MODE );
+			if (conn.OmsBurnCompleted()) fireEvent( OMS1_COMPLETE );
+		}
 		if (mm == 105)
 		{
 			fireEvent( OMS2_MODE );
 			if (conn.OmsBurnCompleted()) fireEvent( OMS2_COMPLETE );
 		}
+		if (mm == 106) fireEvent( COAST_MODE );
+		if (mm == 201 || mm == 202) fireEvent( ORBIT_OPS_MODE );
+		if (mm == 301 || mm == 302) fireEvent( DEORBIT_MODE );
+		if (mm == 303 || mm == 304) fireEvent( ENTRY_MODE );
+		if (mm == 305) fireEvent( LANDING_MODE );
 		bool onGround = sts->GroundContact();
 		if (!onGround) wasAirborne = true;
 		else if (wasAirborne) fireEvent( TOUCHDOWN );
@@ -833,20 +862,89 @@ void ChecklistController::vesselStep( double simdt, StepProfiler* profile, doubl
 	conn.UpdateMarker();
 }
 
+void ChecklistController::activate(const ChecklistContainer& container)
+{
+	active = container;
+	if (active.program.group != -1 && !active.started)
+	{
+		active.startTime = clock;
+		active.itemTime = clock;
+		active.started = true;
+	}
+	lastItemTime = active.itemTime != CHECKLIST_NO_TIME ? active.itemTime : active.startTime;
+}
+
+void ChecklistController::refreshActive()
+{
+	conn.ClearHoldLatch();
+	waitForCompletion = active.program.group != -1 && !active.set.empty() && !active.sequence->checkIterate( &conn );
+	autoexecuteSlowDelay = (active.program.group != -1 && !active.set.empty()) ? active.sequence->getAutoexecuteSlowDelay( &conn ) : 0.0;
+}
+
+void ChecklistController::rememberActive()
+{
+	if (active.program.group < 0 || active.set.empty()) return;
+	active.itemTime = lastItemTime;
+	for (auto it = history.begin(); it != history.end(); ++it)
+	{
+		if (it->program.group == active.program.group) { history.erase(it); break; }
+	}
+	history.push_back(active);
+}
+
+void ChecklistController::advanceQueue()
+{
+	if (action.empty()) activate(ChecklistContainer());
+	else { activate(action.front()); action.pop_front(); }
+	refreshActive();
+}
+
+bool ChecklistController::restorePrevious()
+{
+	if (history.empty()) return false;
+	ChecklistContainer previous = history.back();
+	history.pop_back();
+	if (active.program.group != -1 && active.program.group != previous.program.group)
+	{
+		active.sequence->setFlashing(&conn, false);
+		active.itemTime = lastItemTime;
+		action.push_front(active);
+	}
+	activate(previous);
+	if (!active.set.empty() && active.sequence->status != PENDING) active.sequence->status = PENDING;
+	refreshActive();
+	return true;
+}
+
 bool ChecklistController::closeActive()
 {
 	if (active.program.group == -1) return false;
-	if (!active.set.empty()) active.sequence->setFlashing( &conn, false );
-	conn.ClearHoldLatch();
-	if (action.empty()) active = ChecklistContainer();
-	else
-	{
-		active = action.front();
-		action.pop_front();
-	}
-	waitForCompletion = active.program.group != -1 && !active.set.empty() && !active.sequence->checkIterate( &conn );
-	autoexecuteSlowDelay = (active.program.group != -1 && !active.set.empty()) ? active.sequence->getAutoexecuteSlowDelay( &conn ) : 0.0;
+	if (!active.set.empty()) active.sequence->setFlashing(&conn, false);
+	rememberActive();
+	advanceQueue();
 	return true;
+}
+
+const char* ChecklistController::idleScheduleText() const
+{
+	if (groups.empty()) return "NO CHECKLIST DATA";
+	bool scheduled = false;
+	bool missed = false;
+	for (const auto& group : groups)
+	{
+		if (!group.autoSelect || group.relativeEvent == NO_TIME_DEF) continue;
+		scheduled = true;
+		if (!group.called)
+		{
+			double elapsed;
+			if (group.relativeEvent == MISSION_TIME && events.metValid) elapsed = events.met;
+			else if (!events.since(group.relativeEvent, clock, elapsed)) return "AWAITING SCHEDULE EVENT";
+			if (elapsed > group.time + group.deadline) missed = true;
+			else return "AWAITING SCHEDULE";
+		}
+	}
+	if (missed) return "MISSED SCHEDULE - NAV";
+	return scheduled ? "SCHEDULE COMPLETE" : "NO TIMED PROCEDURES";
 }
 
 bool ChecklistController::startScheduled( int expectedGroup )
@@ -862,6 +960,12 @@ const ChecklistGroup* ChecklistController::nextScheduled( double& remaining, dou
 	const ChecklistGroup* next = nullptr;
 	remaining = CHECKLIST_NO_TIME;
 	met = CHECKLIST_NO_TIME;
+	if (!action.empty())
+	{
+		remaining = 0.0;
+		met = events.metValid ? events.met : CHECKLIST_NO_TIME;
+		return &groups[action.front().program.group];
+	}
 	for (const auto& group : groups)
 	{
 		if (!checklist::IsOutstandingSchedule( group.autoSelect, group.called, group.relativeEvent != NO_TIME_DEF )) continue;
@@ -899,6 +1003,11 @@ bool ChecklistController::retrieveChecklistContainer( ChecklistContainer *input 
 	const auto& group = groups[input->program.group];
 	if (!checklist::CanSelectProcedure( group.manualSelect, group.autoSelect, group.relativeEvent != NO_TIME_DEF ))
 		return false;
+	if (active.program.group == input->program.group) { *input = active; return true; }
+	for (const auto& queued : action)
+		if (queued.program.group == input->program.group) { *input = queued; return true; }
+	for (const auto& archived : history)
+		if (archived.program.group == input->program.group) { *input = archived; return true; }
 	*input = ChecklistContainer( groups[input->program.group], *this, clock, true );
 	return true;
 }

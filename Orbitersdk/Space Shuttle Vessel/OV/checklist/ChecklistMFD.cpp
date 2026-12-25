@@ -149,7 +149,7 @@ int ChecklistMFD::ButtonMenu( const MFDBUTTONMENU **menu ) const
 	};
 	static const MFDBUTTONMENU mnuCHKLSTActiveItem[12] = {
 		{"Go to","Checklist Navigation",'C'},
-		{"Undo","Last Step",'B'},
+		{"Undo","Last step / closed procedure",'B'},
 		{"More Information","About This Step",'N'},
 		{"Toggle AutoComplete",0,';'},
 		{"Close active", "Return to queued procedure", 'E'},
@@ -259,7 +259,7 @@ bool ChecklistMFD::ConsumeKeyBuffered( DWORD key )
 		if (key == OAPI_KEY_P || key == OAPI_KEY_F || key == OAPI_KEY_R || key == OAPI_KEY_B || key == OAPI_KEY_E)
 		{
 			const auto* active = conn->GetChecklistItem( -1, 0 );
-			if (active && (active->group != displayedGroup || active->index != displayedIndex))
+			if ((active ? active->group : -1) != displayedGroup || (active ? active->index : -1) != displayedIndex)
 			{
 				CurrentStep = 0;
 				InvalidateDisplay();
@@ -364,11 +364,8 @@ bool ChecklistMFD::ConsumeKeyBuffered( DWORD key )
 		}
 		if (key == OAPI_KEY_B && CurrentStep == 0)
 		{
-			if (conn->GetChecklistItem( -1, 0 ))
-			{
-				conn->undoChecklistItem();
-				CurrentStep = 0;
-			}
+			conn->undoChecklistItem();
+			CurrentStep = 0;
 			InvalidateDisplay();
 			InvalidateButtons();
 			return true;
@@ -837,10 +834,10 @@ bool ChecklistMFD::Update( oapi::Sketchpad* skp )
 					const int seconds = static_cast<int>(remaining > 0.0 ? remaining : 0.0);
 					sprintf_s( line, "IN %02d:%02d:%02d", seconds / 3600, (seconds / 60) % 60, seconds % 60 );
 				}
-				else sprintf_s( line, "EVENT %s", eventName( next->relativeEvent ) );
+				else sprintf_s( line, "AWAIT %s", eventName( next->relativeEvent ) );
 				skp->Text( (int)(width * .5), (int)(height * .56), line, (int)strlen( line ) );
 			}
-			else skp->Text( (int)(width * .5), (int)(height * .4), "(No active checklist)", 21 );
+			else { const char* text = conn->IdleScheduleText(); skp->Text( (int)(width * .5), (int)(height * .4), text, (int)strlen(text) ); }
 			const char* hint = next ? "PRO to open / NAV to select" : "NAV to select one";
 			skp->Text( (int)(width * .5), (int)(height * .64), hint, (int)strlen( hint ) );
 		}
@@ -849,7 +846,7 @@ bool ChecklistMFD::Update( oapi::Sketchpad* skp )
 	{
 		DrawBackground( skp );
 		skp->SetFont( GetDefaultFont( 0 ) );
-		Title( skp, "Checklist Navigation" );
+		Title( skp, "NAV: * Active / > Next" );
 
 		if (bDisplayMET)
 		{
@@ -930,6 +927,10 @@ bool ChecklistMFD::Update( oapi::Sketchpad* skp )
 			else redo = false;
 		}
 
+		// Mark the active and next scheduled groups independently of the selection bar.
+		const int activeGroup = conn->ActiveGroup();
+		double nextWait, nextMET;
+		const auto* nextGroup = conn->NextScheduled(nextWait, nextMET);
 		// display loop
 		grpcnt = 0;
 		for (c = 0; c < NLINES; c++)
@@ -960,9 +961,13 @@ bool ChecklistMFD::Update( oapi::Sketchpad* skp )
 			}
 			else HiLghtdLineDown = false;
 
-			skp->SetTextColor( RGB( 0, 255, 0 ) );
+			const bool current = grp->group == activeGroup;
+			const bool next = nextGroup && grp->group == nextGroup->group;
+			skp->SetTextColor(current ? RGB(255,230,0) : (next ? RGB(0,220,255) : RGB(0,255,0)));
 			skp->SetTextAlign( oapi::Sketchpad::LEFT );
-			skp->Text( (int)(width * .05), (int)(height * (LINE0 + (c * HLINE))), grp->name, (int)strlen( grp->name ) );
+			char name[128];
+			sprintf_s(name, "%s%s", current ? "* " : (next ? "> " : "  "), grp->name);
+			skp->Text( (int)(width * .05), (int)(height * (LINE0 + (c * HLINE))), name, (int)strlen(name) );
 			grpcnt++;
 		}
 	}

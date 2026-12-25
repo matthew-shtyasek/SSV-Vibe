@@ -55,7 +55,13 @@ static const char *ChecklistEventNames[NUM_CHECKLIST_EVENTS] = {
 	"SCENARIO_START",
 	"OMS1_MODE",
 	"OMS2_MODE",
-	"OMS2_COMPLETE"
+	"OMS2_COMPLETE",
+	"OMS1_COMPLETE",
+	"COAST_MODE",
+	"ORBIT_OPS_MODE",
+	"DEORBIT_MODE",
+	"ENTRY_MODE",
+	"LANDING_MODE"
 };
 
 const char *eventName( RelativeEvent ev )
@@ -518,6 +524,7 @@ ChecklistContainer::ChecklistContainer( const ChecklistGroup &inprogram, Checkli
 {
 	program = inprogram;
 	startTime = start;
+	itemTime = start;
 	if (inprogram.group >= 0 && static_cast<size_t>(inprogram.group) < controller.preparedItems.size())
 		set = controller.preparedItems[inprogram.group];
 	sequence = set.begin();
@@ -534,6 +541,8 @@ ChecklistContainer::ChecklistContainer( const ChecklistContainer &input )
 	if (input.set.size())
 		sequence += input.sequence->index;
 	startTime = input.startTime;
+	itemTime = input.itemTime;
+	started = input.started;
 	independentStart = input.independentStart;
 }
 
@@ -545,6 +554,8 @@ void ChecklistContainer::operator=( const ChecklistContainer &input )
 	if (input.set.size())
 		sequence += input.sequence->index;
 	startTime = input.startTime;
+	itemTime = input.itemTime;
+	started = input.started;
 	independentStart = input.independentStart;
 }
 
@@ -582,10 +593,10 @@ void ChecklistContainer::initSet( const ChecklistGroup &program, std::vector<Che
 	}
 }
 
-void ChecklistContainer::save( FILEHANDLE scn )
+void ChecklistContainer::save( FILEHANDLE scn, bool archived )
 {
 	char buf[64];
-	oapiWriteScenario_string( scn, ChecklistContainerStartString, "" );
+	oapiWriteScenario_string( scn, archived ? ChecklistHistoryStartString : ChecklistContainerStartString, "" );
 	oapiWriteScenario_int( scn, "INDEX", program.group );
 	for (size_t i = 0; i < set.size(); i++)
 	{
@@ -593,8 +604,11 @@ void ChecklistContainer::save( FILEHANDLE scn )
 	}
 	if (set.size()) oapiWriteScenario_int( scn, "SEQUENCE", sequence->index );
 	oapiWriteScenario_int( scn, "INDEPENDENT", independentStart ? 1 : 0 );
+	oapiWriteScenario_int( scn, "STARTED", started ? 1 : 0 );
 	sprintf_s( buf, sizeof(buf), "%.3f", startTime );
 	oapiWriteScenario_string( scn, "TIME", buf );
+	sprintf_s( buf, sizeof(buf), "%.3f", itemTime );
+	oapiWriteScenario_string( scn, "ITEMTIME", buf );
 	oapiWriteScenario_string( scn, ChecklistContainerEndString, "" );
 }
 
@@ -607,6 +621,8 @@ void ChecklistContainer::load( FILEHANDLE scn, ChecklistController &controller )
 	if (checklist::ParseScenarioIndex( line, "INDEX", 0, static_cast<int>(controller.groups.size()) - 1, integer ))
 	{
 		*this = ChecklistContainer( controller.groups[integer], controller, 0 );
+		itemTime = CHECKLIST_NO_TIME; // legacy containers omit ITEMTIME
+		started = true; // legacy saves used the offer time for relative delays
 	}
 	else
 	{
@@ -623,9 +639,17 @@ void ChecklistContainer::load( FILEHANDLE scn, ChecklistController &controller )
 		{
 			sequence = set.begin() + integer;
 		}
+		else if (checklist::ParseScenarioIndex( line, "STARTED", 0, 1, integer ))
+		{
+			started = integer != 0;
+		}
 		else if (checklist::ParseScenarioIndex( line, "INDEPENDENT", 0, 1, integer ))
 		{
 			independentStart = integer != 0;
+		}
+		else if (!_strnicmp( line, "ITEMTIME", 8 ))
+		{
+			sscanf( line + 8, "%lf", &itemTime );
 		}
 		else if (!_strnicmp( line, "TIME", 4 ))
 		{

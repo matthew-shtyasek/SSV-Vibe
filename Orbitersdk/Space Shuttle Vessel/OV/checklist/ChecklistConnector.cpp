@@ -441,6 +441,23 @@ int ChecklistConnector::GetState( const char *n )
 const char* ChecklistConnector::GetSystemState( const char* name ) const
 {
 	if (!sts) return nullptr;
+	if (!_stricmp( name, "SYS:MM" ))
+	{
+		switch (sts->GetGPCMajorMode())
+		{
+		case 104: return "MM104";
+		case 105: return "MM105";
+		case 106: return "MM106";
+		case 201: return "MM201";
+		case 202: return "MM202";
+		case 301: return "MM301";
+		case 302: return "MM302";
+		case 303: return "MM303";
+		case 304: return "MM304";
+		case 305: return "MM305";
+		default: return "OTHER";
+		}
+	}
 	if (!_stricmp( name, "SYS:SRB" ))
 		return sts->Get_status() >= STATE_STAGE2 ? "SEPARATED" : "ATTACHED";
 	if (!_stricmp( name, "SYS:ET" ))
@@ -535,8 +552,9 @@ bool ChecklistConnector::GetStateString( const char *n, char *buffer, unsigned l
 		const auto* oms = dynamic_cast<const dps::OMSBurnSoftware*>( sts->pSimpleGPC->FindSoftware( "OMSBurnSoftware" ) );
 		const auto* dap = dynamic_cast<const dps::OrbitDAP*>( sts->pSimpleGPC->FindSoftware( "OrbitDAP" ) );
 		if (!oms || !dap) return false;
-		if (!oms->IsChecklistManeuverLoaded()) return sprintf_s( buffer, len, "MNVR NOT LOADED" ) >= 0;
 		const double ttig = oms->GetChecklistTimeToIgnition();
+		if (!oms->IsChecklistManeuverLoaded())
+			return sprintf_s( buffer, len, "MNVR NOT LOADED TTIG %+.0fs", ttig ) >= 0;
 		if (!_stricmp( n, "SYS:OMS_GUIDANCE" ))
 			return sprintf_s( buffer, len, "TTIG %+.0fs VGO %.1fft/s %s", ttig, oms->GetChecklistVgo(), oms->IsChecklistExecCommanded() ? "EXEC" : "NO EXEC" ) >= 0;
 		MATRIX3 localToGlobal;
@@ -707,6 +725,9 @@ bool ChecklistConnector::CloseActive()
 {
 	return ctrl && ctrl->closeActive();
 }
+
+int ChecklistConnector::ActiveGroup() const { return ctrl ? ctrl->activeGroup() : -1; }
+const char* ChecklistConnector::IdleScheduleText() const { return ctrl ? ctrl->idleScheduleText() : "NO CHECKLIST DATA"; }
 
 bool ChecklistConnector::StartScheduled( int expectedGroup )
 {

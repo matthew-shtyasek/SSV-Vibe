@@ -56,9 +56,9 @@ foreach ($folder in @('OV', 'OV\comm', 'OV\dps', 'OV\eps', 'OV\eva_docking', 'OV
 	$harnessSources += @(Get-ChildItem -Path (Join-Path $vessel $folder) -Filter '*.cpp' -Recurse:$recurse | ForEach-Object { $_.FullName.Substring( $vessel.Length + 1 ) })
 }
 $harnessSources = @($harnessSources | Where-Object { $vesselExcluded -notcontains $_ } | Select-Object -Unique)
-$harnessSources += 'OV\checklist\BasicExcelVC6.cpp'
+$harnessSources += @('OV\checklist\BasicExcelVC6.cpp', 'OV\checklist\ChecklistController.cpp', 'OV\checklist\checklistControllerHelpers.cpp')
 $harnessCSources = @('cJSON\src\cJSON.c')
-$harnessOwn = @('harness\harness_tests.cpp', 'harness\Shuttle.cpp', 'harness\OrbiterFake.cpp', 'harness\AtlantisFake.cpp', 'harness\VesselFake.cpp')
+$harnessOwn = @('harness\harness_tests.cpp', 'harness\Shuttle.cpp', 'harness\OrbiterFake.cpp', 'harness\AtlantisFake.cpp', 'harness\VesselFake.cpp', 'harness\ChecklistConnectorFake.cpp')
 
 # The programs: name, the folder of the objects, the commands of the batch that build it (the compiler needs the environment of vcvars32)
 function New-BuildBatch( [string]$name, [string[]]$lines )
