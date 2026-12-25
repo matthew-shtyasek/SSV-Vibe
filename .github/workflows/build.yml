@@ -2,7 +2,8 @@ name: Build
 
 on:
   push:
-    branches: ['**']
+    # dev/next is validated locally; use workflow_dispatch for its full CI.
+    branches-ignore: ['dev/next']
     tags: ['v*']
   pull_request:
   workflow_dispatch:
