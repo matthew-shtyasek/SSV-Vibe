@@ -75,6 +75,8 @@ protected:
 
 	int TopStep;
 	int CurrentStep;
+	int displayedGroup;
+	int displayedIndex;
 	int HiLghtdLine;
 	bool HiLghtdLineDown;
 

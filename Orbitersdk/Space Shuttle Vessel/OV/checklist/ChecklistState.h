@@ -4,6 +4,9 @@
 
 #include <charconv>
 #include <cstring>
+#include <cmath>
+#include "../EPSModel.h"
+#include "../APUModel.h"
 
 namespace checklist
 {
@@ -32,6 +35,30 @@ namespace checklist
 		if (*tail) return false;
 		value = parsed;
 		return true;
+	}
+
+	inline bool DcAboveLowLimit( const epsmodel::Eps& model )
+	{
+		for (int n = epsmodel::N_MNA; n <= epsmodel::N_ESS3AB; ++n)
+			if (!std::isfinite( model.volt[n] )) return false;
+		return !model.SmAlertVoltage();
+	}
+
+	inline bool AllAcPhasesLive( const epsmodel::Eps& model )
+	{
+		return model.LivePhases( 0 ) == 3 && model.LivePhases( 1 ) == 3 && model.LivePhases( 2 ) == 3;
+	}
+
+	inline bool AllFuelCellsRunning( const epsmodel::Eps& model )
+	{
+		for (const auto& cell : model.fc)
+			if (!cell.on || cell.fault || !cell.coolantFlow) return false;
+		return true;
+	}
+
+	inline bool ApuSpeedInRange( double speed, bool failed )
+	{
+		return std::isfinite( speed ) && speed >= apumodel::UNDERSPEED_PCT && speed <= apumodel::OVERSPEED_PCT && !failed;
 	}
 
 	inline bool PositionMatches( int actual, const char* label, int target, const char* targetLabel )

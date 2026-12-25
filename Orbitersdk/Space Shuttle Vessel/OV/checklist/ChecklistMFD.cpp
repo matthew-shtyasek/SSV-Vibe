@@ -75,6 +75,8 @@ ChecklistMFD::ChecklistMFD( DWORD w, DWORD h, VESSEL *vessel ) : MFD2( w, h, ves
 	cnt = 0;
 	temptime = _V( 0, 0, 0 );
 	CurrentStep = 0;
+	displayedGroup = -1;
+	displayedIndex = -1;
 	TopStep = 0;
 	HiLghtdLine = 0;
 	HiLghtdLineDown = false;
@@ -252,6 +254,18 @@ bool ChecklistMFD::ConsumeKeyBuffered( DWORD key )
 
 	if (screen == PROG_CHKLST)
 	{
+		// Another MFD or AUTO may have advanced the shared procedure after the last redraw.
+		if (key == OAPI_KEY_P || key == OAPI_KEY_F || key == OAPI_KEY_R || key == OAPI_KEY_B)
+		{
+			const auto* active = conn->GetChecklistItem( -1, 0 );
+			if (active && (active->group != displayedGroup || active->index != displayedIndex))
+			{
+				CurrentStep = 0;
+				InvalidateDisplay();
+				InvalidateButtons();
+				return true;
+			}
+		}
 		if (key == OAPI_KEY_C)
 		{
 			screen = PROG_CHKLSTNAV;
@@ -646,6 +660,16 @@ bool ChecklistMFD::Update( oapi::Sketchpad* skp )
 		return true;
 	}
 
+	if (screen == PROG_CHKLST || screen == PROG_CHKLSTINFO)
+	{
+		const auto* active = conn->GetChecklistItem( -1, 0 );
+		const int group = active ? active->group : -1;
+		const int index = active ? active->index : -1;
+		if (group != displayedGroup || index != displayedIndex) CurrentStep = 0;
+		displayedGroup = group;
+		displayedIndex = index;
+	}
+
 	// Retrieve Checklists
 	std::vector<ChecklistGroup> *temp = conn->GetChecklistList();
 	if (temp)
@@ -987,24 +1011,30 @@ bool ChecklistMFD::Update( oapi::Sketchpad* skp )
 			}
 			cnt++;
 
-			// SSV: show what the checklist is looking at
-			if (item->item[0] && cnt < NLINES - 2)
+			// Separate the target and indication to fit both ordinary and external MFDs.
+			if (item->item[0] && cnt < NLINES - 1)
 			{
-				skp->SetTextColor( RGB( 225, 225, 255 ) );
-				sprintf_s( buffer, sizeof(buffer), "Item: %s", item->item );
-				skp->Text( (int)(width * .05), (int)(height * (LINE0 + cnt * HLINE)), buffer, (int)strlen( buffer ) );
-				cnt++;
-
 				char now[64];
 				if (!conn->GetStateString( item->item, now, sizeof(now) )) strcpy( now, "NOT FOUND" );
-				if (item->positionText[0])
-					sprintf_s( buffer, sizeof(buffer), "Target: %s%s  Now: %s", item->positionText, item->hold ? " (H)" : "", now );
+				const bool manual = !_strnicmp( item->item, "SYS:", 4 ) && !item->automatic;
+				if (manual) strcpy( buffer, "MANUAL - PRO to confirm" );
+				else if (item->positionText[0])
+					sprintf_s( buffer, sizeof(buffer), "Target: %s%s", item->positionText, item->hold ? " (H)" : "" );
 				else
-					sprintf_s( buffer, sizeof(buffer), "Target: [%d]%s  Now: %s", item->position, item->hold ? " (H)" : "", now );
-				bool ok = conn->IsAtTarget( item->item, item->position, item->positionText );
+					sprintf_s( buffer, sizeof(buffer), "Target: [%d]%s", item->position, item->hold ? " (H)" : "" );
+				const bool ok = !manual && conn->IsAtTarget( item->item, item->position, item->positionText );
 				skp->SetTextColor( ok ? RGB( 0, 255, 0 ) : RGB( 255, 255, 0 ) );
 				skp->Text( (int)(width * .05), (int)(height * (LINE0 + cnt * HLINE)), buffer, (int)strlen( buffer ) );
-				cnt += 2;
+				++cnt;
+				sprintf_s( buffer, sizeof(buffer), "Now: %s", now );
+				skp->Text( (int)(width * .05), (int)(height * (LINE0 + cnt * HLINE)), buffer, (int)strlen( buffer ) );
+				++cnt;
+				if (cnt < NLINES)
+				{
+					skp->SetTextColor( RGB( 225, 225, 255 ) );
+					sprintf_s( buffer, sizeof(buffer), "Item: %s", item->item );
+					cnt = WrappedText( skp, width, height, cnt, buffer, NLINES ) + 1;
+				}
 			}
 
 			if (!item->item[0] && cnt < NLINES)

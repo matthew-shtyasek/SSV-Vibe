@@ -1250,6 +1250,30 @@ static void test_checklist_scenario_index_validation( void )
 	CHECK( checklist::ParseScenarioIndex( "STATUS -1", "STATUS", -1, 1, value ) && value == -1 );
 }
 
+static void test_checklist_system_indications( void )
+{
+	epsmodel::Eps model;
+	for (int i = epsmodel::N_MNA; i <= epsmodel::N_ESS3AB; ++i) model.volt[i] = 28.0;
+	CHECK( checklist::DcAboveLowLimit( model ) );
+	model.volt[epsmodel::N_ESS2CA] = 0.0;
+	CHECK( !checklist::DcAboveLowLimit( model ) );
+	for (auto& inverter : model.inv) { inverter.acOn = true; inverter.vOut = 118.0; }
+	CHECK( checklist::AllAcPhasesLive( model ) );
+	model.inv[4].vOut = 0.0;
+	CHECK( !checklist::AllAcPhasesLive( model ) );
+	for (auto& cell : model.fc) { cell.on = true; cell.fault = 0; cell.coolantFlow = true; }
+	CHECK( checklist::AllFuelCellsRunning( model ) );
+	model.fc[1].coolantFlow = false;
+	CHECK( !checklist::AllFuelCellsRunning( model ) );
+	model.fc[1].coolantFlow = true;
+	model.fc[0].on = false;
+	CHECK( !checklist::AllFuelCellsRunning( model ) );
+	CHECK( checklist::ApuSpeedInRange( 103.0, false ) );
+	CHECK( !checklist::ApuSpeedInRange( 0.0, false ) );
+	CHECK( !checklist::ApuSpeedInRange( 130.0, false ) );
+	CHECK( !checklist::ApuSpeedInRange( 103.0, true ) );
+}
+
 // Verify actual packaged BIFF workbooks with the reader used by Checklist MFD.
 static void test_checklist_workbooks_load( void )
 {
@@ -1272,6 +1296,31 @@ static void test_checklist_workbooks_load( void )
 		CHECK( book.GetTotalWorkSheets() > 10 );
 		CHECK( book.GetWorksheet( "Fork EPS Nominal" ) != NULL );
 		CHECK( book.GetWorksheet( "Fork Approach Landing" ) != NULL );
+		CHECK( book.GetWorksheet( "Fork Nominal System Checks" ) != NULL );
+		CHECK( book.GetWorksheet( "Fork OMS Dual Engine" ) != NULL );
+		CHECK( book.GetWorksheet( "Fork DAP LVLH Check" ) != NULL );
+		CHECK( book.GetWorksheet( "Fork RMS EE Rigid Check" ) != NULL );
+		int autoSystem = 0, manualSystem = 0;
+		for (size_t sheetIndex = 0; sheetIndex < book.GetTotalWorkSheets(); ++sheetIndex)
+		{
+			auto* sheet = book.GetWorksheet( sheetIndex );
+			if (!sheet || sheet->GetTotalCols() < 11) continue;
+			for (size_t row = 1; row < sheet->GetTotalRows(); ++row)
+			{
+				const char* item = sheet->Cell( row, 8 )->GetString();
+				if (!item || _strnicmp( item, "SYS:", 4 )) continue;
+				const bool automatic = sheet->Cell( row, 10 )->GetInteger() != 0;
+				const char* target = sheet->Cell( row, 9 )->GetString();
+				if (automatic)
+				{
+					++autoSystem;
+					CHECK( target && target[0] );
+				}
+				else ++manualSystem;
+			}
+		}
+		CHECK( autoSystem == 11 );
+		CHECK( manualSystem == 19 );
 	}
 	CHECK( workbookCount == 10 );
 }
@@ -5381,6 +5430,7 @@ static const TestCase TESTS[] = {
 		{"checklist_workbooks_load", test_checklist_workbooks_load},
 		{"checklist_state_matches_only_known_target", test_checklist_state_matches_only_known_target},
 		{"checklist_scenario_index_validation", test_checklist_scenario_index_validation},
+		{"checklist_system_indications", test_checklist_system_indications},
 		{"lateral_aerodynamic_units", test_lateral_aerodynamic_units},
 		{"mdms_are_powered_by_two_main_buses", test_mdms_are_powered_by_two_main_buses},
 		{"mdm_loads_follow_their_buses", test_mdm_loads_follow_their_buses},

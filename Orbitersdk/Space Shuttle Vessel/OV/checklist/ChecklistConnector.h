@@ -133,6 +133,7 @@ public:
 	double GetMET();
 
 private:
+	const char* GetSystemState( const char* name ) const;
 	vc::BasicVCComponent<Atlantis> *FindComponent(const char *n, vc::BasicPanel<Atlantis> **owner = nullptr);
 
 	Atlantis *sts;

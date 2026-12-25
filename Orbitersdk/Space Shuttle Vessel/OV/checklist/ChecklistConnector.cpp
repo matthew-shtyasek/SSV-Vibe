@@ -29,6 +29,14 @@
 #include "ChecklistState.h"
 #include "ChecklistController.h"
 #include "../Atlantis.h"
+#include "../APU.h"
+#include "../APUModel.h"
+#include "../eps/PowerSystem.h"
+#include "../RCSFeed.h"
+#include "../RMS.h"
+#include "../ParameterValues.h"
+#include "../dps/SimpleGPCSystem.h"
+#include "../dps/Software/GNC/OrbitDAP.h"
 #include "../vc/BasicSwitch.h"
 #include "../vc/BasicRotarySwitch.h"
 #include "../vc/CircuitBreaker.h"
@@ -203,6 +211,11 @@ bool ChecklistConnector::Exists( const char *n )
 bool ChecklistConnector::SetFlashing( const char *n, bool flash )
 {
 	if (!n) return false;
+	if (!_strnicmp( n, "SYS:", 4 ))
+	{
+		if (flash) flashingItem.clear();
+		return true;
+	}
 	// the marker itself is moved/blinked in UpdateMarker()
 	if (flash) flashingItem = n;
 	else if (flashingItem == n) flashingItem.clear();
@@ -421,8 +434,103 @@ int ChecklistConnector::GetState( const char *n )
 	return -1;
 }
 
+// Read-only system indications. A missing subsystem never satisfies a checklist target.
+const char* ChecklistConnector::GetSystemState( const char* name ) const
+{
+	if (!sts) return nullptr;
+	if (!_stricmp( name, "SYS:SRB" ))
+		return sts->Get_status() >= STATE_STAGE2 ? "SEPARATED" : "ATTACHED";
+	if (!_stricmp( name, "SYS:ET" ))
+		return sts->Get_status() == STATE_ORBITER ? "SEPARATED" : "ATTACHED";
+	if (!_stricmp( name, "SYS:EPS_DC" ) || !_stricmp( name, "SYS:EPS_AC" ) || !_stricmp( name, "SYS:FUEL_CELLS" ))
+	{
+		const auto* eps = sts->GetPowerSystem();
+		if (!eps) return nullptr;
+		const auto& model = eps->Model();
+		if (!_stricmp( name, "SYS:EPS_DC" )) return checklist::DcAboveLowLimit( model ) ? "ABOVE LOW LIMIT" : "LOW";
+		if (!_stricmp( name, "SYS:EPS_AC" ))
+			return checklist::AllAcPhasesLive( model ) ? "ALL PHASES" : "PHASE LOST";
+		return checklist::AllFuelCellsRunning( model ) ? "ALL RUNNING" : "DEGRADED";
+	}
+	if (!_stricmp( name, "SYS:APU_SPEED" ) || !_stricmp( name, "SYS:HYD_PRESS" ))
+	{
+		bool running = true, stopped = true, pressure = true, lowPressure = true, depressurized = true;
+		for (int i = 1; i <= 3; ++i)
+		{
+			const auto* apu = sts->GetAPU( i );
+			if (!apu) return nullptr;
+			const double speed = apu->GetAPUSpeed();
+			const double psi = apu->GetHydraulicPressure();
+			running &= checklist::ApuSpeedInRange( speed, apu->IsFailed() );
+			stopped &= std::isfinite( speed ) && speed <= 1.0 && speed >= 0.0;
+			pressure &= std::isfinite( psi ) && psi >= 2800.0;
+			lowPressure &= std::isfinite( psi ) && psi >= 500.0 && psi <= 1000.0;
+			depressurized &= std::isfinite( psi ) && psi >= 0.0 && psi < 100.0;
+		}
+		if (!_stricmp( name, "SYS:APU_SPEED" )) return running ? "ALL IN RANGE" : (stopped ? "ALL STOPPED" : "CHECK SPEEDS");
+		return pressure ? "ALL >=2800 PSI" : (lowPressure ? "ALL LOW RANGE" : (depressurized ? "ALL <100 PSI" : "CHECK PRESSURES"));
+	}
+	if (!_stricmp( name, "SYS:RCS_FEED" ))
+	{
+		const auto* rcs = sts->GetRCSFeed();
+		if (!rcs || !sts->bRCSDefined) return nullptr;
+		for (int j = 0; j < rcsjets::COUNT; ++j)
+		{
+			const int source = rcs->GetJetSource( j );
+			if (source < rcsvalves::SRC_FWD_TANK || source > rcsvalves::SRC_OMS_RIGHT) return "FEED NOT AVAILABLE";
+			const int tank = source >= rcsvalves::SRC_OMS_LEFT ? source - rcsvalves::SRC_OMS_LEFT : source + 2;
+			const auto handle = sts->GetPropellantTank( tank );
+			const auto bit = rcsjets::Bit( j );
+			const double minimum = (sts->rcsDry & bit) ? rcsjets::JET_REFILLED_KG : rcsjets::JET_DRY_KG;
+			if (((sts->rcsFailed | sts->rcsUnfed | sts->rcsDry) & bit) || !handle ||
+				!(sts->GetPropellantMass( handle ) >= minimum)) return "JET NOT AVAILABLE";
+		}
+		return "ALL JETS AVAILABLE";
+	}
+	if (!_stricmp( name, "SYS:OMS_THRUST" ))
+	{
+		if (sts->Get_status() != STATE_ORBITER) return nullptr;
+		const bool left = sts->GetOMSThrustLevel( 0 ) > 0.0;
+		const bool right = sts->GetOMSThrustLevel( 1 ) > 0.0;
+		return left ? (right ? "BOTH" : "LEFT") : (right ? "RIGHT" : "NONE");
+	}
+	if (!_stricmp( name, "SYS:DAP" ))
+	{
+		if (sts->Get_status() != STATE_ORBITER || !sts->pSimpleGPC) return nullptr;
+		const auto mm = sts->pSimpleGPC->GetMajorMode();
+		if (mm < 104 || mm > 303) return nullptr;
+		const auto* dap = dynamic_cast<const dps::OrbitDAP*>( sts->pSimpleGPC->FindSoftware( "OrbitDAP" ) );
+		if (!dap) return nullptr;
+		switch (dap->GetDAPMode())
+		{
+			case dps::OrbitDAP::AUTO: return "AUTO";
+			case dps::OrbitDAP::INRTL: return "INRTL";
+			case dps::OrbitDAP::LVLH: return "LVLH";
+			case dps::OrbitDAP::FREE: return "FREE";
+		}
+	}
+	if (!_stricmp( name, "SYS:RMS_EE" ))
+	{
+		const auto* rms = sts->GetRMS();
+		if (!rms) return nullptr;
+		RMS::PDRSStatus status{};
+		rms->GetPDRSStatus( status );
+		if (status.ee_rigid) return "RIGID";
+		if (status.ee_capture) return "CAPTURED";
+		if (status.ee_open) return "OPEN";
+		if (status.ee_close) return "CLOSED";
+		return "CHECK EE";
+	}
+	return nullptr;
+}
+
 bool ChecklistConnector::GetStateString( const char *n, char *buffer, unsigned long len )
 {
+	if (n && !_strnicmp( n, "SYS:", 4 ))
+	{
+		const char* state = GetSystemState( n );
+		return state && (sprintf_s( buffer, len, "%s", state ) >= 0);
+	}
 	vc::BasicVCComponent<Atlantis> *p = FindComponent( n );
 	if (!p)
 	{
