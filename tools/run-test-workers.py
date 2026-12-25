@@ -12,6 +12,10 @@ import time
 
 
 SUMMARY = re.compile(r'^1 tests, (\d+) checks, (\d+) failed$', re.MULTILINE)
+ASAN_STARTUP_AV = re.compile(
+    r'AddressSanitizer: access-violation on unknown address 0x0+ \(pc 0x0+ [^\r\n]*\bT-1\)',
+    re.IGNORECASE,
+)
 
 
 def windows_usage(process):
@@ -34,10 +38,11 @@ def windows_usage(process):
     return cpu, peak
 
 
-def run_test(exe, root, name, directory):
-    work = directory / name
+def run_attempt(exe, root, name, work):
     work.mkdir()
-    env = dict(os.environ, TEMP=str(work), TMP=str(work))
+    # Distinguish an ASan runtime initialization failure from a test that
+    # entered its body and failed before its first assertion.
+    env = dict(os.environ, TEMP=str(work), TMP=str(work), SSV_TEST_PROGRESS='1')
     log = work / 'output.log'
     start = time.perf_counter()
     with log.open('wb') as output:
@@ -69,12 +74,39 @@ def run_test(exe, root, name, directory):
                 failed=failed, exit_code=code, log=str(log))
 
 
+def is_asan_startup_failure(result, name):
+    if not result['failed'] or result['exit_code'] == 0 or result['checks'] != 0:
+        return False
+    output = Path(result['log']).read_text(encoding='utf-8', errors='replace')
+    return (f'START {name}' not in output.splitlines()
+            and ASAN_STARTUP_AV.search(output) is not None
+            and 'SUMMARY: AddressSanitizer: access-violation (<unknown module>)' in output)
+
+
+def run_test(exe, root, name, directory, asan=False):
+    work = directory / name
+    result = run_attempt(exe, root, name, work)
+    if asan and is_asan_startup_failure(result, name):
+        # Retry exactly once, only when ASan failed before the test started.
+        # Never retry assertion failures, in-test sanitizer errors, or ordinary
+        # crashes. Keep the original result and log for CI diagnostics.
+        print(f'RETRY {name}: ASan startup access violation before test entry', flush=True)
+        result['output'] = Path(result['log']).read_text(encoding='utf-8', errors='replace')
+        print(result['output'], flush=True)
+        first = result
+        result = run_attempt(exe, root, name, work / 'startup-retry')
+        result['startup_retries'] = 1
+        result['first_attempt'] = first
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('exe', type=Path)
     parser.add_argument('root', type=Path)
     parser.add_argument('--workers', type=int, default=1)
     parser.add_argument('--filter', default='')
+    parser.add_argument('--asan', action='store_true')
     parser.add_argument('--history', required=True, type=Path)
     args = parser.parse_args()
     if args.workers < 1:
@@ -106,7 +138,7 @@ def main():
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
         def execute(name):
             print(f'START {name}', flush=True)
-            return run_test(exe, root, name, directory)
+            return run_test(exe, root, name, directory, args.asan)
 
         pending = {pool.submit(execute, name): name for name in names}
         for future in concurrent.futures.as_completed(pending):

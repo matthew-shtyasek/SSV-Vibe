@@ -126,6 +126,30 @@ class Tools(unittest.TestCase):
                 self.assertEqual(bool(result['failed']), name != 'good')
                 self.assertTrue(Path(result['log']).is_file())
 
+    def test_asan_startup_retry_is_limited(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            stub = folder / 'asan-stub.py'
+            stub.write_text("import os,sys\nname=sys.argv[-1]\n"
+                            "assert os.environ['SSV_TEST_PROGRESS']=='1'\n"
+                            "if name=='startup' and os.path.basename(os.getcwd())=='startup-retry':\n"
+                            " print('START startup'); print('1 tests, 6 checks, 0 failed'); sys.exit(0)\n"
+                            "if name=='in_test': print('START in_test')\n"
+                            "thread='T0' if name=='thread_zero' else 'T-1'\n"
+                            "print('ERROR: AddressSanitizer: access-violation on unknown address 0x00000000 (pc 0x00000000 bp 0x01dbf5e8 sp 0x01dbf170 '+thread+')')\n"
+                            "print('SUMMARY: AddressSanitizer: access-violation (<unknown module>)'); sys.exit(1)\n")
+            good = workers.run_test(Path(sys.executable), stub, 'startup', folder, asan=True)
+            self.assertEqual((good['checks'], good['failed'], good['startup_retries']), (6, 0, 1))
+            self.assertTrue(Path(good['first_attempt']['log']).is_file())
+            self.assertEqual(good['first_attempt']['failed'], 1)
+            self.assertIn('T-1', good['first_attempt']['output'])
+            repeated = workers.run_test(Path(sys.executable), stub, 'persistent', folder, asan=True)
+            self.assertEqual((repeated['checks'], repeated['failed'], repeated['startup_retries']), (0, 1, 1))
+            for name, asan in [('in_test', True), ('thread_zero', True), ('normal', False)]:
+                result = workers.run_test(Path(sys.executable), stub, name, folder, asan=asan)
+                self.assertEqual(result['failed'], 1)
+                self.assertNotIn('startup_retries', result)
+
     def test_incremental_plan(self):
         with tempfile.TemporaryDirectory() as temp:
             folder = Path(temp)

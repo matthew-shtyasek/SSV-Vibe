@@ -200,6 +200,7 @@ foreach ($p in (Get-Programs))
 	{
 		$workerArgs = @($p.Exe, $root, '--workers', $Workers, '--history', (Join-Path $out "$($p.Name)-timings.json"))
 		if ($Filter -ne '') { $workerArgs += @('--filter', $Filter) }
+		if ($Asan) { $workerArgs += '--asan' }
 		& python (Join-Path $root 'tools\run-test-workers.py') @workerArgs | ForEach-Object { Write-Host $_ }
 		if ($LASTEXITCODE -ne 0) { $exitCode = 1 }
 		$ran++
