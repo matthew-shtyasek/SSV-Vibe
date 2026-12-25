@@ -11,7 +11,7 @@ DAP is first used); STAMP is the beginning of the date and time of the files (20
 scenario given with --after or --before, else the one of the last saved scenario (Scenarios\\(Current state).scn), marked as assumed.
 The real numbers of the comparison table have their sources in COMPARE; the ones with [E] are estimates and not published values.
 """
-import argparse, collections, datetime, html, io, json, math, os, re, shutil, subprocess, sys, tempfile, time
+import argparse, bisect, collections, datetime, html, io, json, math, os, re, shutil, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ORBITER = os.path.normpath(os.path.join(HERE, '..', '..', 'Orbiter2024'))
@@ -134,7 +134,7 @@ MISSIONS = collections.OrderedDict([
 ])
 
 RUN_DIR_RE = re.compile(r'^[0-9A-Fa-f]{12}$')  # the folder of a run: its identifier (FlightLog.h)
-RUN_LOG_RE = re.compile(r'^(?P<vessel>.+)_(?P<kind>dap|eps|hyd|rot|nav|rcs)\.log$')
+RUN_LOG_RE = re.compile(r'^(?P<vessel>.+)_(?P<kind>dap|eps|hyd|rot|nav|rcs|oms)\.log$')
 TIME_RE = re.compile(r'^(?P<tag>\S+)\s+(?:id=\d+\s+)?(?P<key>simt|t)=(?P<val>-?\d+(?:\.\d+)?)')
 MET_RUNNING_S = 0.5  # the MET of a line above this is running (before the liftoff the MET is 0)
 ROLLBACK_TOLERANCE_S = 5.0  # a load that begins this much before the end of the previous part (the line END) is a rollback
@@ -379,6 +379,14 @@ def load_log(path):
                 if cur is not None:
                     cur['end_t'] = num(kv(ln), 'met')
                 continue
+            if tag == 'PEG4_EVENT':
+                d = kv(ln)
+                if 'met_s' in d and 'gmt_s' in d:
+                    t = num(d, 'met_s')
+                    if cur is not None:
+                        cur['oms_gmt0'] = num(d, 'gmt_s') - t
+                    records.append((t, ln))
+                    continue
             m = TIME_RE.match(ln)
             if cur is None or not m:
                 t = float(m.group('val')) if m else None
@@ -388,6 +396,10 @@ def load_log(path):
                     records.append((-1.0e18, ln))
                 continue
             t = cur['met_t'] + (float(m.group('val')) - cur['simt_t'])
+            if 'oms_gmt0' in cur and tag in ('OMS', 'EVENT') and 'gmt' in kv(ln):
+                precise = num(kv(ln), 'gmt') - cur['oms_gmt0']
+                if abs(precise - t) < 1.0:
+                    t = precise
             ln = ln[:m.start('val')] + ('%.2f' % t) + ln[m.end('val'):]
             cur['last_t'] = max(cur.get('last_t', t), t)
             records.append((t, ln))
@@ -427,8 +439,9 @@ class Run:
         self.anomalies = []
         self.compare = []  # (what, value text, real text, verdict class, verdict text, source)
         self.key_figures = []
-        logs = {k: load_log(session['files'].get(k)) for k in ('dap', 'rot', 'hyd', 'eps', 'nav', 'rcs')}
+        logs = {k: load_log(session['files'].get(k)) for k in ('dap', 'rot', 'hyd', 'eps', 'nav', 'rcs', 'oms')}
         self.nav_lines, self.rcs_lines = logs['nav'][0], logs['rcs'][0]
+        self.oms_lines = logs['oms'][0]
         dap, hyd, eps = logs['dap'][0], logs['hyd'][0], logs['eps'][0]
         self.dap_lines = dap
         self.rot = [kv(ln) for ln in logs['rot'][0] if ln.startswith('ROT ')]
@@ -496,6 +509,7 @@ class Run:
         self.t_end = self.find_end()
         self.analyse_time_acceleration()
         self.analyse_mass()
+        self.analyse_oms()
         self.analyse_atmosphere()
         self.analyse_flight_data()
         self.analyse_phases()
@@ -648,6 +662,193 @@ class Run:
         self.segments = [sg for sg in self.segments if sg.get('kind') != 'step']
         for st in self.payload_steps:
             self.event(st['t'], 'PAYLOAD', 'Payload %s: %.0f kg (%.0f lb), the mass of the vehicle is %.0f kg' % ('let go' if st['dm'] > 0 else 'taken in', abs(st['dm']), abs(st['dm']) * KG2LB, st['after']), key=True, src='mass')
+
+    def analyse_oms(self):
+        """Use detected ignition/cutoff and actual thrust in preference to mass-rate inference.
+
+        The minute RCS log contains separate OMS tank quantities and the RCS
+        interconnect counters. A mass change alone cannot identify OMS use.
+        """
+        samples = [d for d in (kv(ln) for ln in self.rcs_lines if ln.startswith('RCS '))
+                   if all(k in d for k in ('loms', 'roms'))]
+        def surviving_boundaries(kind):
+            starts = []
+            for d in self.loads_by_kind.get(kind, []):
+                t = d['met_t']
+                while starts and starts[-1] >= t:
+                    starts.pop()  # a rollback abandons later parts
+                starts.append(t)
+            return starts[1:]
+        load_times = surviving_boundaries('rcs')
+        oms_loads = surviving_boundaries('oms')
+
+        def cross_load(a, b, times):
+            return any(a < t <= b for t in times)
+
+        def tank_loss(a, b):
+            if not a or not b or num(b, 'simt') <= num(a, 'simt') or cross_load(num(a, 'simt'), num(b, 'simt'), load_times):
+                return None
+            try:
+                tanks = [float(row[k]) for row in (a, b) for k in ('loms', 'roms')]
+                if not all(math.isfinite(x) and x >= 0.0 for x in tanks):
+                    return None
+                loss = sum(tanks[:2]) - sum(tanks[2:])
+                if not all(k in row for row in (a, b) for k in ('omsrcs_l', 'omsrcs_r')):
+                    return loss if -0.3 <= loss <= 0.3 else None
+                counters = [float(row[k]) for row in (a, b) for k in ('omsrcs_l', 'omsrcs_r')]
+                if not all(math.isfinite(x) and x >= 0.0 for x in counters) or any(y < x for x,y in zip(counters[:2], counters[2:])):
+                    return None
+                loss -= sum(counters[2:]) - sum(counters[:2])
+                return loss if loss >= -0.3 else None
+            except (TypeError, ValueError, KeyError):
+                return None
+
+        def tank_window(t0, t1):
+            a = next((d for d in reversed(samples) if num(d, 'simt') <= t0), None)
+            b = next((d for d in samples if num(d, 'simt') >= t1), None)
+            if a and b and t0 - num(a, 'simt') <= 120.0 and num(b, 'simt') - t1 <= 120.0:
+                return a, b, tank_loss(a, b)
+            return a, b, None
+
+        burns, coverage = [], []
+        active, prev, cutoff_tail = None, None, None
+        def close(t, partial=False):
+            nonlocal active
+            if active and t > active['t0']:
+                active.update(t1=t, partial=partial or active.get('partial', False))
+                burns.append(active)
+            active = None
+
+        # A command is not thrust. Only detection or a positive measured level
+        # starts a burn; a real cutoff or the first following zero level ends it.
+        for ln in self.oms_lines:
+            if not (ln.startswith('OMS ') or ln.startswith('EVENT simt=')):
+                continue
+            d = kv(ln)
+            if 'simt' not in d:
+                continue
+            t = num(d, 'simt')
+            if prev is not None and cross_load(prev, t, oms_loads):
+                close(prev, partial=True)
+                cutoff_tail = None
+            prev = t
+            if ln.startswith('OMS ') and all(k in d for k in ('thr_l', 'thr_r')):
+                levels = max(0.0, num(d, 'thr_l')) + max(0.0, num(d, 'thr_r'))
+                if coverage and t - coverage[-1][1] <= 5.0 and not cross_load(coverage[-1][1], t, oms_loads):
+                    coverage[-1][1] = t
+                else:
+                    coverage.append([t, t])
+                if levels > 0.001:
+                    if cutoff_tail is not None and t - cutoff_tail <= 5.0:
+                        continue  # sampled tail following cutoff belongs to the same burn
+                    cutoff_tail = None
+                    if active is None:
+                        active = dict(t0=t, levels=[], partial=True, source='oms_thrust')
+                    active['levels'].append(levels)
+                else:
+                    cutoff_tail = None
+                    if active:
+                        close(t)
+            elif d.get('op') == 'IGNITION_DETECTED':
+                cutoff_tail = None
+                if active is None:
+                    active = dict(t0=t, levels=[num(d, 'thr_l') + num(d, 'thr_r')], source='oms_event')
+                elif active.get('source') == 'oms_thrust':
+                    active.update(t0=t, partial=False, source='oms_event')
+            elif d.get('op') == 'CUTOFF':
+                close(t)
+                cutoff_tail = t
+        if active and prev is not None:
+            close(prev, partial=True)
+
+        def overlaps(t0, t1, burn):
+            return min(t1, burn['t1']) > max(t0, burn['t0'])
+
+        def covered(t0, t1):
+            return any(a <= t0 and b >= t1 for a, b in coverage)
+
+        # Exact times have priority. A tank difference bracketing one burn
+        # measures its propellant; otherwise estimate from the observed engine
+        # levels, explicitly identifying the estimate (including partial logs).
+        for b in burns:
+            t0, t1 = b['t0'], b['t1']
+            dur = t1 - t0
+            levels = b.pop('levels')
+            engines = sum(levels) / len(levels) if levels else 0.0
+            a, z, loss = tank_window(t0, t1)
+            exact = loss is not None and loss > 0.0 and not b['partial'] and not any(
+                other is not b and overlaps(num(a, 'simt'), num(z, 'simt'), other) for other in burns)
+            dm = loss if exact else engines * OMS_FLOW_KG_S * dur
+            m0 = next((m for t, m in reversed(self.mass_pts) if t <= t0), 0.0)
+            known = m0 > dm > 0.0
+            b.update(kind='oms', dur=dur, dm=dm, m0=m0, m1=m0-dm, flow=dm/dur,
+                     dv=OMS_ISP_S * G0 * math.log(m0/(m0-dm)) if known else 0.0, dv_known=known,
+                     fuel_source='OMS tanks' if exact else 'engine-level estimate',
+                     ctrl=self.state_at(t0 + dur/2).get('control', '?'))
+        # Suppress mass-based candidates where the OMS log or sampled tanks
+        # contradict them. Leave a clearly labelled legacy estimate if the
+        # relevant interval has no authoritative source. Keep unidentified
+        # vehicle mass loss visible instead of attributing it to RCS or OMS.
+        retained = []
+        measured = tuple(burns)
+        mass_times = [t for t, _ in self.mass_pts]
+        def mass_at(t):
+            i = bisect.bisect_left(mass_times, t)
+            if i == 0:
+                return self.mass_pts[0][1]
+            if i == len(mass_times):
+                return self.mass_pts[-1][1]
+            t0, m0 = self.mass_pts[i-1]
+            t1, m1 = self.mass_pts[i]
+            return m1 if t1 <= t0 else m0 + (m1-m0)*(t-t0)/(t1-t0)
+
+        def retain_mass_interval(t0, t1):
+            if t1 <= t0:
+                return
+            m0, m1 = mass_at(t0), mass_at(t1)
+            dm, dur = m0-m1, t1-t0
+            if dm >= SEGMENT_MIN_KG:
+                retained.append(dict(t0=t0, t1=t1, m0=m0, m1=m1, dm=dm, dur=dur, flow=dm/dur,
+                                     dv=0.0, ctrl=self.state_at((t0+t1)/2).get('control', '?'), kind='unclassified'))
+
+        for sg in self.segments:
+            if sg.get('kind') == 'ascent':
+                retained.append(sg)
+                continue
+            t0, t1 = sg['t0'], sg['t1']
+            intersect = [b for b in measured if overlaps(t0, t1, b)]
+            if intersect:
+                cursor = t0
+                for b in sorted(intersect, key=lambda x: x['t0']):
+                    retain_mass_interval(cursor, min(t1, b['t0']))
+                    cursor = max(cursor, b['t1'])
+                retain_mass_interval(cursor, t1)
+                continue
+            if sg.get('kind') == 'oms':
+                _, _, loss = tank_window(t0, t1)
+                if covered(t0, t1) or (loss is not None and loss < SEGMENT_MIN_KG):
+                    sg['kind'] = 'unclassified'
+                else:
+                    sg['source'] = 'mass_estimate'
+                    sg['fuel_source'] = 'vehicle mass estimate'
+                    burns.append(sg)
+                    continue
+            retained.append(sg)
+        self.burns = sorted(burns, key=lambda b: b['t0'])
+        self.segments = sorted(retained + self.burns, key=lambda b: b['t0'])
+        # Genuine unexplained OMS tank depletion while telemetry confirms no
+        # engine firing. Do not treat interconnect use or a scenario load as a leak.
+        for a, b in zip(samples, samples[1:]):
+            t0, t1 = num(a, 'simt'), num(b, 'simt')
+            if not covered(t0, t1) or any(overlaps(t0, t1, burn) for burn in self.burns):
+                continue
+            if not all(k in row for row in (a, b) for k in ('omsrcs_l', 'omsrcs_r')):
+                continue
+            loss = tank_loss(a, b)
+            if loss is not None and loss >= SEGMENT_MIN_KG:
+                self.anomaly(t0, 'OMS', 'OMS tank depletion without engine thrust',
+                             'OMS tanks lost %.1f kg between samples after accounting for RCS interconnect; no OMS thrust was recorded.' % loss,
+                             'Investigate the propellant system and telemetry.', severity='Moderate', t1=t1)
 
     # ---- the flights in the air (ascent and entry)
     def analyse_atmosphere(self):
@@ -1193,8 +1394,8 @@ class Run:
             self.event(self.ascent['t0'], 'ASCENT', ('Record begins during ascent (%s, %.0f t)' if self.ascent.get('partial') else 'Liftoff (%s, %.0f t)') % ('NAV MM101 to MM102' if self.ascent.get('source') == 'nav' else 'first loss of mass in the log', self.ascent['m0'] / 1000.0), key=True)
             self.event(self.ascent['t1'], 'ASCENT', ('End of ascent: mass %.0f t, elapsed %.0f s to transition completion' if self.ascent.get('source') == 'nav' else 'End of ascent: mass %.0f t, %.0f s estimated from mass change') % (self.ascent['m1'] / 1000.0, self.ascent['dur']), key=True)
         for i, b in enumerate(self.burns, 1):
-            self.event(b['t0'], 'OMS', 'OMS burn %d: %.0f lb in %.0f s (%.1f engines), dv %.1f m/s' % (i, b['dm'] * KG2LB, b['dur'], b['flow'] / OMS_FLOW_KG_S, b['dv']), key=True)
-            if 'OMS' not in b['ctrl'] and b['ctrl'] != '?':
+            self.event(b['t0'], 'OMS', 'OMS burn %d%s: %.0f lb in %.0f s (%s), estimated dv %s' % (i, ' (partial)' if b.get('partial') else '', b['dm'] * KG2LB, b['dur'], b.get('fuel_source', 'vehicle mass estimate'), '%.1f m/s' % b['dv'] if b.get('dv_known', True) else 'unavailable'), key=True)
+            if b.get('source') == 'mass_estimate' and 'OMS' not in b['ctrl'] and b['ctrl'] != '?':
                 self.anomaly(b['t0'], 'OMS', 'Propellant loss without an OMS command',
                              'Vehicle mass fell %.0f kg in %.0f s (%.1f kg/s) while the DAP control was %s.' % (b['dm'], b['dur'], b['flow'], b['ctrl']),
                              'An OMS engine fired when the DAP did not command it (crew command or burn program).', severity='Moderate', kind='oms_loss')
@@ -1669,8 +1870,11 @@ def narrative_summary(run, mission):
     if run.ascent:
         parts.append('The vehicle lifted off at MET %s and the ascent lasted %.0f s, taking the vehicle mass from %.0f t to %.0f t.' % (run.met(run.ascent['t0']), run.ascent['dur'], run.ascent['m0'] / 1000.0, run.ascent['m1'] / 1000.0))
     if run.burns:
-        dv = sum(b['dv'] for b in run.burns)
-        parts.append('%d OMS burn%s %s made, a total velocity change of about %.0f m/s (%.0f lb of propellant).' % (len(run.burns), '' if len(run.burns) == 1 else 's', 'was' if len(run.burns) == 1 else 'were', dv, sum(b['dm'] for b in run.burns) * KG2LB))
+        known = [b for b in run.burns if b.get('dv_known', True)]
+        dv_text = ('estimated velocity change of about %.0f m/s' % sum(b['dv'] for b in known)) if known else 'velocity change unavailable'
+        if known and len(known) < len(run.burns):
+            dv_text += ' (incomplete)'
+        parts.append('%d OMS burn%s recorded, %s (%.0f lb of propellant).' % (len(run.burns), '' if len(run.burns) == 1 else 's', dv_text, sum(b['dm'] for b in run.burns) * KG2LB))
     if run.rcs_sampled:
         parts.append('The RCS minute log records net tank depletion of %.0f lb and %d primary / %d vernier firings.' % (run.rcs_sampled['kg'] * KG2LB, run.rcs_sampled['np'], run.rcs_sampled['nv']))
     elif run.datas:
@@ -2013,23 +2217,24 @@ def rcs_assessment(run):
 def section_oms(run, scn_levels):
     h = ['<h3><span class="n">3.3</span>Orbital maneuvering system, mass and ascent</h3>']
     if len(run.mass_pts) < 2:
-        return h[0] + '<p>There is no rotation log in this run.</p>'
-    m0, m1 = run.mass_pts[0][1], run.mass_pts[-1][1]
-    h.append('<p>The mass of the vehicle was %.1f t at the start of the log and %.1f t at the end (change %.1f t). When NAV transitions are present, ascent spans liftoff to MM104. Other losses of mass faster than %.1f kg/s and larger than %.0f kg are estimated by their rate: above %.0f kg/s a candidate ascent without NAV, from %.1f kg/s over %.0f s an OMS burn (an OMS engine is %.1f kg/s), the rest are RCS firings or dumps.</p>' % (
-        m0 / 1000.0, m1 / 1000.0, (m1 - m0) / 1000.0, SEGMENT_MIN_FLOW_KG_S, SEGMENT_MIN_KG, ASCENT_MIN_FLOW_KG_S, OMS_DETECT_MIN_FLOW_KG_S, OMS_DETECT_MIN_S, OMS_FLOW_KG_S))
+        h.append('<p>Vehicle mass history unavailable; OMS events and tank readings are reported where present.</p>')
+    else:
+        m0, m1 = run.mass_pts[0][1], run.mass_pts[-1][1]
+        h.append('<p>The mass of the vehicle was %.1f t at the start of the log and %.1f t at the end (change %.1f t). When NAV transitions are present, ascent spans liftoff to the end of the ascent transition. OMS ignition and cutoff use the recorded OMS events or positive measured thrust; fuel uses bracketing OMS tank samples where available, otherwise engine-level estimates. Mass-rate estimates remain for older or incomplete telemetry, and unidentified net mass losses are listed separately.</p>' % (m0/1000.0, m1/1000.0, (m1-m0)/1000.0))
     rows = []
     for sg in sorted(run.segments, key=lambda s: s['t0']):
         if 'kind' not in sg:
             continue
-        kind = {'ascent': ('Ascent through MM104' if sg.get('source') == 'nav' else 'Ascent (estimated from mass)'), 'oms': 'OMS burn (%.1f engines)' % (sg['flow'] / OMS_FLOW_KG_S), 'drain': 'RCS firings or dump (about %.1f primary jets)' % (sg['flow'] / PRIMARY_JET_FLOW_KG_S)}[sg['kind']]
-        rows.append(('<span class="mono">%s</span>' % esc(run.met(sg['t0'])), '%.0f s' % sg['dur'], '%.0f (%.0f)' % (sg['dm'] * KG2LB, sg['dm']), '%.2f' % sg['flow'], ('%.1f' % sg['dv']) if sg['kind'] == 'oms' else '-', esc(sg['ctrl']), esc(kind)))
+        kind = {'ascent': ('Ascent through MM104' if sg.get('source') == 'nav' else 'Ascent (estimated from mass)'), 'oms': 'OMS burn (%s)' % sg.get('fuel_source', 'vehicle mass estimate'), 'drain': 'Net mass change (RCS or dump possible)', 'unclassified': 'Net vehicle mass change — OMS not indicated'}[sg['kind']]
+        rows.append(('<span class="mono">%s</span>' % esc(run.met(sg['t0'])), '%.0f s' % sg['dur'], '%.0f (%.0f)' % (sg['dm'] * KG2LB, sg['dm']), '%.2f' % sg['flow'], ('%.1f' % sg['dv']) if sg['kind'] == 'oms' and sg.get('dv_known', True) else '-' , esc(sg['ctrl']), esc(kind)))
     if rows:
         h.append(table(['Begin (MET)', 'Duration', 'Mass lost, lb (kg)', 'kg/s', 'dv, m/s', 'DAP control', 'Classification'], rows))
     else:
         h.append('<p>No burns, dumps or ascent were found in the mass log.</p>')
     if run.burns:
-        h.append(assessment('%d OMS burn%s, total dv %.0f m/s from the rocket equation with Isp %.0f s; the velocity change is computed from the mass history and has not been checked against the navigation state.' % (
-            len(run.burns), '' if len(run.burns) == 1 else 's', sum(b['dv'] for b in run.burns), OMS_ISP_S)))
+        known = [b for b in run.burns if b.get('dv_known', True)]
+        h.append(assessment('%d OMS burn%s; estimated dv %s from the rocket equation (Isp %.0f s), using vehicle mass and bracketing OMS tank depletion or engine-level estimated fuel where available. This is not a navigation measurement.' % (
+            len(run.burns), '' if len(run.burns) == 1 else 's', ('%.0f m/s%s' % (sum(b['dv'] for b in known), ' (incomplete)' if len(known) < len(run.burns) else '')) if known else 'unavailable', OMS_ISP_S)))
     if scn_levels:
         a, b = scn_levels
         rows = [(k, '%.1f%%' % (100.0 * a.get(k, 0.0)), '%.1f%%' % (100.0 * b.get(k, 0.0)), '%+.1f%%' % (100.0 * (b.get(k, 0.0) - a.get(k, 0.0)))) for k in sorted(set(a) | set(b))]
@@ -2459,7 +2664,7 @@ def self_test():
     # The full acceptance dataset is local and is not redistributed with the repository.
     acceptance_dir = os.environ.get('SSV_STS1_REGRESSION_DIR')
     if acceptance_dir:
-        files = {k: os.path.join(acceptance_dir, 'Columbia_' + k + '.log') for k in ('rot', 'nav', 'dap', 'hyd', 'eps', 'rcs')}
+        files = {k: os.path.join(acceptance_dir, 'Columbia_' + k + '.log') for k in ('rot', 'nav', 'dap', 'hyd', 'eps', 'rcs', 'oms')}
         check(all(os.path.isfile(path) for path in files.values()), 'complete STS-1 acceptance dataset')
         if all(os.path.isfile(path) for path in files.values()):
             acceptance = Run('Columbia', {'id': 'B0F73305DE98', 'files': files}, '', '')
@@ -2469,6 +2674,49 @@ def self_test():
             check(acceptance.rcs_sampled is not None and acceptance.rcs_sampled['np'] == 6893 and
                   acceptance.rcs_sampled['nv'] == 2400 and abs(acceptance.rcs_sampled['kg'] - 142.3) < 0.1,
                   'STS-1: sampled tank depletion and firings match the RCS log')
+            check(len(acceptance.burns) == 2 and all(b.get('fuel_source') == 'OMS tanks' for b in acceptance.burns) and
+                  abs(acceptance.burns[0]['t0'] - 641.21) < 0.2 and abs(acceptance.burns[1]['t0'] - 2654.71) < 0.2,
+                  'B0F73305DE98: both actual ignition events and measured tank fuel')
+    current_dir = os.environ.get('SSV_STS1_AA_REGRESSION_DIR')
+    if current_dir:
+        files = {k: os.path.join(current_dir, 'Columbia_' + k + '.log') for k in ('rot', 'nav', 'dap', 'hyd', 'eps', 'rcs', 'oms')}
+        check(all(os.path.isfile(path) for path in files.values()), 'complete AA080FB07295 acceptance dataset')
+        if all(os.path.isfile(path) for path in files.values()):
+            acceptance = Run('Columbia', {'id': 'AA080FB07295', 'files': files}, '', '')
+            check(len(acceptance.burns) == 2 and all(b.get('fuel_source') == 'OMS tanks' for b in acceptance.burns) and
+                  abs(acceptance.burns[0]['t0'] - 641.412) < 0.1 and abs(acceptance.burns[1]['t0'] - 2649.401) < 0.1 and
+                  abs(acceptance.burns[0]['dm'] - 1682.4) < 0.2 and abs(acceptance.burns[1]['dm'] - 1334.3) < 0.2 and
+                  not any(a['system'] == 'OMS' for a in acceptance.anomalies),
+                  'AA080FB07295: exactly two actual OMS burns, no fabricated OMS anomaly')
+            check(any(sg.get('kind') == 'unclassified' and 1650 < sg['t0'] < 1670 for sg in acceptance.segments),
+                  'AA080FB07295: unexplained vehicle mass loss remains visible without labeling it an OMS burn')
+    # Synthetic true ignition, false mass-only burn and a real isolated tank leak.
+    oms_path = os.path.join(ascent_dir, 'test_oms.log')
+    rcs_path = os.path.join(ascent_dir, 'test_rcs.log')
+    rot_path = os.path.join(ascent_dir, 'test_oms_rot.log')
+    put(oms_path, ['EVENT simt=100.00 op=IGNITION_DETECTED thr_l=1 thr_r=1',
+                   *['OMS simt=%d thr_l=1 thr_r=1' % t for t in range(100, 130)],
+                   'EVENT simt=130.00 op=CUTOFF', *['OMS simt=%d thr_l=0 thr_r=0' % t for t in range(130, 411)]])
+    put(rcs_path, ['RCS simt=%d loms=%.1f roms=%.1f omsrcs_l=0 omsrcs_r=0' % (t, l, r) for t,l,r in
+                   [(90,1000,1000),(160,739,739),(190,739,739),(340,739,739),(350,739,739),(410,709,739)]])
+    put(rot_path, ['ROT simt=%d mass=%.1f' % (t, 100000-max(0,min(t-100,30))*17.4-max(0,min(t-200,130))*8) for t in range(90,411)])
+    measured = Run('Columbia', {'id': 'oms-evidence', 'files': {'oms': oms_path, 'rcs': rcs_path, 'rot': rot_path}}, '', '')
+    check(len(measured.burns) == 1 and measured.burns[0]['t0'] == 100 and measured.burns[0]['dur'] == 30 and
+          abs(measured.burns[0]['dm'] - 522) < 0.001, 'actual ignition/cutoff and separate tank measurements take priority')
+    check(any(x.get('kind') == 'unclassified' and x['t0'] == 200 for x in measured.segments), 'mass-only loss is not an OMS burn')
+    check(any(a['title'] == 'OMS tank depletion without engine thrust' for a in measured.anomalies), 'true unexplained OMS tank depletion is reported')
+    put(oms_path, ['EVENT simt=100 op=IGNITION_DETECTED thr_l=1 thr_r=1', 'OMS simt=101 thr_l=1 thr_r=1',
+                   'EVENT simt=102 op=CUTOFF', 'OMS simt=102 thr_l=1 thr_r=1', 'OMS simt=103 thr_l=0 thr_r=0'])
+    tail = Run('Columbia', {'id': 'oms-cutoff-tail', 'files': {'oms': oms_path}}, '', '')
+    check(len(tail.burns) == 1 and tail.burns[0]['t1'] == 102 and not tail.burns[0]['dv_known'],
+          'cutoff tail does not start a second burn and missing mass does not imply zero delta-V')
+    put(oms_path, ['BEGIN simt=0 met=100 new=1', 'END simt=50 met=150',
+                   'BEGIN simt=0 met=150 new=0', 'END simt=50 met=200',
+                   'BEGIN simt=0 met=120 new=0', 'EVENT simt=20 op=IGNITION_DETECTED thr_l=1 thr_r=1',
+                   *['OMS simt=%d thr_l=1 thr_r=1' % t for t in range(20,40)], 'EVENT simt=40 op=CUTOFF', 'END simt=50 met=170'])
+    rollback_burn = Run('Columbia', {'id': 'oms-rollback', 'files': {'oms': oms_path}}, '', '')
+    check(len(rollback_burn.burns) == 1 and rollback_burn.burns[0]['t0'] == 140 and rollback_burn.burns[0]['t1'] == 160,
+          'discarded load boundary must not split a burn in the surviving trajectory')
     reset_path = os.path.join(ascent_dir, 'Columbia_rcs.log')
     put(reset_path, ['BEGIN simt=0.0 met=100.0 new=1',
                      'RCS simt=0.0 met=100.0 frcs=10 lrcs=10 rrcs=10 n_p=0 n_v=0',
