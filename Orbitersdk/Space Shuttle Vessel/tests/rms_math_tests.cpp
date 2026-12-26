@@ -39,6 +39,7 @@ static char g_debugstring[1024];
 #include "../OV/CabinLightingData.h"
 #include "../OV/MassProps.h"
 #include "../OV/HandControllers.h"
+#include "../Keyboard/KeyboardCore.cpp"
 #include "../OV/FlightLog.h"
 #include "../OV/PRLA_defs.h"
 #include <fstream>
@@ -5768,6 +5769,132 @@ static void test_eps_reactants( void )
 }
 
 
+// the external keyboard of the DPS (Keyboard\KeyboardCore): the keys, the names, the lines of keys, the commands of the text protocol, the state
+static void test_keyboard_core( void )
+{
+	using namespace kbcore;
+
+	// the 32 keys: the table agrees with the numbers of the API and every key has a name that finds it again
+	for (int k = 1; k <= ssvapi::KEY_COUNT; k++)
+	{
+		CHECK( Key( k ).key == k );
+		CHECK( KeyFromName( Key( k ).name ) == k );
+	}
+	CHECK( KeyFromName( "fault summ" ) == ssvapi::KEY_FAULT_SUMM );
+	CHECK( KeyFromName( "GPC/CRT" ) == ssvapi::KEY_GPC_CRT );
+	CHECK( KeyFromName( "i/o reset" ) == ssvapi::KEY_IO_RESET );
+	CHECK( KeyFromName( "+" ) == ssvapi::KEY_PLUS );
+	CHECK( KeyFromName( "-" ) == ssvapi::KEY_MINUS );
+	CHECK( KeyFromName( "." ) == ssvapi::KEY_DOT );
+	CHECK( KeyFromName( "enter" ) == ssvapi::KEY_EXEC );
+	CHECK( KeyFromName( "nonsense" ) == 0 );
+	CHECK( KeyFromName( "" ) == 0 );
+	// the layout: 8 rows of 4 keys, EXEC at the left of the second row of digits
+	CHECK( RowOf( ssvapi::KEY_FAULT_SUMM ) == 0 );
+	CHECK( ColumnOf( ssvapi::KEY_ACK ) == 3 );
+	CHECK( RowOf( ssvapi::KEY_PRO ) == ROWS - 1 );
+	CHECK( ColumnOf( ssvapi::KEY_PRO ) == COLUMNS - 1 );
+	CHECK( Key( ssvapi::KEY_EXEC ).style == STYLE_FUNCTION );
+	CHECK( Key( ssvapi::KEY_5 ).style == STYLE_DATA );
+
+	// the keyboards
+	CHECK( KeyboardFromName( "cdr" ) == ssvapi::KEYBOARD_CDR );
+	CHECK( KeyboardFromName( "C2R" ) == ssvapi::KEYBOARD_PLT );
+	CHECK( KeyboardFromName( "a12a2" ) == ssvapi::KEYBOARD_MS );
+	CHECK( KeyboardFromName( "xyz" ) == -1 );
+	CHECK( std::string( KeyboardName( ssvapi::KEYBOARD_MS ) ) == "MS" );
+	CHECK( std::string( KeyboardName( 7 ) ).empty() );
+
+	// the keys of the PC
+	CHECK( KeyFromVirtualKey( 0x70, false ) == ssvapi::KEY_FAULT_SUMM );// F1
+	CHECK( KeyFromVirtualKey( 0x75, false ) == ssvapi::KEY_IO_RESET );// F6
+	CHECK( KeyFromVirtualKey( 0x0D, false ) == ssvapi::KEY_EXEC );
+	CHECK( KeyFromVirtualKey( 0x08, false ) == ssvapi::KEY_CLEAR );
+	CHECK( KeyFromVirtualKey( '5', false ) == ssvapi::KEY_5 );
+	CHECK( KeyFromVirtualKey( '5', true ) == 0 );// the shift makes a sign of a digit of the row
+	CHECK( KeyFromVirtualKey( 0x65, false ) == ssvapi::KEY_5 );// the numeric keypad
+	CHECK( KeyFromVirtualKey( 'C', false ) == ssvapi::KEY_C );
+	CHECK( KeyFromVirtualKey( 'G', false ) == 0 );
+	CHECK( KeyFromVirtualKey( 'O', false ) == ssvapi::KEY_OPS );
+	CHECK( KeyFromChar( 'e' ) == ssvapi::KEY_E );
+	CHECK( KeyFromChar( '+' ) == ssvapi::KEY_PLUS );
+	CHECK( KeyFromChar( 'z' ) == 0 );
+
+	// the lines of keys: words and characters, the longest name first
+	std::vector<int> keys;
+	size_t at = 99;
+	CHECK( ParseKeys( "ITEM 1 +5 EXEC", keys, at ) );
+	const int expectItem[] = {ssvapi::KEY_ITEM, ssvapi::KEY_1, ssvapi::KEY_PLUS, ssvapi::KEY_5, ssvapi::KEY_EXEC};
+	CHECK( keys.size() == 5 );
+	for (size_t i = 0; (i < keys.size()) && (i < 5); i++) CHECK( keys[i] == expectItem[i] );
+	CHECK( ParseKeys( "ops201pro", keys, at ) );
+	const int expectOps[] = {ssvapi::KEY_OPS, ssvapi::KEY_2, ssvapi::KEY_0, ssvapi::KEY_1, ssvapi::KEY_PRO};
+	CHECK( keys.size() == 5 );
+	for (size_t i = 0; (i < keys.size()) && (i < 5); i++) CHECK( keys[i] == expectOps[i] );
+	CHECK( ParseKeys( "gpc/crt, I/O RESET fault summ", keys, at ) );
+	CHECK( keys.size() == 3 );
+	CHECK( (keys.size() == 3) && (keys[0] == ssvapi::KEY_GPC_CRT) && (keys[1] == ssvapi::KEY_IO_RESET) && (keys[2] == ssvapi::KEY_FAULT_SUMM) );
+	CHECK( ParseKeys( "ABCDEF", keys, at ) && (keys.size() == 6) );
+	CHECK( ParseKeys( "ack", keys, at ) && (keys.size() == 1) && (keys[0] == ssvapi::KEY_ACK) );// ACK, not A C K
+	CHECK( ParseKeys( "", keys, at ) && keys.empty() );
+	CHECK( !ParseKeys( "ITEM 1 X", keys, at ) );
+	CHECK( at == 7 );// the position of X
+	CHECK( keys.size() == 2 );// the keys before the error are kept
+
+	// the commands
+	Command c = ParseCommand( "KEY CDR ITEM 1 EXEC" );
+	CHECK( c.type == Command::CMD_KEY );
+	CHECK( c.keyboard == ssvapi::KEYBOARD_CDR );
+	CHECK( c.keys.size() == 3 );
+	c = ParseCommand( "key ops 201 pro" );
+	CHECK( c.type == Command::CMD_KEY );
+	CHECK( c.keyboard == -1 );// no keyboard: the one of the window
+	CHECK( c.keys.size() == 5 );
+	c = ParseCommand( "KEY MS ACK" );
+	CHECK( (c.type == Command::CMD_KEY) && (c.keyboard == ssvapi::KEYBOARD_MS) && (c.keys.size() == 1) );
+	c = ParseCommand( "SELECT plt" );
+	CHECK( (c.type == Command::CMD_SELECT) && (c.keyboard == ssvapi::KEYBOARD_PLT) );
+	CHECK( ParseCommand( "SELECT" ).type == Command::CMD_ERROR );
+	CHECK( ParseCommand( "SELECT 9" ).type == Command::CMD_ERROR );
+	CHECK( ParseCommand( "KEY" ).type == Command::CMD_ERROR );
+	CHECK( ParseCommand( "KEY CDR" ).type == Command::CMD_ERROR );
+	CHECK( ParseCommand( "KEY CDR Q" ).type == Command::CMD_ERROR );
+	CHECK( ParseCommand( "FIRE" ).type == Command::CMD_ERROR );
+	CHECK( ParseCommand( "FIRE" ).error.find( "FIRE" ) != std::string::npos );
+	CHECK( ParseCommand( "  " ).type == Command::CMD_NONE );
+	CHECK( ParseCommand( "ping" ).type == Command::CMD_PING );
+	CHECK( ParseCommand( "STATE" ).type == Command::CMD_STATE );
+
+	// the state: the keyboard goes to the IDP that has it selected, the scratch pad is shown only when the IDP is powered
+	ssvapi::KeyboardState st;
+	memset( &st, 0, sizeof( st ) );
+	st.receivingIdp[ssvapi::KEYBOARD_CDR] = 2;
+	st.idp[1].powered = 1;
+	st.idp[1].majorFunction = ssvapi::MAJOR_FUNCTION_SM;
+	st.idp[1].spec = 51;
+	st.idp[1].disp = -1;
+	strcpy( st.idp[1].scratchPad, "ITEM 1 +5" );
+	CHECK( ReceivingIdp( st, ssvapi::KEYBOARD_CDR ) == 2 );
+	CHECK( ReceivingIdp( st, ssvapi::KEYBOARD_PLT ) == 0 );
+	CHECK( ReceivingIdp( st, 5 ) == 0 );
+	const std::string s = FormatState( true, st, ssvapi::KEYBOARD_CDR );
+	CHECK( s.find( "KEYBOARD=CDR" ) != std::string::npos );
+	CHECK( s.find( "IDP=2" ) != std::string::npos );
+	CHECK( s.find( "POWERED=0100" ) != std::string::npos );
+	CHECK( s.find( "MF=SM" ) != std::string::npos );
+	CHECK( s.find( "SPEC=51" ) != std::string::npos );
+	CHECK( s.find( "PAD=\"ITEM 1 +5\"" ) != std::string::npos );
+	st.idp[1].powered = 0;// no electricity: the IDP shows nothing
+	const std::string dark = FormatState( true, st, ssvapi::KEYBOARD_CDR );
+	CHECK( dark.find( "POWERED=0000" ) != std::string::npos );
+	CHECK( dark.find( "PAD=\"\"" ) != std::string::npos );
+	const std::string none = FormatState( false, st, ssvapi::KEYBOARD_CDR );// no orbiter
+	CHECK( none.find( "VESSEL=0" ) != std::string::npos );
+	CHECK( none.find( "IDP=0" ) != std::string::npos );
+	CHECK( none.find( "PAD" ) == std::string::npos );
+}
+
+
 static const TestCase TESTS[] = {
 		{"plid_xo_is_checked", test_plid_xo_is_checked},
 		{"pdrs_scenario_lines", test_pdrs_scenario_lines},
@@ -5842,6 +5969,7 @@ static const TestCase TESTS[] = {
 		{"rcs_entry_jets", test_rcs_entry_jets},
 		{"rcs_vernier_joint_prediction", test_rcs_vernier_joint_prediction},
 		{"controller_examples", []() { test_controller_examples( g_root ); }},
+		{"keyboard_core", test_keyboard_core},
 };
 
 int main( int argc, char** argv )

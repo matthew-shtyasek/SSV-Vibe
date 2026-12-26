@@ -1,0 +1,68 @@
+/****************************************************************************
+  This file is part of Space Shuttle Vessel
+  The window of the external keyboard of the DPS: what it draws and where its keys are (GDI, in the style of the DEU keyboard of the orbiter). It has no Orbiter calls: the tests and the tool that
+  draws a picture of the window use it as well.
+
+  Space Shuttle Vessel is free software; you can redistribute it and/or
+  modify it under the terms of the GNU General Public License as published by
+  the Free Software Foundation; either version 2 of the License, or
+  (at your option) any later version.
+
+  Space Shuttle Vessel is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+  GNU General Public License for more details.
+
+  You should have received a copy of the GNU General Public License
+  along with Space Shuttle Vessel; if not, write to the Free Software
+  Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+
+  See https://www.gnu.org/licenses/old-licenses/gpl-2.0.en.html or
+  file SSV-LICENSE.txt for more details.
+
+  **************************************************************************/
+#ifndef _SSV_KEYBOARD_UI_H_
+#define _SSV_KEYBOARD_UI_H_
+
+
+#include <windows.h>
+#include "KeyboardCore.h"
+#include <string>
+
+
+namespace kbui
+{
+	/** The size of the window in the units of the drawing (the window can have any size: the drawing is scaled and stays in the middle). */
+	inline constexpr int DESIGN_WIDTH = 520;
+	inline constexpr int DESIGN_HEIGHT = 700;
+
+	/** Everything that is drawn. */
+	struct UiState
+	{
+		bool vessel = false;// an orbiter of SSV is there to talk to
+		ssvapi::KeyboardState api = {};// what the orbiter said last
+		int keyboard = ssvapi::KEYBOARD_CDR;// the keyboard that the window works as
+		int pressedKey = 0;// the key that is down (it is down for a moment after a press), 0: none
+		int rejectedKey = 0;// the key that no IDP took (a red mark for a moment), 0: none
+		int hoverKey = 0;// the key under the mouse
+		bool typing = false;// the line of the fast entry is being typed
+		std::string line;// the line of the fast entry
+		bool udpListening = false;// the external input listens
+		int udpPort = 0;
+		int udpActivity = 0;// a command came a moment ago (the lamp of the external input)
+		unsigned frame = 0;// counts the frames (the cursor flashes)
+	};
+
+	/** The key at a point of the window (the client area, w x h pixels), 0: none. */
+	int HitKey( int w, int h, int x, int y );
+	/** The position of the selector of the keyboard at a point (CDR, PLT, MS: 0 to 2), -1: none. */
+	int HitSelector( int w, int h, int x, int y );
+	/** True if the point is on the line of the fast entry. */
+	bool HitLine( int w, int h, int x, int y );
+
+	/** Draws the window into a device context (w x h pixels). */
+	void Paint( HDC hdc, int w, int h, const UiState& s );
+}
+
+
+#endif// _SSV_KEYBOARD_UI_H_

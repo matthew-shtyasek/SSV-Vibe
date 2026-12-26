@@ -93,7 +93,7 @@ function Invoke-LowPriorityBuild( [string]$name, [string[]]$arguments )
 	Write-Host ("{0}: OK ({1:F2}s)" -f $name, $timer.Elapsed.TotalSeconds)
 }
 
-$targets = 'SSV_OV;SSV_ET;SSV_SRB;SSV_LCC;SSV_LC39;SSV_MLP;SSV_CT;SSV_DragChute;SSV_XenonLights;SSV_Centaur;SSV_IUS_SRM1;SSV_IUS_SRM2;SSV_OBSS;SSV_SLC6;SSV_HST'
+$targets = 'SSV_OV;SSV_ET;SSV_SRB;SSV_LCC;SSV_LC39;SSV_MLP;SSV_CT;SSV_DragChute;SSV_XenonLights;SSV_Centaur;SSV_IUS_SRM1;SSV_IUS_SRM2;SSV_OBSS;SSV_SLC6;SSV_Keyboard;SSV_HST'
 $slnPath = Join-Path $ssv 'SpaceShuttleVessel_2017.sln'
 $tempSln = ''
 if (-not (Test-Path (Join-Path $ssv 'HST\SSV_HST_2017.vcxproj')))

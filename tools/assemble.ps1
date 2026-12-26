@@ -46,6 +46,9 @@ if (Test-Path $hstModules)
 	New-Item -ItemType Directory -Force $target | Out-Null
 	Copy-Item (Join-Path $hstModules '*.dll') $target -Force
 }
+# the plugins (the external keyboard and external MDU): Orbiter lists them in the Modules tab of the launchpad
+New-Item -ItemType Directory -Force (Join-Path $Orbiter 'Modules\Plugin') | Out-Null
+Copy-Item (Join-Path $repo 'Modules\Plugin\SSV_*.dll') (Join-Path $Orbiter 'Modules\Plugin') -Force
 $reportExe = Join-Path $repo 'build\flight-report\flight-report.exe'
 if (Test-Path $reportExe)
 {

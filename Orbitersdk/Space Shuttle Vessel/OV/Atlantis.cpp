@@ -219,6 +219,7 @@ Date         Developer
 #include "resource.h"
 #include "AtlantisSubsystemDirector.h"
 #include "dps/IDP.h"
+#include <SSV_ExternalAPI.h>
 #include "dps/ADC.h"
 #include "dps/MasterTimingUnit.h"
 #include "dps/SimpleGPCSystem.h"
@@ -5887,6 +5888,51 @@ dps::IDP* Atlantis::GetIDP(unsigned short usIDPNumber) const
 {
 	assert( (usIDPNumber >= 1) && (usIDPNumber <= 4) && "Atlantis::GetIDP.usIDPNumber" );
 	return pIDP[usIDPNumber - 1];
+}
+
+int Atlantis::clbkGeneric( int msgid, int prm, void* context )
+{
+	if (msgid == ssvapi::MSG_KEYBOARD_STATE)
+	{
+		ssvapi::KeyboardState* state = static_cast<ssvapi::KeyboardState*>(context);
+		if ((state == NULL) || (state->size < static_cast<int>(sizeof( ssvapi::KeyboardState ))) || (state->version > ssvapi::API_VERSION)) return 0;
+		state->version = ssvapi::API_VERSION;
+		for (int k = 0; k < ssvapi::KEYBOARD_COUNT; k++) state->receivingIdp[k] = 0;
+		for (int i = 0; i < ssvapi::IDP_COUNT; i++)
+		{
+			const dps::IDP* idp = pIDP[i];
+			ssvapi::IdpState& s = state->idp[i];
+			s.powered = idp->IsPowered() ? 1 : 0;
+			s.majorFunction = static_cast<int>(idp->GetMajfunc());
+			s.spec = (idp->GetSpec() == dps::MODE_UNDEFINED) ? -1 : idp->GetSpec();
+			s.disp = (idp->GetDisp() == dps::MODE_UNDEFINED) ? -1 : idp->GetDisp();
+			s.keyboards = 0;
+			for (int k = 0; k < ssvapi::KEYBOARD_COUNT; k++)
+			{
+				if (idp->IsKeyboardSelected( static_cast<unsigned short>(k + 1) ))
+				{
+					s.keyboards |= 1 << k;
+					state->receivingIdp[k] = i + 1;
+				}
+			}
+			s.completeLine = idp->IsCompleteLine() ? 1 : 0;
+			strncpy_s( s.scratchPad, sizeof( s.scratchPad ), idp->GetScratchPadLineString(), _TRUNCATE );
+		}
+		return 1;
+	}
+	if (msgid == ssvapi::MSG_KEYBOARD_KEY)
+	{
+		ssvapi::KeyRequest* request = static_cast<ssvapi::KeyRequest*>(context);
+		if ((request == NULL) || (request->keyboard < 0) || (request->keyboard >= ssvapi::KEYBOARD_COUNT) || (request->key < 1) || (request->key > ssvapi::KEY_COUNT)) return 0;
+		// as the keyboard of the cockpit: every IDP gets the key and takes it when it is powered and has the keyboard selected
+		request->accepted = 0;
+		for (int i = 0; i < ssvapi::IDP_COUNT; i++)
+		{
+			if (pIDP[i]->PutKey( static_cast<unsigned short>(request->keyboard + 1), static_cast<char>(request->key) )) request->accepted = 1;
+		}
+		return 1;
+	}
+	return VESSEL4::clbkGeneric( msgid, prm, context );
 }
 
 vc::MDU* Atlantis::GetMDU(unsigned short usMDUID) const
