@@ -80,6 +80,7 @@ namespace vc
 
 		void DefineVCAnimations(UINT vc_idx) override;
 		bool OnMouseEvent(int _event, float x, float y) override;
+		bool TakesMouseFirst() const override {return true;}
 		void OnPositionChange(unsigned short usNewPosition) override;
 
 		void SetMouseRegion( UINT aid, unsigned short position, float xmin, float ymin, float xmax, float ymax);

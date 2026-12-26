@@ -240,16 +240,20 @@ template <class TVessel>
 bool BasicPanel<TVessel>::DistributeMouseEvent( UINT aid, int _event, const VECTOR3& p )
 {
 	float mx = 0, my = 0;
-	for (const auto& x : components)
+	// the components that are over others (the covers) first: what is under a closed cover does not get the events
+	for (const bool first : {true, false})
 	{
-		BasicVCComponent<TVessel>* currentElement = x;
-		if (currentElement->GetMouseRegionID() == aid)
+		for (const auto& x : components)
 		{
-			if(currentElement->IsPointOver((float)p.x, (float)p.y))
+			BasicVCComponent<TVessel>* currentElement = x;
+			if ((currentElement->TakesMouseFirst() == first) && (currentElement->GetMouseRegionID() == aid))
 			{
-				currentElement->ProjectMouse((float)p.x, (float)p.y, mx, my);
-				if(currentElement->OnMouseEvent(_event, mx, my))
-					return true;
+				if(currentElement->IsPointOver((float)p.x, (float)p.y))
+				{
+					currentElement->ProjectMouse((float)p.x, (float)p.y, mx, my);
+					if(currentElement->OnMouseEvent(_event, mx, my))
+						return true;
+				}
 			}
 		}
 	}

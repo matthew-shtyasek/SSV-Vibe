@@ -150,6 +150,10 @@ public:
 	virtual void SetInitialAnimState(double fState = 0.0);
 	virtual void DefineVCAnimations(UINT vc_idx);
 	virtual bool OnMouseEvent(int _event, float x, float y);
+	/**
+	 * @return true if the component is over other components (a cover over a switch): the panel gives the mouse events to it before the others, whatever the order of adding is
+	 */
+	virtual bool TakesMouseFirst() const {return false;}
 	virtual const VECTOR3& GetDirection() const;
 	virtual const VECTOR3& GetReference() const;
 	virtual double GetState() const;

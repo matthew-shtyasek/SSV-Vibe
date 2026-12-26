@@ -49,8 +49,9 @@ namespace vc
 
 	bool StandardSwitchCover::OnMouseEvent(int _event, float x, float y)
 	{
+		// the cover is over the switch: the events other than the press (the button held, the button up) do not go through it to the switch either
 		if(!(_event & PANEL_MOUSE_LBDOWN))
-			return false;
+			return true;
 
 		usCurrentPosition=1-usCurrentPosition;
 		OnPositionChange(usCurrentPosition);
