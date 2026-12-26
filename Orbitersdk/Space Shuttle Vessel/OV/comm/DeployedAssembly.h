@@ -86,6 +86,8 @@ namespace comm
 	inline constexpr double ALPHA_MASTER_PULSE_INDEX = 116.5;// deg
 	inline constexpr double BETA_MASTER_PULSE_INDEX = -23.25;// deg
 
+	inline constexpr double JETTISON_TIME = 4.0;// [s] the jettison operation takes about 4 seconds (COM 2.4)
+
 	/**
 	 * Structural and mechanical model of the deployed assembly.
 	 */
@@ -104,6 +106,11 @@ namespace comm
 			DiscInPort GimbalMotorBeta;
 			DiscOutPort AlphaEncoder;
 			DiscOutPort BetaEncoder;
+			DiscInPort PyroArm;// PYRO KU ANT ARM of panel A14
+			DiscInPort PyroJett;// PYRO KU ANT JETT
+
+			double jettisonTimer;// [s] how long both switches have been on with the pyro circuits powered
+			bool jettisoned;// the guillotine has cut the cables and the clamp is released: the assembly is gone
 
 			MESHHANDLE hMesh;
 			UINT mesh_idx;
@@ -121,6 +128,9 @@ namespace comm
 
 			void Realize( void ) override;
 			void OnPostStep( double simt, double simdt, double mjd ) override;
+
+			/** The deployed assembly has been jettisoned (panel A14): nothing is left of it that could be in the way of the doors. */
+			bool IsJettisoned( void ) const {return jettisoned;}
 
 			bool SingleParamParseLine() const override {return true;};
 			bool OnParseLine( const char* line ) override;

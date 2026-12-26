@@ -76,16 +76,7 @@ namespace vc {
 	{
 		if((_event & PANEL_MOUSE_LBUP) && bIsPulled)// switch released
 		{
-			// WARNING: this code assumes that on a 3 position LL, the center is never loaded
-			if (vbSpringLoaded[usCurrentPosition])
-			{
-				if (usCurrentPosition == 0) OnPositionUp();
-				else if (usCurrentPosition == (usNumPositions - 1)) OnPositionDown();
-			}
-
-			bIsPulled = false;
-			OnRelease();
-
+			LetGo();
 			return true;
 		}
 		else if((_event & PANEL_MOUSE_LBPRESSED) && bIsPulled) { // move switch position
@@ -98,10 +89,7 @@ namespace vc {
 					OnPositionUp();
 					fInitialMousePos = x;
 				}
-				if(x>0.99 || x<0.01) { // if mouse is about to go out-of-bounds, release switch
-					bIsPulled=false;
-					OnRelease();
-				}
+				if(x>0.99 || x<0.01) LetGo();// if mouse is about to go out-of-bounds, release switch
 			}
 			else { //vertical
 				if((y-fInitialMousePos) > 0.2) {
@@ -112,10 +100,7 @@ namespace vc {
 					OnPositionUp();
 					fInitialMousePos = y;
 				}
-				if(y>0.99 || y<0.01) { // if mouse is about to go out-of-bounds, release switch
-					bIsPulled=false;
-					OnRelease();
-				}
+				if(y>0.99 || y<0.01) LetGo();// if mouse is about to go out-of-bounds, release switch
 			}
 
 			return true;
@@ -133,6 +118,20 @@ namespace vc {
 			return true;
 		}
 		return false;
+	}
+
+	void LockableLever::LetGo( void )
+	{
+		// WARNING: this code assumes that on a 3 position LL, the center is never loaded
+		if (vbSpringLoaded[usCurrentPosition])
+		{
+			if (usCurrentPosition == 0) OnPositionUp();
+			else if (usCurrentPosition == (usNumPositions - 1)) OnPositionDown();
+		}
+
+		bIsPulled = false;
+		OnRelease();
+		return;
 	}
 
 	void LockableLever::OnPositionChange(unsigned short usNewPosition)

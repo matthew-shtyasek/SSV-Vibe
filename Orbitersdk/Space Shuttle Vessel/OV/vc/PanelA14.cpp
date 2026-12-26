@@ -1,4 +1,5 @@
 #include "PanelA14.h"
+#include "AftWallLines.h"
 #include "StandardSwitch.h"
 #include "StandardSwitchCover.h"
 #include "../Atlantis.h"
@@ -24,12 +25,14 @@ namespace vc
 		pRCSOMS_HEATERS_FWD_RCS->SetLabel( 0, "B AUTO" );
 		pRCSOMS_HEATERS_FWD_RCS->SetLabel( 1, "OFF" );
 		pRCSOMS_HEATERS_FWD_RCS->SetLabel( 2, "A AUTO" );
+		pRCSOMS_HEATERS_FWD_RCS->SetInitialPosition( 2 );
 
 		Add( pRCSOMS_HEATERS_LEFT_POD_A_Cover = new StandardSwitchCover( _sts, "RCS/OMS HEATERS LEFT POD A COVER" ) );
 
 		Add( pRCSOMS_HEATERS_LEFT_POD_A = new StdSwitch2( _sts, "RCS/OMS HEATERS LEFT POD A" ) );
 		pRCSOMS_HEATERS_LEFT_POD_A->SetLabel( 0, "OFF" );
 		pRCSOMS_HEATERS_LEFT_POD_A->SetLabel( 1, "AUTO" );
+		pRCSOMS_HEATERS_LEFT_POD_A->SetInitialPosition( 1 );
 
 		Add( pRCSOMS_HEATERS_LEFT_POD_B_Cover = new StandardSwitchCover( _sts, "RCS/OMS HEATERS LEFT POD B COVER" ) );
 
@@ -42,6 +45,7 @@ namespace vc
 		Add( pRCSOMS_HEATERS_RIGHT_POD_A = new StdSwitch2( _sts, "RCS/OMS HEATERS RIGHT POD A" ) );
 		pRCSOMS_HEATERS_RIGHT_POD_A->SetLabel( 0, "OFF" );
 		pRCSOMS_HEATERS_RIGHT_POD_A->SetLabel( 1, "AUTO" );
+		pRCSOMS_HEATERS_RIGHT_POD_A->SetInitialPosition( 1 );
 
 		Add( pRCSOMS_HEATERS_RIGHT_POD_B_Cover = new StandardSwitchCover( _sts, "RCS/OMS HEATERS RIGHT POD B COVER" ) );
 
@@ -52,51 +56,63 @@ namespace vc
 		Add( pRCSOMS_HEATERS_FWD_RCS_JET_1 = new StdSwitch2( _sts, "RCS/OMS HEATERS FWD RCS JET 1" ) );
 		pRCSOMS_HEATERS_FWD_RCS_JET_1->SetLabel( 0, "OFF" );
 		pRCSOMS_HEATERS_FWD_RCS_JET_1->SetLabel( 1, "AUTO" );
+		pRCSOMS_HEATERS_FWD_RCS_JET_1->SetInitialPosition( 1 );
 
 		Add( pRCSOMS_HEATERS_FWD_RCS_JET_2 = new StdSwitch2( _sts, "RCS/OMS HEATERS FWD RCS JET 2" ) );
 		pRCSOMS_HEATERS_FWD_RCS_JET_2->SetLabel( 0, "OFF" );
 		pRCSOMS_HEATERS_FWD_RCS_JET_2->SetLabel( 1, "AUTO" );
+		pRCSOMS_HEATERS_FWD_RCS_JET_2->SetInitialPosition( 1 );
 
 		Add( pRCSOMS_HEATERS_FWD_RCS_JET_3 = new StdSwitch2( _sts, "RCS/OMS HEATERS FWD RCS JET 3" ) );
 		pRCSOMS_HEATERS_FWD_RCS_JET_3->SetLabel( 0, "OFF" );
 		pRCSOMS_HEATERS_FWD_RCS_JET_3->SetLabel( 1, "AUTO" );
+		pRCSOMS_HEATERS_FWD_RCS_JET_3->SetInitialPosition( 1 );
 
 		Add( pRCSOMS_HEATERS_FWD_RCS_JET_4 = new StdSwitch2( _sts, "RCS/OMS HEATERS FWD RCS JET 4" ) );
 		pRCSOMS_HEATERS_FWD_RCS_JET_4->SetLabel( 0, "OFF" );
 		pRCSOMS_HEATERS_FWD_RCS_JET_4->SetLabel( 1, "AUTO" );
+		pRCSOMS_HEATERS_FWD_RCS_JET_4->SetInitialPosition( 1 );
 
 		Add( pRCSOMS_HEATERS_FWD_RCS_JET_5 = new StdSwitch2( _sts, "RCS/OMS HEATERS FWD RCS JET 5" ) );
 		pRCSOMS_HEATERS_FWD_RCS_JET_5->SetLabel( 0, "OFF" );
 		pRCSOMS_HEATERS_FWD_RCS_JET_5->SetLabel( 1, "AUTO" );
+		pRCSOMS_HEATERS_FWD_RCS_JET_5->SetInitialPosition( 1 );
 
 		Add( pRCSOMS_HEATERS_AFT_RCS_JET_1 = new StdSwitch2( _sts, "RCS/OMS HEATERS AFT RCS JET 1" ) );
 		pRCSOMS_HEATERS_AFT_RCS_JET_1->SetLabel( 0, "OFF" );
 		pRCSOMS_HEATERS_AFT_RCS_JET_1->SetLabel( 1, "AUTO" );
+		pRCSOMS_HEATERS_AFT_RCS_JET_1->SetInitialPosition( 1 );
 
 		Add( pRCSOMS_HEATERS_AFT_RCS_JET_2 = new StdSwitch2( _sts, "RCS/OMS HEATERS AFT RCS JET 2" ) );
 		pRCSOMS_HEATERS_AFT_RCS_JET_2->SetLabel( 0, "OFF" );
 		pRCSOMS_HEATERS_AFT_RCS_JET_2->SetLabel( 1, "AUTO" );
+		pRCSOMS_HEATERS_AFT_RCS_JET_2->SetInitialPosition( 1 );
 
 		Add( pRCSOMS_HEATERS_AFT_RCS_JET_3 = new StdSwitch2( _sts, "RCS/OMS HEATERS AFT RCS JET 3" ) );
 		pRCSOMS_HEATERS_AFT_RCS_JET_3->SetLabel( 0, "OFF" );
 		pRCSOMS_HEATERS_AFT_RCS_JET_3->SetLabel( 1, "AUTO" );
+		pRCSOMS_HEATERS_AFT_RCS_JET_3->SetInitialPosition( 1 );
 
 		Add( pRCSOMS_HEATERS_AFT_RCS_JET_4 = new StdSwitch2( _sts, "RCS/OMS HEATERS AFT RCS JET 4" ) );
 		pRCSOMS_HEATERS_AFT_RCS_JET_4->SetLabel( 0, "OFF" );
 		pRCSOMS_HEATERS_AFT_RCS_JET_4->SetLabel( 1, "AUTO" );
+		pRCSOMS_HEATERS_AFT_RCS_JET_4->SetInitialPosition( 1 );
 
 		Add( pRCSOMS_HEATERS_AFT_RCS_JET_5 = new StdSwitch2( _sts, "RCS/OMS HEATERS AFT RCS JET 5" ) );
 		pRCSOMS_HEATERS_AFT_RCS_JET_5->SetLabel( 0, "OFF" );
 		pRCSOMS_HEATERS_AFT_RCS_JET_5->SetLabel( 1, "AUTO" );
+		pRCSOMS_HEATERS_AFT_RCS_JET_5->SetInitialPosition( 1 );
 
 		Add( pRCSOMS_HEATERS_OMS_KIT = new StdSwitch3( _sts, "RCS/OMS HEATERS OMS KIT" ) );
 		pRCSOMS_HEATERS_OMS_KIT->SetLabel( 0, "B AUTO" );
 		pRCSOMS_HEATERS_OMS_KIT->SetLabel( 1, "OFF" );
 		pRCSOMS_HEATERS_OMS_KIT->SetLabel( 2, "A AUTO" );
+		pRCSOMS_HEATERS_OMS_KIT->SetInitialPosition( 2 );
 
 		Add( pRCSOMS_HEATERS_OMS_CRSFD_LINES_A = new StdSwitch2( _sts, "RCS/OMS HEATERS OMS CRSFD LINES A" ) );
 		pRCSOMS_HEATERS_OMS_CRSFD_LINES_A->SetLabel( 0, "OFF" );
 		pRCSOMS_HEATERS_OMS_CRSFD_LINES_A->SetLabel( 1, "AUTO" );
+		pRCSOMS_HEATERS_OMS_CRSFD_LINES_A->SetInitialPosition( 1 );
 
 		Add( pRCSOMS_HEATERS_OMS_CRSFD_LINES_B = new StdSwitch2( _sts, "RCS/OMS HEATERS OMS CRSFD LINES B" ) );
 		pRCSOMS_HEATERS_OMS_CRSFD_LINES_B->SetLabel( 0, "OFF" );
@@ -447,9 +463,48 @@ namespace vc
 
 	void PanelA14::Realize( void )
 	{
-		AtlantisPanel::Realize();
+		using namespace aftlines;
+		discsignals::DiscreteBundle* pHeaters = STS()->BundleManager()->CreateBundle( A14_HEATERS, 16 );
+		pRCSOMS_HEATERS_FWD_RCS->ConnectPort( 2, pHeaters, 0 );
+		pRCSOMS_HEATERS_FWD_RCS->ConnectPort( 0, pHeaters, 1 );
+		pRCSOMS_HEATERS_OMS_KIT->ConnectPort( 2, pHeaters, 2 );
+		pRCSOMS_HEATERS_OMS_KIT->ConnectPort( 0, pHeaters, 3 );
+		pRCSOMS_HEATERS_OMS_CRSFD_LINES_A->ConnectPort( 1, pHeaters, 4 );
+		pRCSOMS_HEATERS_OMS_CRSFD_LINES_B->ConnectPort( 1, pHeaters, 6 );
+		pRCSOMS_HEATERS_LEFT_POD_A->ConnectPort( 1, pHeaters, 8 );
+		pRCSOMS_HEATERS_LEFT_POD_B->ConnectPort( 1, pHeaters, 9 );
+		pRCSOMS_HEATERS_RIGHT_POD_A->ConnectPort( 1, pHeaters, 10 );
+		pRCSOMS_HEATERS_RIGHT_POD_B->ConnectPort( 1, pHeaters, 11 );
 
-		discsignals::DiscreteBundle* pBundle = STS()->BundleManager()->CreateBundle( "RMS_PYRO", 16 );
+		discsignals::DiscreteBundle* pJets = STS()->BundleManager()->CreateBundle( A14_JETS, 16 );
+		pRCSOMS_HEATERS_FWD_RCS_JET_1->ConnectPort( 1, pJets, A14_FWD_JET_AUTO );
+		pRCSOMS_HEATERS_FWD_RCS_JET_2->ConnectPort( 1, pJets, A14_FWD_JET_AUTO + 1 );
+		pRCSOMS_HEATERS_FWD_RCS_JET_3->ConnectPort( 1, pJets, A14_FWD_JET_AUTO + 2 );
+		pRCSOMS_HEATERS_FWD_RCS_JET_4->ConnectPort( 1, pJets, A14_FWD_JET_AUTO + 3 );
+		pRCSOMS_HEATERS_FWD_RCS_JET_5->ConnectPort( 1, pJets, A14_FWD_JET_AUTO + 4 );
+		pRCSOMS_HEATERS_AFT_RCS_JET_1->ConnectPort( 1, pJets, A14_AFT_JET_AUTO );
+		pRCSOMS_HEATERS_AFT_RCS_JET_2->ConnectPort( 1, pJets, A14_AFT_JET_AUTO + 1 );
+		pRCSOMS_HEATERS_AFT_RCS_JET_3->ConnectPort( 1, pJets, A14_AFT_JET_AUTO + 2 );
+		pRCSOMS_HEATERS_AFT_RCS_JET_4->ConnectPort( 1, pJets, A14_AFT_JET_AUTO + 3 );
+		pRCSOMS_HEATERS_AFT_RCS_JET_5->ConnectPort( 1, pJets, A14_AFT_JET_AUTO + 4 );
+
+		discsignals::DiscreteBundle* pKu = STS()->BundleManager()->CreateBundle( A14_KU_PYRO, 16 );
+		pPYRO_KU_ANT_ARM->ConnectPort( 1, pKu, A14_KU_ARM );
+		pPYRO_KU_ANT_JETT->ConnectPort( 1, pKu, A14_KU_JETT );
+
+		discsignals::DiscreteBundle* pStbd = STS()->BundleManager()->CreateBundle( A14_RMS_PYRO[1], 16 );
+		pPYRO_STARBOARD_RMS_ARM->ConnectPort( 2, pStbd, 0 );
+		pPYRO_STARBOARD_RMS_ARM->ConnectPort( 0, pStbd, 1 );
+		pPYRO_STARBOARD_RMS_SHLDR->ConnectPort( 2, pStbd, 2 );
+		pPYRO_STARBOARD_RMS_SHLDR->ConnectPort( 0, pStbd, 3 );
+		pPYRO_STARBOARD_RMS_LATCHES_FWD->ConnectPort( 2, pStbd, 4 );
+		pPYRO_STARBOARD_RMS_LATCHES_FWD->ConnectPort( 0, pStbd, 5 );
+		pPYRO_STARBOARD_RMS_LATCHES_MID->ConnectPort( 2, pStbd, 6 );
+		pPYRO_STARBOARD_RMS_LATCHES_MID->ConnectPort( 0, pStbd, 7 );
+		pPYRO_STARBOARD_RMS_LATCHES_AFT->ConnectPort( 2, pStbd, 8 );
+		pPYRO_STARBOARD_RMS_LATCHES_AFT->ConnectPort( 0, pStbd, 9 );
+
+		discsignals::DiscreteBundle* pBundle = STS()->BundleManager()->CreateBundle( A14_RMS_PYRO[0], 16 );
 		pPYRO_PORT_RMS_ARM->ConnectPort( 2, pBundle, 0 );
 		pPYRO_PORT_RMS_ARM->ConnectPort( 0, pBundle, 1 );
 		pPYRO_PORT_RMS_SHLDR->ConnectPort( 2, pBundle, 2 );
@@ -462,6 +517,8 @@ namespace vc
 		pPYRO_PORT_RMS_LATCHES_AFT->ConnectPort( 0, pBundle, 9 );
 		pRMS_LATCHES->ConnectPort( 2, pBundle, 10 );
 		pRMS_LATCHES->ConnectPort( 0, pBundle, 11 );
+
+		AtlantisPanel::Realize();
 		return;
 	}
 

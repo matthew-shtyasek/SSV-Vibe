@@ -74,6 +74,8 @@ namespace eps
 				if (BusPowered( n )) return true;
 			return false;
 		}
+		/** Any of the three main buses has power: the pyro circuits (the jettison of the RMS and of the Ku-band antenna) need it [E] (the pyro buses are not in the model). */
+		bool AnyMainBusPowered( void ) const {return BusPowered( epsmodel::N_MNA ) || BusPowered( epsmodel::N_MNB ) || BusPowered( epsmodel::N_MNC );}
 		/** An essential bus has power: it feeds the EPS switches, the GPC switches, the C/W, the emergency lighting, the audio panel and the master timing unit (COM 2.8: "essential buses supply power to switches that are
 		 *  necessary to restore power to a failed main DC or AC bus and to essential electrical loads"). */
 		bool AnyEssentialBusPowered( void ) const {return BusPowered( epsmodel::N_ESS1BC ) || BusPowered( epsmodel::N_ESS2CA ) || BusPowered( epsmodel::N_ESS3AB );}

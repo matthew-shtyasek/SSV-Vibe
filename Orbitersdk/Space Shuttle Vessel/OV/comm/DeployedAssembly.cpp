@@ -14,6 +14,7 @@ Date         Developer
 #include "../PayloadBay.h"
 #include "../../CommonDefs.h"
 #include "../meshres_Ku.h"
+#include "../eps/PowerSystem.h"
 #include <cassert>
 
 
@@ -34,6 +35,8 @@ namespace comm
 		beta = -27.5;
 		LockingPin1 = 1;
 		LockingPin2 = 1;
+		jettisonTimer = 0.0;
+		jettisoned = false;
 
 		mesh_idx = MESH_UNDEFINED;
 
@@ -56,7 +59,12 @@ namespace comm
 		AlphaEncoder.Connect( pBundle, 7 );
 		BetaEncoder.Connect( pBundle, 8 );
 
+		pBundle = BundleManager()->CreateBundle( "KU_PYRO", 16 );
+		PyroArm.Connect( pBundle, 0 );
+		PyroJett.Connect( pBundle, 1 );
+
 		AddMesh();
+		if (jettisoned) STS()->SetMeshVisibilityMode( mesh_idx, MESHVIS_NEVER );
 		AddAnimation();
 		SetKuGimbalAngles();
 		return;
@@ -64,6 +72,20 @@ namespace comm
 
 	void DeployedAssembly::OnPostStep( double simt, double simdt, double mjd )
 	{
+		// the jettison: the ARM and JETT switches of panel A14 on, with the pyro circuits powered [E]: a guillotine cuts the cables to the assembly and a clamp that holds it to the pivot is released; no force
+		// separates it (the orbiter maneuvers away from it, the model has the assembly gone after the time of the operation)
+		if (jettisoned) return;
+		const eps::PowerSystem* pEps = STS()->GetPowerSystem();
+		if (PyroArm.IsSet() && PyroJett.IsSet() && ((pEps == NULL) || pEps->AnyMainBusPowered())) jettisonTimer += simdt;
+		else jettisonTimer = 0.0;
+		if (jettisonTimer >= JETTISON_TIME)
+		{
+			jettisoned = true;
+			STS()->SetMeshVisibilityMode( mesh_idx, MESHVIS_NEVER );
+			oapiWriteLog( "(SSV_OV) [KU] the deployed assembly of the Ku-band antenna is jettisoned" );
+			return;
+		}
+
 		// locking pins
 		if (GimbalLockMotors.GetVoltage() > 0)
 		{
@@ -143,6 +165,11 @@ namespace comm
 			else if (beta < -75) beta = -75;
 			return true;
 		}
+		else if (!_strnicmp( line, "JETTISONED", 10 ))
+		{
+			jettisoned = true;
+			return true;
+		}
 		else if (!_strnicmp( line, "LOCKINGPIN1", 11 ))
 		{
 			sscanf_s( line + 11, "%lf", &LockingPin1 );
@@ -160,6 +187,7 @@ namespace comm
 	{
 		oapiWriteScenario_float( scn, "ALPHA", alpha );
 		oapiWriteScenario_float( scn, "BETA", beta );
+		if (jettisoned) oapiWriteScenario_string( scn, "JETTISONED", "" );
 		if (LockingPin1 < 1) oapiWriteScenario_float( scn, "LOCKINGPIN1", LockingPin1 );
 		if (LockingPin2 < 1) oapiWriteScenario_float( scn, "LOCKINGPIN2", LockingPin2 );
 		return;

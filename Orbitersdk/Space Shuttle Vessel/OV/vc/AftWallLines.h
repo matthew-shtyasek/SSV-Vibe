@@ -56,6 +56,20 @@ namespace vc
 			return up ? (pump - 1) : (pump % 3);
 		}
 
+		// ---- A14 (the heaters of the RCS and OMS, the RCS jets, the pyro of the Ku antenna and of the RMS; Crew Operations Manual 2.1 and 2.4) ----
+		/** FWD RCS (0), OMS KIT (1), CRSFD LINES A (2) and B (3) heaters: line 2 * k = A AUTO (up), 2 * k + 1 = B AUTO (down), OFF is the center. */
+		inline constexpr const char* A14_HEATERS = "A14_HEATERS";
+		/** FWD RCS JET 1 to 5 (A14_FWD_JET_AUTO + j) and AFT RCS JET 1 to 5 (A14_AFT_JET_AUTO + j): AUTO (up); OFF (down) has no line. */
+		inline constexpr const char* A14_JETS = "A14_RCS_JETS";
+		inline constexpr int A14_FWD_JET_AUTO = 0;
+		inline constexpr int A14_AFT_JET_AUTO = 5;
+		/** PYRO KU ANT ARM and JETT: the lines of the deployed assembly of the Ku-band antenna (comm/DeployedAssembly.cpp reads the same bundle by its name). */
+		inline constexpr const char* A14_KU_PYRO = "KU_PYRO";
+		inline constexpr int A14_KU_ARM = 0;
+		inline constexpr int A14_KU_JETT = 1;
+		/** PYRO PORT and STARBOARD RMS: ARM, SHLDR, LATCHES FWD, MID, AFT: line 2 * i = JETT (up), 2 * i + 1 = GUILLOTINE (down); the port RMS LATCHES switch has GND RESET on line 10 and DEADFACE on 11 (RMS.cpp). */
+		inline constexpr const char* A14_RMS_PYRO[2] = {"RMS_PYRO", "RMS_PYRO_STBD"};
+
 		// ---- A13 (GPS and orbiter audio) ----
 		inline constexpr const char* A13_GPS = "A13_GPS";
 		inline constexpr int A13_PRE_UC_MNA = 0;// GPS PRE AMPL UC: MN A (up)

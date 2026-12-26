@@ -94,6 +94,7 @@ Date         Developer
 #include "CCTVCameraPTU_LED.h"
 #include <CCTVCamera.h>
 #include "VideoControlUnit.h"
+#include "comm/DeployedAssembly.h"
 #include "meshres.h"
 #include "meshres_bay13mli.h"
 #include "meshres_bay13liner.h"
@@ -1199,7 +1200,8 @@ void PayloadBay::OnPostStep( double simt, double simdt, double mjd )
 
 		// both radiators out or the antenna out stop the closing door
 		if ((posradiator_port > RAD_STOWED_POS) && (posradiator_stbd > RAD_STOWED_POS)) range_min = max( range_min, min( posplbd_stbd, DOOR_RADIATOR_CONTACT_POS ) );
-		if (poskuband > KU_STOWED_POS) range_min = max( range_min, min( posplbd_stbd, DOOR_KU_CONTACT_POS ) );
+		const comm::DeployedAssembly* pDA = dynamic_cast<comm::DeployedAssembly*>(director->GetSubsystemByName( "DeployedAssembly" ));
+		if ((poskuband > KU_STOWED_POS) && !((pDA != NULL) && pDA->IsJettisoned())) range_min = max( range_min, min( posplbd_stbd, DOOR_KU_CONTACT_POS ) );
 		if (armInTheWay) range_min = max( range_min, min( posplbd_stbd, DOOR_ARM_CONTACT_POS ) );
 		posplbd_stbd = range( range_min, posplbd_stbd + (simdt * PLBD_OPERATING_SPEED * (STARBOARD_DOOR_POWER_DRIVE_UNIT_MOTOR_1_PWR.GetVoltage() + STARBOARD_DOOR_POWER_DRIVE_UNIT_MOTOR_2_PWR.GetVoltage()) * gravity_lock), 1.0 );
 		SetPayloadBayDoorPosition( 1, posplbd_stbd );

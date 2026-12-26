@@ -171,7 +171,6 @@ RMS::RMS( AtlantisSubsystemDirector *_director, const std::string& _ident, bool 
 	backupPower = false;
 	for (int i = 0; i < 4; i++) bundleCut[i] = severed[i] = false;
 	jettisoned = jettMeshHidden = false;
-	pyroPort = portside;
 	brakesHold = false;
 	autoBrake = false;
 	capOffsetValid = false;
@@ -293,16 +292,14 @@ void RMS::Realize()
 	SafingCancel.Connect( pBundle, 10 );
 	BrakesApplied.Connect( pBundle, 11 );
 	{
-		DiscreteBundle* pPyro = STS()->BundleManager()->CreateBundle( "RMS_PYRO", 16 );
-		if (pyroPort)
+		// the switches of the arm on panel A14 (the starboard arm has no RMS LATCHES switch there)
+		DiscreteBundle* pPyro = STS()->BundleManager()->CreateBundle( portside ? "RMS_PYRO" : "RMS_PYRO_STBD", 16 );
+		for (int i = 0; i < 5; i++)
 		{
-			for (int i = 0; i < 5; i++)
-			{
-				pyroJett[i].Connect( pPyro, 2 * i );
-				pyroGuil[i].Connect( pPyro, (2 * i) + 1 );
-			}
-			pyroDeadface.Connect( pPyro, 11 );
+			pyroJett[i].Connect( pPyro, 2 * i );
+			pyroGuil[i].Connect( pPyro, (2 * i) + 1 );
 		}
+		if (portside) pyroDeadface.Connect( pPyro, 11 );
 	}
 
 	pBundle = BundleManager()->CreateBundle( "RMS_BACKUP", 16 );
@@ -1537,11 +1534,8 @@ void RMS::MoveJoint( RMS_JOINT joint, double target )
 
 bool RMS::PyroPowered( void ) const
 {
-	// the pyro circuits need a live main bus [E] (the pyro buses are not in the model of the electrical power system)
 	const eps::PowerSystem* pEps = STS()->GetPowerSystem();
-	if (pEps == NULL) return true;
-	const epsmodel::Eps& m = pEps->Model();
-	return (m.volt[epsmodel::N_MNA] > epsmodel::BUS_MIN_V) || (m.volt[epsmodel::N_MNB] > epsmodel::BUS_MIN_V) || (m.volt[epsmodel::N_MNC] > epsmodel::BUS_MIN_V);
+	return (pEps == NULL) || pEps->AnyMainBusPowered();
 }
 
 void RMS::UpdateJettison( void )

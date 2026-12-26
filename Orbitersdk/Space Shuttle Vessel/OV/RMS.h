@@ -394,12 +394,11 @@ private:
 	bool brakesHold;// the brakes (switch, no power or auto brakes) hold the joints
 	bool backupPower;// RMS POWER in BACKUP: the backup drive amplifier drives the joint motors without the servo power amplifiers, the tachometers and the GPC
 	// jettison of the arm (PDRS Overview Workbook 3: four separation points, the shoulder and the three retention supports; the wire bundles are cut by pyro guillotines first)
-	DiscInPort pyroJett[5], pyroGuil[5];// PYRO PORT RMS ARM, SHLDR, LATCHES FWD, MID, AFT of panel A14: lever in JETT and in GUILLOTINE
+	DiscInPort pyroJett[5], pyroGuil[5];// PYRO PORT or STARBOARD RMS ARM, SHLDR, LATCHES FWD, MID, AFT of panel A14 (the side of the arm): lever in JETT and in GUILLOTINE
 	bool bundleCut[4];// shoulder, FWD, MID, AFT
 	bool severed[4];
 	bool jettisoned;
 	bool jettMeshHidden;
-	bool pyroPort;// the arm is the port one: panel A14 acts on it
 	DiscInPort pyroDeadface;// RMS LATCHES switch in DEADFACE
 	bool PyroPowered( void ) const;
 	void UpdateJettison( void );

@@ -89,6 +89,11 @@ namespace vc
 
 			bool bIsPulled;
 			double fInitialMousePos;
+
+			/**
+			 * The lever is let go (the mouse button is up or the mouse left the region): a spring loaded position returns to its neighbour.
+			 */
+			void LetGo( void );
 		public:
 			LockableLever(Atlantis* _sts, unsigned short usNumPositions, const string& _ident);
 			virtual ~LockableLever();
