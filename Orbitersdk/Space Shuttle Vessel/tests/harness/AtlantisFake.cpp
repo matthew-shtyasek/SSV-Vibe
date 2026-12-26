@@ -165,6 +165,11 @@ void Atlantis::LogEnd( flightlog::Writer& ) const
 {
 }
 
+bool Atlantis::HasGlassCockpit( void ) const
+{
+	return fake::GlassCockpit();
+}
+
 // the dispersions are off (the numbers do not depend on a seed)
 uint64_t Atlantis::GetToleranceSeed( void ) const
 {
@@ -185,6 +190,9 @@ namespace fake
 {
 	static unsigned int majorMode = 201;
 	void SetMajorMode( unsigned int mm ) {majorMode = mm;}
+	static bool glassCockpit = false;
+	void SetGlassCockpit( bool on ) {glassCockpit = on;}
+	bool GlassCockpit( void ) {return glassCockpit;}
 	unsigned int MajorMode( void ) {return majorMode;}
 }
 

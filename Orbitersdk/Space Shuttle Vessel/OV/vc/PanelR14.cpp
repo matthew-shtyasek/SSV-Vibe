@@ -12,9 +12,29 @@ namespace vc
 	constexpr VECTOR3 OFFSET_PANEL = {1.33375, 1.626377, 13.604449};
 
 
+	namespace
+	{
+		struct MDUBreaker {const char* name; UINT group; float u; int mdu;};
+		// by the texture of the panel (the labels of the row A): the position across the panel (u) of each breaker
+		const MDUBreaker MDU_BREAKER[7] = {
+			{"MN A MDU MFD 2", GRP_CB_B_R14_VC, 0.271f, MDUID_MFD2},
+			{"MN A MDU PLT 1", GRP_CB_C_R14_VC, 0.320f, MDUID_PLT1},
+			{"MN B MDU MFD 1", GRP_CB_E_R14_VC, 0.571f, MDUID_MFD1},
+			{"MN B MDU CDR 2", GRP_CB_F_R14_VC, 0.619f, MDUID_CDR2},
+			{"MN C MDU CDR 1", GRP_CB_G_R14_VC, 0.775f, MDUID_CDR1},
+			{"MN C MDU PLT 2", GRP_CB_H_R14_VC, 0.824f, MDUID_PLT2},
+			{"MN C MDU AFD 1", GRP_CB_I_R14_VC, 0.873f, MDUID_AFD1}};
+	}
+
 	PanelR14::PanelR14( Atlantis* _sts ):AtlantisPanel( _sts, "R14" )
 	{
 		DefineMesh( MESHNAME_PANEL, OFFSET_PANEL );
+
+		for (int i = 0; i < 7; i++)
+		{
+			Add( pMDUBreaker[i] = new CircuitBreaker( _sts, MDU_BREAKER[i].name ) );
+			pMDUBreaker[i]->SetInitialPosition( true );
+		}
 
 		Add( pMNB_TV_A_CAMR_CAMR_PTU = new CircuitBreaker( _sts, "MNB TV A CAMR CAMR/PTU" ) );
 
@@ -76,6 +96,16 @@ namespace vc
 		const VECTOR3 CB_PULL = _V( -0.858513, -0.512792, 0.0 );
 
 		AddAIDToMouseEventList( AID_R14 );
+
+		// the breakers of the MDUs: the groups CB_B to CB_I of the mesh are in the row A of the texture, in the columns of the labels MDU
+		constexpr float MDU_BREAKER_V_MIN = 0.3205f, MDU_BREAKER_V_MAX = 0.3645f, MDU_BREAKER_HALF_WIDTH = 0.0185f;
+		for (int i = 0; i < 7; i++)
+		{
+			pMDUBreaker[i]->SetInitialAnimState( 1.0f );
+			pMDUBreaker[i]->DefineGroup( MDU_BREAKER[i].group );
+			pMDUBreaker[i]->SetDirection( CB_PULL );
+			pMDUBreaker[i]->SetMouseRegion( AID_R14, MDU_BREAKER[i].u - MDU_BREAKER_HALF_WIDTH, MDU_BREAKER_V_MIN, MDU_BREAKER[i].u + MDU_BREAKER_HALF_WIDTH, MDU_BREAKER_V_MAX );
+		}
 
 		pMNB_TV_A_CAMR_CAMR_PTU->SetInitialAnimState( 1.0f );
 		pMNB_TV_A_CAMR_CAMR_PTU->DefineGroup( GRP_CB39_R14_VC );
@@ -190,6 +220,10 @@ namespace vc
 	void PanelR14::Realize( void )
 	{
 		AtlantisPanel::Realize();
+
+		// the breakers of the MDUs: the line of the bundle is the number of the MDU (MDUID_...), the MDUs read it
+		DiscreteBundle* pMDUBundle = STS()->BundleManager()->CreateBundle( MDU_BREAKER_BUNDLE, 16 );
+		for (int i = 0; i < 7; i++) pMDUBreaker[i]->Connect( pMDUBundle, static_cast<unsigned short>(MDU_BREAKER[i].mdu) );
 
 		DiscreteBundle* pBundle = STS()->BundleManager()->CreateBundle( "CAMERA_POWER", 16 );
 		pMNB_TV_A_CAMR_CAMR_PTU->Connect( pBundle, 0 );

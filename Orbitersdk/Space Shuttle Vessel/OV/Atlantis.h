@@ -938,6 +938,8 @@ class Atlantis: public VESSEL4
 		void LogEnd( flightlog::Writer& log ) const;
 		/** @return seed of the tolerances of this vehicle: the saved one, or one from the name of the vehicle (the same vehicle has the same parts) */
 		uint64_t GetToleranceSeed( void ) const;
+		/** @return true if the flight has the glass cockpit (MEDS: the IDPs and the MDUs); false: the old display electronics units and CRTs (the loads of the EPS differ) */
+		bool HasGlassCockpit( void ) const;
 		/** @return the dispersions (tolerances, noise, scale) of the hydraulics */
 		disp::Mode GetHydraulicDispersion( void ) const;
 		/** @return the dispersions (tolerances, noise, scale) of the RCS */

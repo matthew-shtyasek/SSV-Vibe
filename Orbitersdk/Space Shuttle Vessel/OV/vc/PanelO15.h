@@ -75,6 +75,7 @@ namespace vc
 	class PanelO15:public AtlantisPanel
 	{
 			StdSwitch2* pBRAKES_MN_B;
+			StdSwitch2* pMMU_2;// MMU 2 ON/OFF (main bus B)
 
 			CircuitBreaker* pMDM_OF_12_B;
 

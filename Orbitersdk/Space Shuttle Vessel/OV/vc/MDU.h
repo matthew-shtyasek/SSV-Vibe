@@ -443,6 +443,7 @@ namespace vc
 		DWORD mat_idx;
 		double fBrightness;
 		bool bPower;
+		bool bPowerKnob = true;// the power knob of the bezel: off, the display is dark (DPS Workbook, 2.5.3)
 
 		int display;
 		int menu;

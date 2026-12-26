@@ -1,4 +1,5 @@
 // Tests of the subsystems with the real sources and a fake of Orbiter (see OrbiterFake.h). Build and run with tests\run_tests.ps1 -Suite harness.
+#include "../../OV/DisplayPower.h"
 #include "Shuttle.h"
 #include <MathSSV.h>
 #include <PIDControl.h>
@@ -2843,6 +2844,74 @@ static void test_idp_needs_its_switch_and_its_main_bus( void )
 	FcMainBus( s, 2, true );
 	s.Run( 2.0 );
 	for (int i = 0; i < 4; i++) CHECK( idp[i]->IsPowered() );
+}
+
+// the mass memories have power from their switches (MMU 1 on the panel O14, MMU 2 on O15) and their main buses: the MMU without power is not ready (BSY), an IPL from it locks the GPC, and the
+// OPS transitions go to the other MMU
+static void test_mmu_has_its_switch( void )
+{
+	constexpr unsigned short ANY_CRT = 1;
+	constexpr unsigned short MMU_1 = 0;
+	Shuttle s;
+	PoweredVessel( s );
+	dps::GPCHardware* hw = s.gpcHardware();
+	CHECK( hw->MMUReady( 1 ) && hw->MMUReady( 2 ) );
+	s.Set( "MMU_POWER", 0, false );// the switch MMU 1 off
+	s.Run( 0.5 );
+	CHECK( !hw->MMUReady( 1 ) && hw->MMUReady( 2 ) );
+	CHECK( !s.gncGpc->MMUAvailable( 1 ) && s.gncGpc->MMUAvailable( 2 ) );
+	// an IPL from the MMU without power: the microcode locks the GPC 3
+	s.Set( "O6_IPL", MMU_1, true );
+	s.GpcSwitches( 3, true, Shuttle::GPC_MODE_HALT );
+	s.Run( 1.0 );
+	s.Set( "O6_GPC3", 3, true );
+	s.Run( 0.2 );
+	s.Set( "O6_GPC3", 3, false );
+	s.Run( 20.0 );
+	CHECK( s.Get( "O6_GPC3", 8 ) > 2.5f );
+	s.Set( "O6_IPL", MMU_1, false );
+	// the OPS transition takes the MMU 2 (class 3 for the MMU 1), the switch back: both are ready
+	CHECK( s.gncGpc->SetMajorModeKB( 801, ANY_CRT ) );
+	s.Run( 1.0 + s.gncGpc->OverlayTimeLeft() );
+	CHECK( (s.gncGpc->GetMajorMode() == 801) && (s.gncGpc->GetMMUAssignment( dps::SimpleGPCSystem::MMU_FUNCTION_GNC ) == 2) );
+	s.Set( "MMU_POWER", 0, true );
+	s.Run( 0.5 );
+	CHECK( hw->MMUReady( 1 ) );
+}
+
+// the displays take power by the flight: the old cockpit has four display units with CRTs (610 W together, 152.5 W each, with the switch of the IDP), the glass cockpit four IDPs (42.6 W) and
+// eleven MDUs (72.2 W; the CRT units with the switch of their IDP, the others with their breaker of the panel R14; DPS Workbook USA005350, 2.5)
+static void test_cockpit_loads_follow_the_flight( void )
+{
+	// (the power that the model counts for a load includes the drop of its feeder: a few percent over the power of the load)
+	constexpr double FEEDER_MARGIN = 0.06;
+	double total[2] = {0.0, 0.0};
+	for (int meds = 0; meds < 2; meds++)
+	{
+		fake::SetGlassCockpit( meds == 1 );
+		Shuttle s;
+		PoweredVessel( s );
+		const eps::PowerSystem* e = s.wiring.power;
+		total[meds] = e->Model().LoadPower();
+		// the IDP 1 off: its unit (old) or the IDP and its CRT (glass)
+		s.Set( "C2_A12A1_A12A2_IDP", 1, false );
+		s.Run( 1.0 );
+		const double idpOff = total[meds] - e->Model().LoadPower();
+		const double idpLoad = (meds == 1) ? (displaypower::IDP_W + displaypower::MDU_W) : displaypower::CRT_UNIT_W;
+		CHECK_NEAR( idpOff, idpLoad * (1.0 + (FEEDER_MARGIN / 2.0)), idpLoad * FEEDER_MARGIN );
+		s.Set( "C2_A12A1_A12A2_IDP", 1, true );
+		s.Run( 1.0 );
+		// the breaker of the MDU of the CDR 1 out: the glass cockpit saves its 72.2 W, the old cockpit has no such display
+		const double before = e->Model().LoadPower();
+		s.Set( "R14_MDU_CB", 0, false );
+		s.Run( 1.0 );
+		const double mduLoad = (meds == 1) ? displaypower::MDU_W : 0.0;
+		CHECK_NEAR( before - e->Model().LoadPower(), mduLoad * (1.0 + (FEEDER_MARGIN / 2.0)), (mduLoad * FEEDER_MARGIN) + 0.5 );
+	}
+	fake::SetGlassCockpit( false );
+	// the glass cockpit takes 4 IDPs and 11 MDUs where the old one took 610 W
+	const double extra = ((displaypower::IDP_COUNT * displaypower::IDP_W) + (displaypower::MDU_COUNT * displaypower::MDU_W)) - 610.0;
+	CHECK_NEAR( total[1] - total[0], extra * (1.0 + (FEEDER_MARGIN / 2.0)), extra * FEEDER_MARGIN );
 }
 
 // the displays of the cockpit are on the main buses of the schematic so that one lost bus leaves each crew position a display (the design of the redundancy)
@@ -6821,6 +6890,8 @@ static const TestCase TESTS[] = {
 		{"gpc_fail_votes_light_the_cam_and_the_gpc_lamp", test_gpc_fail_votes_light_the_cam_and_the_gpc_lamp},
 		{"overlay_load_takes_its_time", test_overlay_load_takes_its_time},
 		{"idp_needs_its_switch_and_its_main_bus", test_idp_needs_its_switch_and_its_main_bus},
+		{"mmu_has_its_switch", test_mmu_has_its_switch},
+		{"cockpit_loads_follow_the_flight", test_cockpit_loads_follow_the_flight},
 		{"spec1_mmu_assignment_and_overlay_loads", test_spec1_mmu_assignment_and_overlay_loads},
 		{"launch_record_for_the_fdo", test_launch_record_for_the_fdo},
 		{"pid_bumpless_gains_keep_the_integral_output", test_pid_bumpless_gains_keep_the_integral_output},

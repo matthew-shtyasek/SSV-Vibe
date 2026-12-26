@@ -26,6 +26,9 @@ namespace fake
 {
 	/** The major mode that the fake vessel reports (a test sets it; 201 is the orbit). */
 	void SetMajorMode( unsigned int mm );
+	/** The flight of the fake vessel has the glass cockpit (MEDS) or the old display units (the default). */
+	void SetGlassCockpit( bool on );
+	bool GlassCockpit( void );
 	unsigned int MajorMode( void );
 
 	/** The run of the logs of the tests (the folder SSV_FlightLogs\<this>). */

@@ -229,6 +229,7 @@ namespace mission
 		bool bHasKUBand;
 		bool bHasBulkheadFloodlights;
 		bool bHasDragChute;
+		bool bHasGlassCockpit;
 		bool bHasPLBLiner;
 		bool bHasDFIWireTray;
 		bool bHasVentDoors4and7;
@@ -326,6 +327,8 @@ namespace mission
 		virtual bool AftTAA( void ) const;
 		virtual bool HasBulkheadFloodlights( void ) const;
 		virtual bool HasDragChute( void ) const;
+		/** @return true if the flight has the glass cockpit (MEDS: the IDPs and the MDUs); false: the old display electronics units and CRTs. */
+		bool HasGlassCockpit( void ) const;
 
 		/**
 		 * Returns true if Payload Bay Liner is installed.

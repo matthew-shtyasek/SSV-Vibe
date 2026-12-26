@@ -108,6 +108,13 @@ namespace fake
 	{
 		if (director->GetSubsystemByName( "GPCHardware" ) != NULL)
 			for (int g = 1; g <= dps::GPCHardware::UNIT_COUNT; g++) GpcSwitches( g, true, GPC_MODE_RUN );
+		if (Bundle( "R14_MDU_CB" ) != NULL)
+			for (unsigned short mdu = 0; mdu < 11; mdu++) Set( "R14_MDU_CB", mdu, true );// the breakers of the MDUs closed (the CRT lines are not used)
+		if (Bundle( "MMU_POWER" ) != NULL)
+		{
+			Set( "MMU_POWER", 0, true );// MMU 1 and MMU 2 on (panels O14 and O15)
+			Set( "MMU_POWER", 1, true );
+		}
 		if (Bundle( "C2_A12A1_A12A2_IDP" ) != NULL)
 			for (int idp = 1; idp <= 4; idp++) Set( "C2_A12A1_A12A2_IDP", static_cast<unsigned short>(idp), true );// IDP/CRT 1 to 4 POWER on
 		if (wiring.power != NULL)

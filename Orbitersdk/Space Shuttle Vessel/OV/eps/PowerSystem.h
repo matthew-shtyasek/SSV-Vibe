@@ -83,7 +83,7 @@ namespace eps
 		void FailFuelCell( int cell, int fault );
 
 	private:
-		enum LoadKind {LK_FIXED = 0, LK_APU, LK_MDM, LK_CIRC, LK_GPC, LK_ITEM, LK_PHASE, LK_FC_HEATER, LK_CCTV};
+		enum LoadKind {LK_FIXED = 0, LK_APU, LK_MDM, LK_CIRC, LK_GPC, LK_ITEM, LK_PHASE, LK_FC_HEATER, LK_CCTV, LK_MMU, LK_IDP, LK_MDU};
 
 		struct Consumer
 		{
@@ -124,6 +124,10 @@ namespace eps
 		void BindMdms( void );
 		discsignals::DiscInPort gpcPower[5];// GPC POWER 1-5 of the panel O6 (ON)
 		discsignals::DiscInPort gpcHalt[5], gpcRun[5];// GPC MODE 1-5 of the panel O6: HALT, RUN (neither: STBY)
+		discsignals::DiscInPort idpSwitch[4];// the switches IDP/CRT POWER 1 to 4 (bundle C2_A12A1_A12A2_IDP, lines 1 to 4)
+		discsignals::DiscInPort mduBreaker[11];// the breakers of the MDUs (panel R14, bundle R14_MDU_CB, the line is the number of the MDU)
+		bool glassCockpit = false;// the flight has the glass cockpit (the loads of the displays are those of the IDPs and the MDUs)
+		discsignals::DiscInPort mmuPower[2];// the switches MMU 1 and MMU 2 (panels O14 and O15, bundle MMU_POWER)
 		discsignals::DiscInPort gpcSleep[5];// the GPC is in sleep mode (HALT for 4.5 minutes; set by the computer hardware on the bundle of the GPC)
 		bool first;
 		double twoCellOverTime = 0.0;// [s] that the load has been over the limit of two cells with a cell lost

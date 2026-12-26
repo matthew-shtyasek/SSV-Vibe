@@ -138,6 +138,7 @@ namespace mission
 		bUseASE_IUS = false;
 		bUseCISS = false;
 		bHasDragChute = false;
+		bHasGlassCockpit = false;
 		/////////////////////////////////////////
 		bASE_IUS_Aft_Location = false;
 		bCISS_GPrime = true;
@@ -418,6 +419,10 @@ namespace mission
 
 			tmp = cJSON_GetObjectItemCaseSensitive( ov, "Drag Chute" );
 			bHasDragChute = cJSON_IsTrue( tmp );
+
+			// the glass cockpit (MEDS: IDPs and MDUs) or the old display units and CRTs; the missions that do not say have the old one
+			tmp = cJSON_GetObjectItemCaseSensitive( ov, "Glass Cockpit" );
+			bHasGlassCockpit = cJSON_IsTrue( tmp );
 
 			tmp = cJSON_GetObjectItemCaseSensitive( ov, "PLB Liner" );
 			bHasPLBLiner = cJSON_IsTrue( tmp );
@@ -1275,6 +1280,11 @@ namespace mission
 	bool Mission::HasDragChute( void ) const
 	{
 		return bHasDragChute;
+	}
+
+	bool Mission::HasGlassCockpit( void ) const
+	{
+		return bHasGlassCockpit;
 	}
 
 	bool Mission::HasPLBLiner( void ) const

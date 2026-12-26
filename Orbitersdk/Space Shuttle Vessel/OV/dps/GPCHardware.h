@@ -78,7 +78,7 @@ namespace dps
 			bool DiagonalLit( int unit ) const;
 			/** The unit forgets the votes that it made (at the OPS transitions of the GNC computers in which it takes part, DPS Workbook 3.2.4.1). */
 			void ResetVotes( int voter );
-			/** @param mmu 1 or 2 @return true if the MMU has its power (the main bus A for MMU 1, B for MMU 2) */
+			/** @param mmu 1 or 2 @return true if the MMU has its power: its switch (panels O14 and O15) is on and its main bus (A for MMU 1, B for MMU 2) has its voltage */
 			bool MMUReady( int mmu ) const;
 			/** @param mmu 1 or 2 @return true if the switch IPL SOURCE (panel O6) selects the MMU: it is reserved for an IPL */
 			bool IPLSourceSelects( int mmu ) const;
@@ -112,6 +112,7 @@ namespace dps
 			DiscOutPort camLight[CAM_LIGHTS];// the lights of the CAM (ADU_A and ADU_B, read by the panel O1)
 			DiscOutPort gpcLamp;// the light GPC of the C/W matrix of the panel F7: any diagonal light of the CAM (GPC_HW_FAIL, read by the C/W electronics)
 			void UpdateVotes( void );
+			DiscInPort mmuSwitch[2];// the switches MMU 1 and MMU 2 (MMU_POWER)
 			DiscInPort lost[6];// EPS_MAIN_LOST: main buses A, B, C and essential buses 1BC, 2CA, 3AB
 			DiscInPort iplSource[2];// IPL SOURCE: MMU 1, MMU 2
 			bool initialized = false;

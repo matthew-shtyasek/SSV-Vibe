@@ -1237,6 +1237,11 @@ void Atlantis::LogEnd( flightlog::Writer& log ) const
 	if (log.IsOpen()) log.Line( "END simt=%.2f mjd=%.7f met=%.1f", oapiGetSimTime(), oapiGetSimMJD(), GetMET() );
 }
 
+bool Atlantis::HasGlassCockpit( void ) const
+{
+	return (pMission != NULL) && pMission->HasGlassCockpit();
+}
+
 uint64_t Atlantis::GetToleranceSeed( void ) const
 {
 	// the tolerances are the ones of the vehicle that came out of the factory: made again for every run, kept in the quicksaves of the run

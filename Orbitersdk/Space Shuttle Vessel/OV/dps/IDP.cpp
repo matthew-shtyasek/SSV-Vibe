@@ -32,6 +32,7 @@ Date         Developer
 2025/12/29   GLS
 ********************************************/
 #include "IDP.h"
+#include "../DisplayPower.h"
 #include "../Atlantis.h"
 #include "../AtlantisSubsystemDirector.h"
 #include "../vc/MDU.h"
@@ -93,10 +94,8 @@ namespace dps {
 
 		DiscreteBundle* pBundle = BundleManager()->CreateBundle( "C2_A12A1_A12A2_IDP", 14 );
 		Power.Connect( pBundle, usIDPID );
-		// the main bus of each IDP (DPS Workbook, 2.5.2: IDP 1 by main A, IDP 2 by B, IDP 3 and 4 by C)
-		constexpr int IDP_MAIN_BUS[4] = {0, 1, 2, 2};
 		DiscreteBundle* pLost = BundleManager()->CreateBundle( "EPS_MAIN_LOST", 16 );
-		mainLost.Connect( pLost, static_cast<unsigned short>(IDP_MAIN_BUS[usIDPID - 1]) );
+		mainLost.Connect( pLost, static_cast<unsigned short>(displaypower::IDP_MAIN_BUS[usIDPID - 1]) );
 		MajorFuncPL.Connect( pBundle, usIDPID + 3 );
 		MajorFuncGNC.Connect( pBundle, usIDPID + 7 );
 		KeybSelectA.Connect( pBundle, 12 );// not used by IDP4

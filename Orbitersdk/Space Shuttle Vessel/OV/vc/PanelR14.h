@@ -38,6 +38,7 @@ namespace vc
 	class PanelR14:public AtlantisPanel
 	{
 		private:
+			CircuitBreaker* pMDUBreaker[7];// the breakers of the MDUs (row A of the panel: MN A MFD 2 and PLT 1, MN B MFD 1 and CDR 2, MN C CDR 1, PLT 2 and AFD 1; DPS Workbook USA005350, 2.5.3)
 			CircuitBreaker* pMNB_TV_A_CAMR_CAMR_PTU;
 			CircuitBreaker* pMNB_TV_A_CAMR_CAMR_HTR;
 			CircuitBreaker* pMNB_TV_A_CAMR_ILLUM_PTU_HTR;

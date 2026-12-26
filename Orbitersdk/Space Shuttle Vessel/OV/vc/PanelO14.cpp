@@ -33,6 +33,11 @@ namespace vc
 		pBRAKES_MN_A->SetLabel( 0, "OFF" );
 		pBRAKES_MN_A->SetLabel( 1, "ON" );
 
+		Add( pMMU_1 = new StdSwitch2( _sts, "MMU 1" ) );
+		pMMU_1->SetLabel( 0, "OFF" );
+		pMMU_1->SetLabel( 1, "ON" );
+		pMMU_1->SetInitialPosition( 1 );
+
 		Add( pMDM_OF_12_A = new CircuitBreaker( _sts, "MDM OF 1/2 A" ) );
 		pMDM_OF_12_A->SetInitialPosition( true );
 
@@ -103,6 +108,11 @@ namespace vc
 		pNOSE_WHEEL_STEERING_MN_A->SetDirection( CB_PULL );
 		pNOSE_WHEEL_STEERING_MN_A->SetMouseRegion( AID_O14, 0.665127f, 0.683048f, 0.704549f, 0.729597f );
 
+		pMMU_1->SetInitialAnimState( 0.5f );
+		pMMU_1->DefineGroup( GRP_S13_O14_VC );
+		pMMU_1->SetReference( _V( -0.6474, 3.1855, 13.542 ), SWITCH_ROT );
+		pMMU_1->SetMouseRegion( AID_O14, 0.139f, 0.818f, 0.183f, 0.863f );
+
 		pL_OMS_ENG_VLV->SetInitialAnimState( 0.5f );
 		pL_OMS_ENG_VLV->DefineGroup( GRP_S9_O14_VC );
 		pL_OMS_ENG_VLV->SetReference( _V( -0.3865, 3.1854, 13.5419 ), SWITCH_ROT );
@@ -127,6 +137,9 @@ namespace vc
 	{
 		DiscreteBundle* pBundle = STS()->BundleManager()->CreateBundle( "BRAKES", 16 );
 		pBRAKES_MN_A->ConnectPort( 1, pBundle, 0 );
+
+		pBundle = STS()->BundleManager()->CreateBundle( "MMU_POWER", 16 );
+		pMMU_1->ConnectPort( 1, pBundle, 0 );
 
 		pBundle = STS()->BundleManager()->CreateBundle( "MDM_Power", 16 );
 		pMDM_OF_12_A->Connect( pBundle, 12 );

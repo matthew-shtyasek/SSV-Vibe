@@ -10,6 +10,7 @@
 #include "../RMS.h"
 #include "../EPSItems.h"
 #include "../GPCPower.h"
+#include "../DisplayPower.h"
 #include "../dps/SimpleMDM.h"
 #include <OrbiterAPI.h>
 #include <algorithm>
@@ -40,7 +41,7 @@ namespace eps
 			{"POWER DISTRIBUTORS", 150.0},// 200 kWh, of which 1053 W are the no-load loss of the nine inverters (modeled in them)
 			{"CRYO HEATERS", 1160.0},// 193 kWh, 5 tank sets
 			{"OFI", 1050.0 - 307.0},// 174 kWh, operational flight instrumentation, without the seven instrumentation MDMs (47 + 47 + 47 + 40 + 41 + 42 + 43 W, JSC-12561): they are loads of their own [E]
-			{"CRTs", 610.0},// 102 kWh
+			// (the CRTs, 610 W, 102 kWh, are loads of their own: the display units of the old cockpit or the IDPs and MDUs of the glass cockpit, DisplayPower.h)
 			{"COMMUNICATIONS", 490.0},// 82 kWh, Ku-band and S-band
 			{"REACTION JET DRIVERS", 200.0},// 33 kWh
 			{"OTHER D&C", 64.0},// 38 kWh less the two memory units
@@ -222,8 +223,23 @@ namespace eps
 			if (epsitems::ITEMS[k].ac) continue;// the AC items are added to the phases of the buses
 			add( epsitems::ITEMS[k].name, N_MNA + (k % 3), 1.0, 0.0, LK_ITEM, k );
 		}
-		add( "MMU 1 MNA", N_MNA, loads::MMU_W, 0.0, LK_FIXED, 0 );
-		add( "MMU 2 MNB", N_MNB, loads::MMU_W, 0.0, LK_FIXED, 1 );
+		// the displays by the flight: the old cockpit has four display units with their CRTs (the 610 W of the table of Spacelab 1), the glass cockpit four IDPs and eleven MDUs [E]
+		glassCockpit = STS()->HasGlassCockpit();
+		for (int i = 0; i < displaypower::IDP_COUNT; i++)
+		{
+			char n[32];
+			sprintf_s( n, sizeof( n ), glassCockpit ? "IDP %d" : "DEU/CRT %d", i + 1 );
+			add( n, N_MNA + displaypower::IDP_MAIN_BUS[i], glassCockpit ? displaypower::IDP_W : displaypower::CRT_UNIT_W, 0.0, LK_IDP, i );
+		}
+		if (glassCockpit)
+			for (int i = 0; i < displaypower::MDU_COUNT; i++)
+			{
+				char n[32];
+				sprintf_s( n, sizeof( n ), "MDU %d", i + 1 );
+				add( n, N_MNA + displaypower::MDU_MAIN_BUS[i], displaypower::MDU_W, 0.0, LK_MDU, i );
+			}
+		add( "MMU 1 MNA", N_MNA, loads::MMU_W, 0.0, LK_MMU, 0 );
+		add( "MMU 2 MNB", N_MNB, loads::MMU_W, 0.0, LK_MMU, 1 );
 		// the internal load of the start of a cell (JSC-12770 2.4.12: 6 kW): the startup heaters and the pumps take it from the cell itself, at its terminals, while the stack is heated
 		for (int k = 0; k < 3; k++)
 		{
@@ -279,6 +295,12 @@ namespace eps
 			gpcRun[g].Connect( pg, 5 );
 			gpcSleep[g].Connect( pg, 9 );
 		}
+		discsignals::DiscreteBundle* pDisplays = BundleManager()->CreateBundle( "C2_A12A1_A12A2_IDP", 14 );
+		for (int i = 0; i < displaypower::IDP_COUNT; i++) idpSwitch[i].Connect( pDisplays, static_cast<unsigned short>(i + 1) );
+		pDisplays = BundleManager()->CreateBundle( "R14_MDU_CB", 16 );
+		for (int i = 0; i < displaypower::MDU_COUNT; i++) mduBreaker[i].Connect( pDisplays, static_cast<unsigned short>(i) );
+		discsignals::DiscreteBundle* pMmu = BundleManager()->CreateBundle( "MMU_POWER", 16 );
+		for (int m = 0; m < 2; m++) mmuPower[m].Connect( pMmu, m );
 		discsignals::DiscreteBundle* pCw = BundleManager()->CreateBundle( "EPS_CW", 16 );
 		for (int l = 0; l < 15; l++) cwOut[l].Connect( pCw, l );
 		pCw = BundleManager()->CreateBundle( "F9_SEL1", 16 );
@@ -663,6 +685,27 @@ namespace eps
 					}
 					l.on = gpcpower::HasPower( gpcPower[c.unit].IsSet(), essOut, mainOut );
 					l.power = gpcSleep[c.unit].IsSet() ? loads::GPC_SLEEP_W : (gpcRun[c.unit].IsSet() ? loads::GPC_RUN_W : (gpcHalt[c.unit].IsSet() ? loads::GPC_HALT_W : loads::GPC_STBY_W));
+					break;
+				}
+				case LK_IDP:
+				{
+					// the display unit or the IDP has power with its switch (the bus is its node)
+					l.on = idpSwitch[c.unit].IsSet();
+					if (l.on) l.power = glassCockpit ? displaypower::IDP_W : displaypower::CRT_UNIT_W;
+					break;
+				}
+				case LK_MDU:
+				{
+					// the CRT units of the IDPs are powered by the switch of the IDP, the other MDUs by their breaker of the panel R14 (the knob of the bezel is not seen by the EPS)
+					l.on = displaypower::IsCrtMdu( c.unit ) ? idpSwitch[c.unit - displaypower::FIRST_CRT_MDU].IsSet() : mduBreaker[c.unit].IsSet();
+					if (l.on) l.power = displaypower::MDU_W;
+					break;
+				}
+				case LK_MMU:
+				{
+					// the mass memory has power when its switch is on (the node is its main bus, A for MMU 1 and B for MMU 2)
+					l.on = mmuPower[c.unit].IsSet();
+					if (l.on) l.power = loads::MMU_W;
 					break;
 				}
 				case LK_PHASE:

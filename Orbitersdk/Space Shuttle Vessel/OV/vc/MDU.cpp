@@ -186,6 +186,10 @@ namespace vc
 			{
 				sscanf_s( (char*)(line + 4), "%d", &menu );
 			}
+			else if (!_strnicmp( line, "POWER_KNOB", 10 ))
+			{
+				bPowerKnob = (_strnicmp( line + 11, "OFF", 3 ) != 0);
+			}
 			else if (!_strnicmp( line, "PORT_CFG", 8 ))
 			{
 				if (!_strnicmp( line + 9, "MAN", 3 )) bPortConfigMan = true;
@@ -210,6 +214,7 @@ namespace vc
 	{
 		oapiWriteScenario_int( scn, "DISPLAY", display );
 		oapiWriteScenario_int( scn, "MENU", menu );
+		if (!bPowerKnob) oapiWriteScenario_string( scn, "POWER_KNOB", "OFF" );
 		oapiWriteScenario_string( scn, "PORT_CFG", bPortConfigMan ? "MAN" : "AUTO" );
 		oapiWriteScenario_string( scn, "PORT_SEL", bUseSecondaryPort ? "SEC" : "PRI" );
 		oapiWriteScenario_float( scn, "BRIGHTNESS", fBrightness );
@@ -291,9 +296,8 @@ namespace vc
 		{
 			if(_event & PANEL_MOUSE_LBDOWN)
 			{
-				//sprintf_s(oapiDebugString(), 256, "MDU %s POWER ON/OFF", GetQualifiedIdentifier().c_str());
-				oapiSendMFDKey(usMDUID, OAPI_KEY_ESCAPE);
-				if (oapiGetMFDMode( usMDUID ) != 0) oapiOpenMFD( 1000, usMDUID );
+				// the power knob of the bezel (the display is dark with the knob off)
+				bPowerKnob = !bPowerKnob;
 			}
 		}
 		else if ((y >= 0.843f) && (y <= 0.917f) && (x >= 0.907f) && (x <= 0.9385f))
@@ -388,7 +392,14 @@ namespace vc
 		const eps::PowerSystem* ps = STS()->GetPowerSystem();
 		// the display also needs the IDP that drives it (the CRTs are powered through their IDP, DPS Workbook 2.5.2): without power in it nothing is shown
 		const dps::IDP* driver = GetIDP();
-		if (((ps != NULL) && !ps->BusPowered( epsmodel::N_MNA + MDU_MAIN_BUS[usMDUID] )) || ((driver != NULL) && !driver->IsPowered()))
+		// the breaker of the MDU (panel R14; the CRT units have none) and the power knob of the bezel
+		bool breakerIn = true;
+		if ((usMDUID != MDUID_CRT1) && (usMDUID != MDUID_CRT2) && (usMDUID != MDUID_CRT3) && (usMDUID != MDUID_CRT4))
+		{
+			const discsignals::DiscreteBundle* pBreakers = STS()->BundleManager()->FindBundle( MDU_BREAKER_BUNDLE );
+			if (pBreakers != NULL) breakerIn = (pBreakers->GetVoltage( static_cast<unsigned short>(usMDUID) ) > 2.5f);
+		}
+		if (!bPowerKnob || !breakerIn || ((ps != NULL) && !ps->BusPowered( epsmodel::N_MNA + MDU_MAIN_BUS[usMDUID] )) || ((driver != NULL) && !driver->IsPowered()))
 		{
 			if (STS()->D3D9())
 			{

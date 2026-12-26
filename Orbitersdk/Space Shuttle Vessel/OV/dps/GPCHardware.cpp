@@ -41,6 +41,9 @@ namespace dps
 		DiscreteBundle* pBundle = BundleManager()->CreateBundle( "O6_IPL", 16 );
 		iplSource[0].Connect( pBundle, 0 );
 		iplSource[1].Connect( pBundle, 1 );
+		pBundle = BundleManager()->CreateBundle( "MMU_POWER", 16 );
+		mmuSwitch[0].Connect( pBundle, 0 );
+		mmuSwitch[1].Connect( pBundle, 1 );
 		pBundle = BundleManager()->CreateBundle( "EPS_MAIN_LOST", 16 );
 		for (int l = 0; l < 6; l++) lost[l].Connect( pBundle, l );
 	}
@@ -66,7 +69,7 @@ namespace dps
 	bool GPCHardware::MMUReady( int mmu ) const
 	{
 		if ((mmu < 1) || (mmu > 2)) return false;
-		return !lost[mmu - 1].IsSet();
+		return mmuSwitch[mmu - 1].IsSet() && !lost[mmu - 1].IsSet();
 	}
 
 	bool GPCHardware::IPLSourceSelects( int mmu ) const

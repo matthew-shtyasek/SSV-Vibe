@@ -1,0 +1,45 @@
+/****************************************************************************
+  This file is part of Space Shuttle Vessel
+
+  Power of the display system: the buses of the IDPs and of the MDUs, and their loads
+  (shared by the electrical power system and by the displays)
+
+  Space Shuttle Vessel is free software; you can redistribute it and/or
+  modify it under the terms of the GNU General Public License as published by
+  the Free Software Foundation; either version 2 of the License, or
+  (at your option) any later version.
+
+  See https://www.gnu.org/licenses/old-licenses/gpl-2.0.en.html or
+  file SSV-LICENSE.txt for more details.
+
+  **************************************************************************/
+#ifndef _DISPLAYPOWER_H_
+#define _DISPLAYPOWER_H_
+
+
+/**
+ * The displays of the cockpit have two forms (the flight says which): the old one, four display electronics units with their CRTs (the three of the front and the aft one), and the glass
+ * cockpit (MEDS: the four IDPs and eleven MDUs, DPS Workbook USA005350, 2.5).
+ */
+namespace displaypower
+{
+	inline constexpr int IDP_COUNT = 4;
+	inline constexpr int MDU_COUNT = 11;
+	inline constexpr int FIRST_CRT_MDU = 4;// the MDUs 4 to 7 are the CRTs of the IDPs 1 to 4 (they have no breaker: their IDP powers them)
+	inline constexpr int LAST_CRT_MDU = 7;
+	inline constexpr bool IsCrtMdu( int mdu ) { return (mdu >= FIRST_CRT_MDU) && (mdu <= LAST_CRT_MDU); }
+
+	/** The main bus (0 = A, 1 = B, 2 = C) of each IDP (DPS Workbook, 2.5.2: IDP 1 by main A, IDP 2 by B, IDP 3 and 4 by C). */
+	inline constexpr int IDP_MAIN_BUS[IDP_COUNT] = {0, 1, 2, 2};
+	/** The main bus of each MDU by its number (CDR 1, CDR 2, PLT 1, PLT 2, CRT 1 to 4, MFD 1, MFD 2, AFD 1): the breakers of the row A of the panel R14 (the MDUs of the cockpit; DPS Workbook, 2.5.3:
+	 * main A MFD 2 and PLT 1, main B CDR 2 and MFD 1, main C CDR 1, PLT 2 and AFD 1) and the CRT units of the IDPs (Systems Handbook Rev F, sheet 7 DPS PWR 1). */
+	inline constexpr int MDU_MAIN_BUS[MDU_COUNT] = {2, 1, 0, 2, 0, 1, 2, 2, 1, 0, 2};
+
+	inline constexpr double IDP_W = 42.6;// [W] glass cockpit (DPS Workbook, 2.5.2)
+	inline constexpr double MDU_W = 72.2;// [W] glass cockpit (DPS Workbook, 2.5.3)
+	/** The old cockpit: the display electronics unit, the CRT and the keyboard of each of the four IDPs: 610 W together (Spacelab 1, NTRS 19760025144, table 4.1-II) [E] shared equally. */
+	inline constexpr double CRT_UNIT_W = 610.0 / IDP_COUNT;
+}
+
+
+#endif// _DISPLAYPOWER_H_
