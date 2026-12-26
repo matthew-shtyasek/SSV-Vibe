@@ -310,7 +310,7 @@ namespace dps
 
 	void SimpleMDM_FF1::busCommand( const SIMPLEBUS_COMMAND_WORD& cw, SIMPLEBUS_COMMANDDATA_WORD* cdw )
 	{
-		if (!Powered()) return;
+		if (!Reachable()) return;
 		ReadEna = false;
 		GetBus()->SendCommand( cw, cdw );
 		ReadEna = true;
@@ -319,7 +319,7 @@ namespace dps
 
 	void SimpleMDM_FF1::busRead( const SIMPLEBUS_COMMAND_WORD& cw, SIMPLEBUS_COMMANDDATA_WORD* cdw )
 	{
-		if (!Powered()) return;
+		if (!Reachable()) return;
 		if (!ReadEna) return;
 		if (cw.MIAaddr != GetAddr()) return;
 

@@ -456,8 +456,8 @@ namespace dps {
 				scratchPad = scratchPad.erase( 0, 9 );
 				if (scratchPad.length() == 0)
 				{
-					// HACK sent i/o reset
-					STS()->pSimpleGPC->IORESET();
+					// the GPCs of the major function selected for this keyboard try all the transactions again (DPS Workbook, 3.2.12)
+					GetGPC()->IORESET();
 					checklistCommandAccepted = true;
 				}
 				else syntaxerr = true;

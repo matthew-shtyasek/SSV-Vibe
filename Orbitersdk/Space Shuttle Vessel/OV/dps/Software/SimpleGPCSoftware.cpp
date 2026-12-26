@@ -22,6 +22,7 @@ Date         Developer
 #include "../../Atlantis.h"
 #include "../../vc/MDU.h"
 #include "../IDP.h"
+#include "SimpleFCOS_IO.h"
 #include <sstream>
 
 
@@ -352,6 +353,35 @@ bool SimpleGPCSoftware::GetValILOAD( const std::string& name, const std::map<std
 	oapiWriteLogV( "(SSV_OV) [ERROR] I-LOAD missing: %s", name.c_str() );
 	//throw std::exception( std::string( "I-LOAD missing: " + name ).c_str() );
 	return false;
+}
+
+bool SimpleGPCSoftware::FFCommfaulted( unsigned int n ) const
+{
+	static const unsigned int FF_BITS[4] = {COMMFAULT_FF1, COMMFAULT_FF2, COMMFAULT_FF3, COMMFAULT_FF4};
+	if ((n < 1) || (n > 4)) return false;
+	return (ReadCOMPOOL_ID( SCP_COMMFAULT_WORD_1 ) & FF_BITS[n - 1]) != 0;
+}
+
+bool SimpleGPCSoftware::DualChannel( bool a, bool b, unsigned int ffA, unsigned int ffB ) const
+{
+	const bool heardA = !FFCommfaulted( ffA );
+	const bool heardB = !FFCommfaulted( ffB );
+	if (heardA && heardB) return a && b;
+	if (heardA) return a;
+	if (heardB) return b;
+	return false;
+}
+
+bool SimpleGPCSoftware::Vote( bool a, bool b, bool c, unsigned int ffA, unsigned int ffB, unsigned int ffC ) const
+{
+	const bool heardA = !FFCommfaulted( ffA );
+	const bool heardB = !FFCommfaulted( ffB );
+	const bool heardC = !FFCommfaulted( ffC );
+	const int heard = (heardA ? 1 : 0) + (heardB ? 1 : 0) + (heardC ? 1 : 0);
+	const int yes = ((heardA && a) ? 1 : 0) + ((heardB && b) ? 1 : 0) + ((heardC && c) ? 1 : 0);
+	if (heard == 3) return yes >= 2;
+	if (heard == 0) return false;
+	return yes == heard;// two heard: both agree; one heard: that one
 }
 
 }

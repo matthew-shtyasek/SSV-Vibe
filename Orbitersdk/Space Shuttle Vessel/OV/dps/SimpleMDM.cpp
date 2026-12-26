@@ -58,6 +58,11 @@ namespace dps
 		return;
 	}
 
+	bool SimpleMDM::Reachable( void ) const
+	{
+		return Powered() && GetBus()->IsReachable( GetAddr() );
+	}
+
 	void SimpleMDM::ReturnCommandWord( const SIMPLEBUS_COMMAND_WORD& cw )
 	{
 		constexpr unsigned short COMMAND_BITS = 0b111111111;// the bits of the command word that come back (the rest of the payload and the number of the words)

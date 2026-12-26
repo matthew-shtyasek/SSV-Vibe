@@ -120,6 +120,19 @@ public:
 	static bool GetValILOAD( const std::string& name, const std::map<std::string,std::string>& ILOADs, unsigned short count, int* var );
 	static bool GetValILOAD( const std::string& name, const std::map<std::string,std::string>& ILOADs, unsigned short count, unsigned short* var );
 
+	/** @return true if the GPC does not listen to the MDM FF n (1 to 4): it is commfaulted (its data are missing, M on the displays; the redundancy management does not use them) */
+	bool FFCommfaulted( unsigned int n ) const;
+	/**
+	 * The value of a function that two channels (the MDMs FF ffA and FF ffB) read: both agree when both MDMs are heard, the one that is heard when the other is commfaulted (no cross check
+	 * left), false when both are commfaulted. [E] the real redundancy management of the single channel is not known.
+	 */
+	bool DualChannel( bool a, bool b, unsigned int ffA, unsigned int ffB ) const;
+	/**
+	 * The value of a function that three channels read: two of the three when all three MDMs are heard, both when two are heard, the one that is heard when the others are commfaulted,
+	 * false when none is heard. [E] as DualChannel.
+	 */
+	bool Vote( bool a, bool b, bool c, unsigned int ffA, unsigned int ffB, unsigned int ffC ) const;
+
 protected:
 	/**
 	 * Outputs first line of CRT display. Parameter header starts at position 16.

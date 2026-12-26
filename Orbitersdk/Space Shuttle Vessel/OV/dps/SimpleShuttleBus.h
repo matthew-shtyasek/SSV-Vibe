@@ -70,16 +70,36 @@ namespace dps
 
 	using namespace std;
 
+	/**
+	 * The flight-critical data buses FC1 to FC8 (DPS Overview Workbook, 5.2): each of the four strings has two, FC n and FC n + 4. In the primary mode of a string FC n goes to the primary port of
+	 * the MDM FF n and FC n + 4 to the primary port of the MDM FA n; port moding swaps them (FC n goes to FA n, FC n + 4 to FF n). A failed data bus does not carry the commands to the MDM on it,
+	 * nor its data.
+	 */
 	class SimpleShuttleBus
 	{
+		public:
+			static constexpr unsigned int STRING_COUNT = 4;
+			static constexpr unsigned int FC_BUS_COUNT = 2 * STRING_COUNT;
+
 		private:
 			vector<SimpleBTU*> vBTU;
+			bool busFailed[FC_BUS_COUNT];// FC1 to FC8
+			bool portModed[STRING_COUNT];
 
 		public:
 			SimpleShuttleBus();
 			virtual ~SimpleShuttleBus();
 
 			void ConnectTo( SimpleBTU* pBTU, unsigned short TermID );
+
+			/** Fails or restores the flight-critical data bus FC n (1 to 8). */
+			void SetBusFailed( unsigned int fcBus, bool failed );
+			bool IsBusFailed( unsigned int fcBus ) const;
+			/** Port moding of the string n (1 to 4): the buses of the string link the other MDM of the pair (secondary ports). */
+			void SetPortMode( unsigned int stringNo, bool secondary );
+			bool IsPortModed( unsigned int stringNo ) const;
+			/** @return false if the terminal is an MDM FF or FA whose data bus (by the string and its port mode) has failed; true for any other terminal */
+			bool IsReachable( unsigned short TermID ) const;
 
 			void SendCommand( const SIMPLEBUS_COMMAND_WORD& cw, SIMPLEBUS_COMMANDDATA_WORD* cdw );
 	};

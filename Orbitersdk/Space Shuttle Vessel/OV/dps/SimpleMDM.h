@@ -95,6 +95,8 @@ namespace dps
 			void ConnectSupply( int busA, int busB, int busC, double w );
 			/** @return true if an MDM has power: a power input that is on (the switch or the breaker of the panel) and fed by a main bus that has its voltage (COM 2.6: two main buses, either one keeps it) */
 			bool Powered( void ) const;
+			/** @return true if the GPC can talk to the MDM: it is powered and its data bus has not failed (the MDMs FF and FA, by the string and its port mode) */
+			bool Reachable( void ) const;
 
 		public:
 			SimpleMDM( AtlantisSubsystemDirector* _director, const string& _ident );

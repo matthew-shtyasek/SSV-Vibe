@@ -2117,6 +2117,9 @@ static void test_mdms_are_powered_by_two_main_buses( void )
 static void test_gpc_detects_a_lost_mdm( void )
 {
 	constexpr double GPC_STEP_S = 0.05;
+	constexpr unsigned short IDP4_POWER_LINE = 4;// the lines of the bundle of the IDPs: the power of the IDP n is the line n, its major function GNC the line n + 7
+	constexpr unsigned short IDP4_MAJOR_FUNCTION_GNC_LINE = 11;
+	constexpr unsigned short KEYBOARD_OF_IDP4 = 3;
 	struct Case { const char* name; bool sm; unsigned short word; unsigned int mask; std::vector<unsigned short> power; const char* message; };
 	const Case cases[] = {
 		{"FF1", false, SCP_COMMFAULT_WORD_1, 0x00000001, {0}, "I/O ERROR  FF1"},
@@ -2164,7 +2167,11 @@ static void test_gpc_detects_a_lost_mdm( void )
 		power( true );
 		s.Run( 5.0 );
 		CHECK( faulted() );
-		gpc->IORESET();
+		// the I/O RESET from the keyboard of the IDP 4 (the keyboard 3 is its only one): it goes to the GPC of the major function that the IDP has selected (neither GNC nor PL: the SM)
+		s.Set( "C2_A12A1_A12A2_IDP", IDP4_POWER_LINE, true );
+		s.Set( "C2_A12A1_A12A2_IDP", IDP4_MAJOR_FUNCTION_GNC_LINE, !c.sm );
+		CHECK( s.wiring.idp[3]->PutKey( KEYBOARD_OF_IDP4, SSV_KEY_IORESET ) );
+		CHECK( s.wiring.idp[3]->PutKey( KEYBOARD_OF_IDP4, SSV_KEY_EXEC ) );
 		s.Run( 1.0 );
 		CHECK( !faulted() );// the MDM answers again
 
@@ -2173,6 +2180,106 @@ static void test_gpc_detects_a_lost_mdm( void )
 		s.Run( 0.5 );
 		CHECK( faulted() );
 	}
+}
+
+// the redundancy management does not use the data of an MDM that the GPC does not listen to: a function that two MDMs read (the body flap switch of the commander, FF1 and FF2) is the one of the MDM
+// that is heard, also when the switch is moved after the other MDM was lost (before, the last value of the lost MDM kept the AND at false); none heard: false
+static void test_redundancy_management_uses_the_mdms_that_are_heard( void )
+{
+	constexpr unsigned short BODY_FLAP_UP_LINE = 9;// CDR_TRIM_BF_EM: L2 CDR BODY FLAP up (FF1 and FF2 read it)
+	constexpr unsigned short FF1_POWER_LINE = 0, FF2_POWER_LINE = 1;
+	Shuttle s;
+	s.AddVessel();
+	s.AddEPS();
+	s.Realize();
+	for (unsigned short l = 0; l < 16; l++) s.Set( "MDM_Power", l, true );
+	for (int k = 0; k < 3; k++) EpsSwitch( s, epslines::SW_ESS_FC + k, true );
+	s.Run( FC_SETTLE_S );
+	s.gncGpc->SetMajorMode( 201 );
+	s.Run( 5.0 );
+	auto flapUp = [&]() { return s.gncGpc->ReadCOMPOOL_IS( SCP_LH_BODY_FLAP_UP ) != 0; };
+	auto move = [&]( bool up ) { s.Set( "CDR_TRIM_BF_EM", BODY_FLAP_UP_LINE, up ); s.Run( 0.5 ); };
+	move( true );
+	CHECK( flapUp() );
+	move( false );
+	CHECK( !flapUp() );
+	// FF1 is lost (found in a moment): the switch is read by FF2 alone
+	s.Set( "MDM_Power", FF1_POWER_LINE, false );
+	s.Run( 0.5 );
+	CHECK( (s.gncGpc->ReadCOMPOOL_ID( SCP_COMMFAULT_WORD_1 ) & dps::COMMFAULT_FF1) != 0 );
+	move( true );
+	CHECK( flapUp() );
+	move( false );
+	CHECK( !flapUp() );
+	// FF2 is lost too: no channel is heard
+	s.Set( "MDM_Power", FF2_POWER_LINE, false );
+	s.Run( 0.5 );
+	CHECK( (s.gncGpc->ReadCOMPOOL_ID( SCP_COMMFAULT_WORD_1 ) & dps::COMMFAULT_FF2) != 0 );
+	move( true );
+	CHECK( !flapUp() );
+
+	// the votes of three channels (the hand controller THC, the sense switch): the truth table with the MDMs FF1, FF2 and FF3 heard or lost
+	dps::SimpleGPCSoftware* thc = s.gncGpc->FindSoftware( "THC_RM" );
+	CHECK( thc != NULL );
+	if (thc == NULL) return;
+	struct Row { unsigned int lost; bool a, b, c; bool expected; };
+	const Row rows[] = {
+		{0, true, true, false, true}, {0, true, false, false, false}, {0, false, true, true, true},// all heard: two of three
+		{dps::COMMFAULT_FF3, true, true, false, true}, {dps::COMMFAULT_FF3, true, false, true, false}, {dps::COMMFAULT_FF3, false, false, true, false},// two heard: both agree (the lost one is not counted)
+		{dps::COMMFAULT_FF2 | dps::COMMFAULT_FF3, true, false, false, true}, {dps::COMMFAULT_FF2 | dps::COMMFAULT_FF3, false, true, true, false},// one heard: that one
+		{dps::COMMFAULT_FF1 | dps::COMMFAULT_FF2 | dps::COMMFAULT_FF3, true, true, true, false}};// none heard
+	for (const Row& r : rows)
+	{
+		s.gncGpc->WriteCOMPOOL_ID( SCP_COMMFAULT_WORD_1, r.lost );
+		CHECK( thc->Vote( r.a, r.b, r.c, 1, 2, 3 ) == r.expected );
+	}
+}
+
+// the failure of a flight-critical data bus: the MDM that the bus links in the mode of the string does not answer, with the power on (DPS Overview Workbook, 5.2): FC n goes to FF n and FC n + 4 to
+// FA n; the I/O ERROR of the MDM is declared as with a lost power, and it stays until the I/O RESET. Port moding swaps the buses of the string
+static void test_data_bus_failure_isolates_the_mdms_of_the_string( void )
+{
+	Shuttle s;
+	s.AddVessel();
+	s.AddEPS();
+	s.Realize();
+	for (unsigned short l = 0; l < 16; l++) s.Set( "MDM_Power", l, true );
+	for (int k = 0; k < 3; k++) EpsSwitch( s, epslines::SW_ESS_FC + k, true );
+	s.Run( FC_SETTLE_S );
+	s.gncGpc->SetMajorMode( 201 );
+	s.Run( 5.0 );
+	auto faulted = [&]( unsigned int mask ) { return (s.gncGpc->ReadCOMPOOL_ID( SCP_COMMFAULT_WORD_1 ) & mask) != 0; };
+	auto ioReset = [&]() { s.gncGpc->IORESET(); s.Run( 1.0 ); };
+	CHECK( !faulted( 0xFFFFFFFF ) );
+
+	// FC1 fails: FF1 is lost, FA1 (on FC5) and the MDMs of the other strings are not
+	s.bus->SetBusFailed( 1, true );
+	s.Run( 0.5 );
+	CHECK( faulted( dps::COMMFAULT_FF1 ) );
+	CHECK( !faulted( dps::COMMFAULT_FA1 | dps::COMMFAULT_FF2 | dps::COMMFAULT_FA2 | dps::COMMFAULT_FF3 | dps::COMMFAULT_FA3 | dps::COMMFAULT_FF4 | dps::COMMFAULT_FA4 ) );
+	// the bus works again: nothing changes until the I/O RESET
+	s.bus->SetBusFailed( 1, false );
+	s.Run( 2.0 );
+	CHECK( faulted( dps::COMMFAULT_FF1 ) );
+	ioReset();
+	CHECK( !faulted( 0xFFFFFFFF ) );
+
+	// FC1 fails again and the string is port moded: FF1 is on FC5 now (it answers) and FA1 on FC1 (it does not); the port moding is an I/O RESET of the string
+	s.bus->SetBusFailed( 1, true );
+	s.Run( 0.5 );
+	CHECK( faulted( dps::COMMFAULT_FF1 ) );
+	s.bus->SetPortMode( 1, true );
+	ioReset();
+	CHECK( !faulted( dps::COMMFAULT_FF1 ) );
+	CHECK( faulted( dps::COMMFAULT_FA1 ) );
+	CHECK( s.bus->IsPortModed( 1 ) && !s.bus->IsPortModed( 2 ) );
+
+	// both buses of a string fail (and the string is not port moded any more): both MDMs of the string are lost, the ones of the other strings are not
+	s.bus->SetPortMode( 1, false );
+	s.bus->SetBusFailed( 5, true );
+	ioReset();
+	CHECK( faulted( dps::COMMFAULT_FF1 | dps::COMMFAULT_FA1 ) );
+	CHECK( !faulted( dps::COMMFAULT_FF2 | dps::COMMFAULT_FA2 | dps::COMMFAULT_FF3 | dps::COMMFAULT_FA3 | dps::COMMFAULT_FF4 | dps::COMMFAULT_FA4 ) );
 }
 
 // the displays of the cockpit are on the main buses of the schematic so that one lost bus leaves each crew position a display (the design of the redundancy)
@@ -6139,6 +6246,8 @@ static const TestCase TESTS[] = {
 		{"vessel_state_roundtrip", test_vessel_state_roundtrip},
 		{"mtu_gmt_runs_and_met_starts_at_the_ignition", test_mtu_gmt_runs_and_met_starts_at_the_ignition},
 		{"gpc_detects_a_lost_mdm", test_gpc_detects_a_lost_mdm},
+		{"redundancy_management_uses_the_mdms_that_are_heard", test_redundancy_management_uses_the_mdms_that_are_heard},
+		{"data_bus_failure_isolates_the_mdms_of_the_string", test_data_bus_failure_isolates_the_mdms_of_the_string},
 		{"launch_record_for_the_fdo", test_launch_record_for_the_fdo},
 		{"pid_bumpless_gains_keep_the_integral_output", test_pid_bumpless_gains_keep_the_integral_output},
 		{"oms_command_delay_is_within_the_assumed_steps", test_oms_command_delay_is_within_the_assumed_steps},

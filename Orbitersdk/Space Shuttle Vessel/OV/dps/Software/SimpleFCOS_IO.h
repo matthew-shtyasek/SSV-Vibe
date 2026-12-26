@@ -163,6 +163,17 @@ namespace dps
 	inline constexpr unsigned short ChannelAddress_31 = 0b11111;
 
 
+	/** The bits of the MDMs FF and FA in the word 1 of the faults of the communication (SCP_COMMFAULT_WORD_1); the GNC GPC sets them. */
+	inline constexpr unsigned int COMMFAULT_FF1 = 0x00000001;
+	inline constexpr unsigned int COMMFAULT_FF2 = 0x00000002;
+	inline constexpr unsigned int COMMFAULT_FF3 = 0x00000004;
+	inline constexpr unsigned int COMMFAULT_FF4 = 0x00000008;
+	inline constexpr unsigned int COMMFAULT_FA1 = 0x00001000;
+	inline constexpr unsigned int COMMFAULT_FA2 = 0x00002000;
+	inline constexpr unsigned int COMMFAULT_FA3 = 0x00004000;
+	inline constexpr unsigned int COMMFAULT_FA4 = 0x00008000;
+
+
 	class SimpleGPCSystem;
 
 	class SimpleFCOS_IO
