@@ -11,7 +11,7 @@ DAP is first used); STAMP is the beginning of the date and time of the files (20
 scenario given with --after or --before, else the one of the last saved scenario (Scenarios\\(Current state).scn), marked as assumed.
 The real numbers of the comparison table have their sources in COMPARE; the ones with [E] are estimates and not published values.
 """
-import argparse, bisect, collections, datetime, html, io, json, math, os, re, shutil, subprocess, sys, tempfile, time
+import argparse, bisect, collections, datetime, html, io, json, math, os, re, shutil, subprocess, sys, tempfile, time, types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ORBITER = os.path.normpath(os.path.join(HERE, '..', '..', 'Orbiter2024'))
@@ -86,6 +86,9 @@ CAUSE_WINDOW_S = 10.0  # a crew action this long before a fault is named as its 
 ATMOSPHERE_GAP_S = 120.0  # the lines of the aerosurface log that are this apart are two flights in the air
 MODE_ROW_MIN_S = 60.0  # a change of the DAP mode this soon after the last one is not a row of the summary
 CHART_MAX_POINTS = 500
+CHATTER_GAP_S = 5.0  # events of one kind that are closer than this (mission time) belong to one burst
+CHATTER_MIN = 4  # a burst of at least so many events is one line of the log of the events: a limit cycle of the simulation (an alarm that is on and off at every step) writes thousands
+EVENTS_PLACEHOLDER = '@@EVENTS_FILE@@'  # the name of the document with the complete log of the events, known when the files are written
 PDF_WAIT_S = 30  # how long to wait for Edge to write the pdf
 
 # (real value, unit, what, source); the ones with [E] are estimates
@@ -1087,7 +1090,10 @@ class Run:
             t1 = None if any(a[2] is None for a in cl) else max(a[2] for a in cl)
             n_drop = sum(n for tt, n in drops.items() if abs(tt - t0) <= ALARM_CLUSTER_S + 0.5)
             used_drops |= {tt for tt in drops if abs(tt - t0) <= ALARM_CLUSTER_S + 0.5}
-            names = ', '.join(a[0] for a in cl)
+            counts = collections.OrderedDict()
+            for a in cl:
+                counts[a[0]] = counts.get(a[0], 0) + 1
+            names = ', '.join(n if c == 1 else '%s (%d times)' % (n, c) for n, c in counts.items())  # an alarm that chatters is named once, with its count
             desc = 'Annunciated: %s.' % names
             if n_drop:
                 desc += ' %d loads dropped out for low voltage and restarted when the voltage returned.' % n_drop
@@ -1891,6 +1897,49 @@ def narrative_summary(run, mission):
     return ' '.join(parts)
 
 
+def event_rows(run):
+    """The rows of the complete log of the events: @return (rows, number of events, number of events that are joined in the bursts). An alarm that is on and off at every step (a limit cycle of the
+    simulation, thousands of events in a few seconds) is one line: the first event, how many times it repeated and in how much time."""
+    evs = sorted(run.events, key=lambda e: e['t']) if run.detail != 'brief' else []
+    bursts, last = [], {}
+    for e in evs:
+        key = (e['system'], re.sub(r'-?\d+(\.\d+)?', '#', e['text']))
+        b = last.get(key)
+        if b is not None and e['t'] - b[-1]['t'] <= CHATTER_GAP_S:
+            b.append(e)
+        else:
+            b = [e]
+            last[key] = b
+            bursts.append(b)
+    rows, prev, joined = [], None, 0
+    for b in bursts:
+        e = b[0]
+        if len(b) >= CHATTER_MIN:
+            joined += len(b) - 1
+            text = '%s (repeated %d times in %s, until %s)' % (e['text'], len(b), hms(b[-1]['t'] - e['t']), run.met(b[-1]['t']))
+        else:
+            if (e['system'], e['text']) == prev:
+                continue
+            prev = (e['system'], e['text'])
+            text = e['text']
+        rows.append((e['t'], e['system'], text))
+    rows.sort(key=lambda r: r[0])
+    return rows, len(evs), joined
+
+
+def events_html(run, title, docno, main_name):
+    """The document with the complete log of the events of the run (the report has the events that matter: section 2.1)."""
+    rows, total, joined = event_rows(run)
+    h = ['<!doctype html><html lang="en"><head><meta charset="utf-8"><title>%s</title><style>%s</style></head><body>' % (esc(title), CSS.replace('@@DOCNO@@', docno).replace('@@TITLE@@', title))]
+    h.append('<h1>%s</h1>' % esc(title))
+    h.append('<p>The complete log of the events of the run %s of %s: %d events, %d lines (%d repeats of an event are joined in one line: an alarm that is on and off at every step is one line). '
+             'The report of the run, %s, has the events that matter.</p>' % (esc(run.session['id']), esc(run.vessel), total, len(rows), joined, esc(main_name)))
+    body = [('<span class="mono">%s</span>' % esc(run.met(t)), '<span class="mono">%s</span>' % hms(t - run.t_begin()), tag(system), esc(text)) for t, system, text in rows]
+    h.append(table(['MET', 'T+ run', 'System', 'Event'], body) if body else '<p>No events.</p>')
+    h.append('</body></html>')
+    return '\n'.join(h)
+
+
 def build_html(run, mission, assumed_mission, scn_levels):
     docno = 'SSV-TD-%s-%s' % ((mission or run.vessel.upper()).replace(' ', ''), run.session['id'])
     title = '%s Technical Debrief' % (mission or run.vessel)
@@ -1935,7 +1984,7 @@ def build_html(run, mission, assumed_mission, scn_levels):
     h.append(table(['MET', 'T+ run', 'Phase', 'System', 'Event', 'DAP, altitude, EPS power, mass'], rows, classes=['', '', 'nw', 'nw', '', '']) if rows else '<p>No events were logged.</p>')
     hidden = len(all_rows) - len(shown_rows)
     h.append('<p>The sequence lists the events that matter for the flight: the phases and major modes, the burns, payload operations, the APU and fuel cell operations, the loads and rollbacks of the player and the anomalies.%s%s</p>' % (
-        (' %d more rows (changes of the DAP mode, crew switching of the power system) are only in Appendix A.' % hidden) if hidden > 0 else '',
+        (' %d more rows (changes of the DAP mode, crew switching of the power system) are only in the complete log of the events (Appendix A).' % hidden) if hidden > 0 else '',
         ' The complete log of the events is in Appendix A.' if run.detail != 'brief' else ''))
     h.append('<h3><span class="n">2.2</span>Playthrough: sessions and rollbacks</h3>')
     h.append(playthrough_html(run))
@@ -1973,14 +2022,12 @@ def build_html(run, mission, assumed_mission, scn_levels):
     # ---- appendices
     h.append('<h2 class="pb"><span class="n">%d</span>Appendices</h2>' % (8 if run.annex else 7))
     h.append('<h3><span class="n">A</span>Complete log of events</h3>')
-    evs = sorted(run.events, key=lambda e: e['t']) if run.detail != 'brief' else []
-    rows, prev = [], None
-    for e in evs:
-        if (e['system'], e['text']) == prev:
-            continue
-        prev = (e['system'], e['text'])
-        rows.append(('<span class="mono">%s</span>' % esc(run.met(e['t'])), '<span class="mono">%s</span>' % hms(e['t'] - run.t_begin()), tag(e['system']), esc(e['text'])))
-    h.append(table(['MET', 'T+ run', 'System', 'Event'], rows) if rows else '<p>No events.</p>')
+    if run.detail != 'brief' and run.events:
+        rows_a, total_a, joined_a = event_rows(run)
+        h.append('<p>The complete log has %d events (%d lines, the repeats of an alarm that is on and off at every step are joined). It is a separate document so that this report stays short: <a href="%s">%s</a> in the same folder.</p>' % (
+            total_a, len(rows_a), EVENTS_PLACEHOLDER, EVENTS_PLACEHOLDER))
+    else:
+        h.append('<p>No events.</p>')
     h.append('<h3><span class="n">B</span>Time acceleration and data sources</h3>')
     if run.accs:
         total = sum(run.accs.values())
@@ -2541,7 +2588,8 @@ def write_pdf(base):
     profile = tempfile.mkdtemp(prefix='ssv_report_edge_')
     before = os.path.getmtime(base + '.pdf') if os.path.exists(base + '.pdf') else 0.0
     subprocess.run([EDGE, '--headless=new', '--disable-gpu', '--no-pdf-header-footer', '--user-data-dir=' + profile, '--print-to-pdf=' + base + '.pdf',
-                    'file:///' + (base + '.html').replace('\\', '/')], check=True, timeout=180)
+                    'file:///' + (base + '.html').replace('\\', '/')], check=True, timeout=180,
+                   creationflags=subprocess.IDLE_PRIORITY_CLASS | subprocess.CREATE_NO_WINDOW)  # the lowest priority: the pdf must not slow the PC down
     # Edge may return before the file is written
     for _ in range(PDF_WAIT_S * 2):
         if os.path.exists(base + '.pdf') and os.path.getmtime(base + '.pdf') > before:
@@ -2588,8 +2636,12 @@ def main():
     os.makedirs(folder, exist_ok=True)
     # one report per run (and vessel): a later report of the same run replaces it
     base = os.path.join(folder, ('%s_%s_debrief' % (vessel, run_info['id'])) if run_info['legacy'] else '%s_debrief' % vessel)
+    events_name = os.path.basename(base) + '_events.html'
     with io.open(base + '.html', 'w', encoding='utf-8', newline='\n') as f:
-        f.write(text)
+        f.write(text.replace(EVENTS_PLACEHOLDER, events_name))
+    if run.detail != 'brief' and run.events:
+        with io.open(base + '_events.html', 'w', encoding='utf-8', newline='\n') as f:
+            f.write(events_html(run, '%s: complete log of events' % (run.vessel,), 'SSV-EV-%s-%s' % (run.vessel.upper(), run.session['id']), os.path.basename(base) + '.html'))
     say = (lambda *args: None) if a.quiet else print
     say(base + '.html')
     if a.pdf:
@@ -2777,6 +2829,15 @@ def self_test():
     check('Deploy the Hubble Space Telescope' in text and '>Done<' in text, 'the objective of the mission is done by the arm (the log of the latches)')
     check(len(run.payload_ops) == 2 and len(run.arm) == 2 and 'the steps against the real flight' in text and 'held by the arm for' in text, 'the page of the mission has the steps and the time the arm held the payload')
     check(not [e for e in run.events if e.get('src') == 'mass'], 'the step of the mass is not shown twice when the latches wrote the operation')
+    # an alarm that is on and off at every step is one line of the complete log, and the other events stay
+    chatter = [{'t': 100.0 + 0.01 * i, 'system': 'EPS', 'text': 'MAIN BUS UNDERVOLTS C/W %s (MNA %.2f V)' % ('ON' if i % 2 == 0 else 'OFF', 10.0 + (i % 7))} for i in range(200)]
+    other = [{'t': 50.0, 'system': 'MM', 'text': 'Major mode 201'}, {'t': 300.0, 'system': 'EPS', 'text': 'SWITCH MN BUS TIE A ON'}, {'t': 301.0, 'system': 'EPS', 'text': 'SWITCH MN BUS TIE A ON'}]
+    fake = types.SimpleNamespace(events=other + chatter, detail='full', met=lambda tt: 'T%.2f' % tt, t_begin=lambda: 0.0)
+    rows_c, n_c, joined_c = event_rows(fake)
+    check(n_c == 203 and len(rows_c) == 4 and joined_c == 198, 'the chatter of 200 events is two lines (on and off) with the count, the other events are kept: %d lines' % len(rows_c))
+    check(sum('repeated 100 times' in r[2] for r in rows_c) == 2 and [r[2] for r in rows_c].count('SWITCH MN BUS TIE A ON') == 1, 'the count of the repeats is in the line; a repeated line outside a burst is shown once')
+    fake.detail = 'brief'
+    check(event_rows(fake) == ([], 0, 0), 'the brief report has no log of the events')
     check('Touchdown point in runway coordinates' in text and 'KSC 15' in text and 'left of the centerline' in text, 'the point on the runway is in the report')
     check(abs(run.td['x_ft'] - 2000.0) < 1e-9 and 'along the runway' in run.rollout_text(), 'the rollout is along the runway axis when the runway coordinates are there')
     check(run.partial_start and run.entry is not None and run.entry['stage'] == 'on-orbit', 'the run begins on orbit: partial start with the stage of the entry')
