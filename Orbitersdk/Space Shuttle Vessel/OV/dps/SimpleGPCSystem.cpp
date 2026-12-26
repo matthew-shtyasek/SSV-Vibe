@@ -1754,7 +1754,7 @@ void SimpleGPCSystem::OnSaveState(FILEHANDLE scn) const
 
 bool SimpleGPCSystem::ItemInput( int spec, int item, const char* Data, unsigned short crt )
 {
-	if (!Alive()) return;
+	if (!Alive()) return false;
 	bool illegalentry = false;
 
 	// check spec isn't a disp

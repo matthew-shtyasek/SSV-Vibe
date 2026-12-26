@@ -117,6 +117,11 @@ namespace fake
 		}
 		if (Bundle( "C2_A12A1_A12A2_IDP" ) != NULL)
 			for (int idp = 1; idp <= 4; idp++) Set( "C2_A12A1_A12A2_IDP", static_cast<unsigned short>(idp), true );// IDP/CRT 1 to 4 POWER on
+		if (Bundle( "CW_SW_2" ) != NULL)
+		{
+			Set( "CW_SW_2", 11, true );// C&W A and C&W B circuit breakers closed (panel O13)
+			Set( "CW_SW_2", 12, true );
+		}
 		if (wiring.power != NULL)
 		{
 			for (int k = 0; k < 3; k++)
