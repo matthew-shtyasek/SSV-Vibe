@@ -44,6 +44,11 @@ namespace vc
 		inline constexpr int A12_CIRC_DOWN = 1;// + 2 * (pump - 1)
 		inline constexpr int A12_CIRC_PANEL = 15;// the panel A12 is in the vehicle (set by it): without the panel the pumps have their own buses
 
+		/** FC 3 STRUCT RTN (the structure return of the fuel cell 3; under a cover): ON up, OFF down; the indicator DS4 shows ON. */
+		inline constexpr const char* A12_FC3_BUNDLE = "A12_FC3_RTN";
+		inline constexpr int A12_FC3_RTN_ON = 0;
+		inline constexpr int A12_FC3_RTN_OFF = 1;
+
 		/** The main bus (0 = MN A, 1 = MN B, 2 = MN C) that the circulation pump (1 to 3) has by the position of its switch; -1 = OFF (both lines or none are set). */
 		inline int CircPumpBus( int pump, bool up, bool down )
 		{
@@ -64,6 +69,9 @@ namespace vc
 		inline constexpr int A13_SPKR = 11;// SPKR (center; OFF is down)
 		/** the buses of the GPS: the preamplifiers by the switches, the receivers (estimate [E]: the baseline does not say) from MN A and MN B */
 		inline constexpr int A13_RCV_BUS[2] = {0, 1};
+		/** OS AUDIO MASTER SPEAKER VOLUME (R2): the voltage of the line is 5 V times the position of the knob (0 = MIN, 1 = MAX). */
+		inline constexpr const char* A13_AUDIO = "A13_AUDIO";
+		inline constexpr int A13_VOLUME = 0;
 
 		// ---- A11 and A15 (the cryogenic tank sets of the mid deck and of the payload bay, the payload specialist power) ----
 		inline constexpr const char* A11_CRYO = "A11_CRYO";
@@ -89,6 +97,11 @@ namespace vc
 		inline constexpr int A15_PS_COMM_ON = 4;// PS COMM CCU PWR ON
 		inline constexpr int A15_PS_DC_ON = 5;// DC UTILITY POWER MN C ON
 		inline constexpr int A15_PS_AC_ON = 6;// AC UTILITY POWER AC 3 ON
+		inline constexpr int A15_PP_OFF = 7;// + 0 for MN A, + 1 for MN B: PALLET POWER OFF (down): the indicators PPCA-1, PPCA-2 show OFF
+		/** The circuit breakers CB1 to CB26 of A15 (the pallet cryo tank sets 6 to 9 and the control power of the PPCAs): the line of CB number n (1 to 26) is (n - 1) % 16 of the bundle A15_BREAKERS[(n - 1) / 16];
+		    the voltage is 28 V when the breaker is in, 0 when it is out. */
+		inline constexpr const char* A15_BREAKERS[2] = {"A15_CB_1_16", "A15_CB_17_26"};
+		inline constexpr int BUNDLE_LINES = 16;
 	}
 }
 

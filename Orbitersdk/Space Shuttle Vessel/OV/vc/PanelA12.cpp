@@ -16,7 +16,7 @@ namespace vc
 
 
 	PanelA12::PanelA12( Atlantis* _sts, const std::string &orbiter ) : AtlantisPanel( _sts, "A12" ),
-		hOV099Texture(NULL), OV102(false), OV099(false)
+		hOV099Texture(NULL), OV102(false), OV099(false), fc3StructRtnOn(true)
 	{
 		DefineMesh( MESHNAME_PANEL, OFFSET_PANEL );
 
@@ -146,6 +146,8 @@ namespace vc
 		Add( pFC_3_STRUCT_RTN_Cover = new StandardSwitchCover( _sts, "FC 3 STRUCT RTN COVER" ) );
 
 		Add( pFC_3_STRUCT_RTN = new StdSwitch3( _sts, "FC 3 STRUCT RTN" ) );
+		pFC_3_STRUCT_RTN->SetLabel( 0, "OFF" );
+		pFC_3_STRUCT_RTN->SetLabel( 2, "ON" );
 
 		if ((OV102) || (OV099))
 		{
@@ -305,6 +307,7 @@ namespace vc
 		pLG_ARM_DN_RESET->SetSpringLoaded( true, 1 );
 
 		pFC_3_STRUCT_RTN_TB->DefineMeshGroups( GetVCMeshIndex(), GRP_DS4_U_A12_VC, GRP_DS4_L_A12_VC );
+		pFC_3_STRUCT_RTN_TB->SetInactiveSegment( TB_GRAY );
 
 		pFC_3_STRUCT_RTN_Cover->DefineGroup( GRP_S30_COVER_A12_VC );
 		pFC_3_STRUCT_RTN_Cover->SetReference( _V( 0.0, 0.182846, -0.006075 ), switch_rot );
@@ -408,6 +411,15 @@ namespace vc
 
 		pLG_ARM_DN_RESET->ConnectPort( 1, STS()->BundleManager()->CreateBundle( "LANDING_GEAR", 16 ), 4 );
 
+		discsignals::DiscreteBundle* pFc3 = STS()->BundleManager()->CreateBundle( A12_FC3_BUNDLE, 16 );
+		pFC_3_STRUCT_RTN->ConnectPort( 2, pFc3, A12_FC3_RTN_ON );
+		pFC_3_STRUCT_RTN->ConnectPort( 0, pFc3, A12_FC3_RTN_OFF );
+		fc3CmdOn.Connect( pFc3, A12_FC3_RTN_ON );
+		fc3CmdOff.Connect( pFc3, A12_FC3_RTN_OFF );
+		fc3StateOn.Connect( pFc3, 2 );
+		fc3StateOn.SetLine();
+		pFC_3_STRUCT_RTN_TB->SetInput( pFc3, 2, TB_ON );
+
 		if (OV102)
 		{
 			discsignals::DiscreteBundle* pGps = STS()->BundleManager()->CreateBundle( A13_GPS, 16 );
@@ -417,6 +429,16 @@ namespace vc
 		}
 
 		AtlantisPanel::Realize();
+		return;
+	}
+
+	void PanelA12::OnPreStep( double simt, double simdt, double mjd )
+	{
+		AtlantisPanel::OnPreStep( simt, simdt, mjd );
+		if (fc3CmdOn.IsSet()) fc3StructRtnOn = true;
+		else if (fc3CmdOff.IsSet()) fc3StructRtnOn = false;
+		if (fc3StructRtnOn) fc3StateOn.SetLine();
+		else fc3StateOn.ResetLine();
 		return;
 	}
 

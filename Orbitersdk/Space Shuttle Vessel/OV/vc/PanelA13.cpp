@@ -168,6 +168,7 @@ namespace vc
 		pS17->ConnectPort( 0, pGps, A13_MODE_DUMP + 2 );
 		pOS_AUDIO_SPKR_PWR->ConnectPort( 2, pGps, A13_SPKR_MIC );
 		pOS_AUDIO_SPKR_PWR->ConnectPort( 1, pGps, A13_SPKR );
+		pOS_AUDIO_MASTER_SPEAKER_VOLUME->Connect( STS()->BundleManager()->CreateBundle( A13_AUDIO, 16 ), A13_VOLUME );
 
 		AtlantisPanel::Realize();
 		return;

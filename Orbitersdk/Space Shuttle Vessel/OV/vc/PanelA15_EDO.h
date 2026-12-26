@@ -28,6 +28,8 @@
 
 
 #include "AtlantisPanel.h"
+#include <DiscInPort.h>
+#include <DiscOutPort.h>
 
 
 namespace vc
@@ -122,10 +124,17 @@ namespace vc
 			bool ov104;
 			bool ov105;
 
+			discsignals::DiscInPort ppcaCmdOn[2];
+			discsignals::DiscInPort ppcaCmdOff[2];
+			discsignals::DiscInPort ppcaCb[2];
+			discsignals::DiscOutPort ppcaStateOn[2];
+			bool ppcaLatchedOn[2];
+
 		public:
 			explicit PanelA15_EDO( Atlantis* _sts, const std::string &orbiter );
 			virtual ~PanelA15_EDO( void );
 
+			void OnPreStep( double simt, double simdt, double mjd ) override;
 			void DefineVC( void ) override;
 			void RegisterVC( void ) override;
 			void Realize( void ) override;

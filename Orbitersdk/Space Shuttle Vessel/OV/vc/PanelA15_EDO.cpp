@@ -16,7 +16,7 @@ namespace vc
 
 
 	PanelA15_EDO::PanelA15_EDO( Atlantis* _sts, const std::string &orbiter ) : AtlantisPanel( _sts, "A15" ),
-		hTexture(NULL), ov102(false), ov103(false), ov104(false), ov105(false)
+		hTexture(NULL), ov102(false), ov103(false), ov104(false), ov105(false), ppcaLatchedOn{false, false}
 	{
 		if (orbiter == "Columbia") ov102 = true;
 		else if (orbiter == "Discovery") ov103 = true;
@@ -54,7 +54,11 @@ namespace vc
 			Add( pPalletPowerPPCA2 = new StandardTalkback2( _sts, "PALLET POWER PPCA-2/4" ) );
 
 			Add( pPalletPowerMNA = new StdSwitch3( _sts, "PALLET POWER MN A" ) );
+			pPalletPowerMNA->SetLabel( 0, "OFF" );
+			pPalletPowerMNA->SetLabel( 2, "ON" );
 			Add( pPalletPowerMNB = new StdSwitch3( _sts, "PALLET POWER MN B" ) );
+			pPalletPowerMNB->SetLabel( 0, "OFF" );
+			pPalletPowerMNB->SetLabel( 2, "ON" );
 
 			Add( pPPCAContPwr1ESS1BC = new CircuitBreaker( _sts, "PPCA CONT PWR 1/3 ESS 1BC" ) );
 			Add( pPPCAContPwr2ESS2CA = new CircuitBreaker( _sts, "PPCA CONT PWR 2/4 ESS 2CA" ) );
@@ -172,7 +176,11 @@ namespace vc
 			Add( pPalletPowerPPCA2 = new StandardTalkback2( _sts, "PALLET POWER PPCA-2" ) );
 
 			Add( pPalletPowerMNA = new StdSwitch3( _sts, "PALLET POWER MN A" ) );
+			pPalletPowerMNA->SetLabel( 0, "OFF" );
+			pPalletPowerMNA->SetLabel( 2, "ON" );
 			Add( pPalletPowerMNB = new StdSwitch3( _sts, "PALLET POWER MN B" ) );
+			pPalletPowerMNB->SetLabel( 0, "OFF" );
+			pPalletPowerMNB->SetLabel( 2, "ON" );
 
 			Add( pPPCAContPwr1ESS1BC = new CircuitBreaker( _sts, "PPCA CONT PWR 1 ESS 1BC" ) );
 			Add( pPPCAContPwr2ESS2CA = new CircuitBreaker( _sts, "PPCA CONT PWR 2 ESS 2CA" ) );
@@ -675,9 +683,35 @@ namespace vc
 		if (ov102 || ov104 || ov105)
 		{
 			pPalletPowerMNA->ConnectPort( 2, pPower, A15_PP_MNA );
+			pPalletPowerMNA->ConnectPort( 0, pPower, A15_PP_OFF );
 			pPalletPowerMNB->ConnectPort( 2, pPower, A15_PP_MNB );
+			pPalletPowerMNB->ConnectPort( 0, pPower, A15_PP_OFF + 1 );
 			pPalletHeatersA->ConnectPort( 1, pPower, A15_PH_A_AUTO );
 			pPalletHeatersB->ConnectPort( 1, pPower, A15_PH_B_AUTO );
+
+			ppcaCmdOn[0].Connect( pPower, A15_PP_MNA );
+			ppcaCmdOn[1].Connect( pPower, A15_PP_MNB );
+			ppcaCmdOff[0].Connect( pPower, A15_PP_OFF );
+			ppcaCmdOff[1].Connect( pPower, A15_PP_OFF + 1 );
+			ppcaStateOn[0].Connect( pPower, 9 );
+			ppcaStateOn[1].Connect( pPower, 10 );
+			pPalletPowerPPCA1->SetInput( pPower, 9, TB_ON );
+			pPalletPowerPPCA2->SetInput( pPower, 10, TB_ON );
+
+			CircuitBreaker* const cbs[26] = {
+				pPPCAContPwr1ESS1BC, pPPCAContPwr2ESS2CA,
+				pPalletCryoTank6CntrlO2, pPalletCryoTank6CntrlH2, pPalletCryoTank6QtyO2, pPalletCryoTank6QtyH2, pPalletCryoTank6O2HtrSnsr1, pPalletCryoTank6O2HtrSnsr2,
+				pPalletCryoTank7CntrlO2, pPalletCryoTank7CntrlH2, pPalletCryoTank7QtyO2, pPalletCryoTank7QtyH2, pPalletCryoTank7O2HtrSnsr1, pPalletCryoTank7O2HtrSnsr2,
+				pPalletCryoTank8CntrlO2, pPalletCryoTank8CntrlH2, pPalletCryoTank8QtyO2, pPalletCryoTank8QtyH2, pPalletCryoTank8O2HtrSnsr1, pPalletCryoTank8O2HtrSnsr2,
+				pPalletCryoTank9CntrlO2, pPalletCryoTank9CntrlH2, pPalletCryoTank9QtyO2, pPalletCryoTank9QtyH2, pPalletCryoTank9O2HtrSnsr1, pPalletCryoTank9O2HtrSnsr2
+			};
+			discsignals::DiscreteBundle* pCb[2] = {
+				STS()->BundleManager()->CreateBundle( A15_BREAKERS[0], 16 ),
+				STS()->BundleManager()->CreateBundle( A15_BREAKERS[1], 16 )
+			};
+			for (int n = 0; n < 26; n++) cbs[n]->Connect( pCb[n / BUNDLE_LINES], n % BUNDLE_LINES );
+			ppcaCb[0].Connect( pCb[0], 0 );
+			ppcaCb[1].Connect( pCb[0], 1 );
 
 			connectCryoSet( 6, pPalletCryoTankHeatersO2Tank6A, pPalletCryoTankHeatersO2Tank6B, pPalletCryoTankHeatersO2Tank6ResetTest, pPalletCryoTankHeatersH2Tank6A, pPalletCryoTankHeatersH2Tank6B );
 			connectCryoSet( 7, pPalletCryoTankHeatersO2Tank7A, pPalletCryoTankHeatersO2Tank7B, pPalletCryoTankHeatersO2Tank7ResetTest, pPalletCryoTankHeatersH2Tank7A, pPalletCryoTankHeatersH2Tank7B );
@@ -689,6 +723,25 @@ namespace vc
 		pACUtilityPower->ConnectPort( 1, pPower, A15_PS_AC_ON );
 
 		AtlantisPanel::Realize();
+		return;
+	}
+
+	void PanelA15_EDO::OnPreStep( double simt, double simdt, double mjd )
+	{
+		AtlantisPanel::OnPreStep( simt, simdt, mjd );
+		if (ov102 || ov104 || ov105)
+		{
+			for (int k = 0; k < 2; k++)
+			{
+				if (ppcaCb[k].IsSet())
+				{
+					if (ppcaCmdOn[k].IsSet()) ppcaLatchedOn[k] = true;
+					else if (ppcaCmdOff[k].IsSet()) ppcaLatchedOn[k] = false;
+				}
+				if (ppcaLatchedOn[k]) ppcaStateOn[k].SetLine();
+				else ppcaStateOn[k].ResetLine();
+			}
+		}
 		return;
 	}
 

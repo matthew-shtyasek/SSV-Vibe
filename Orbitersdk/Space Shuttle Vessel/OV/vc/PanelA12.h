@@ -28,6 +28,7 @@
 
 
 #include "AtlantisPanel.h"
+#include <DiscInPort.h>
 #include <DiscOutPort.h>
 
 
@@ -86,11 +87,16 @@ namespace vc
 			bool OV099;
 
 			discsignals::DiscOutPort present;
+			discsignals::DiscInPort fc3CmdOn;
+			discsignals::DiscInPort fc3CmdOff;
+			discsignals::DiscOutPort fc3StateOn;
+			bool fc3StructRtnOn;
 
 		public:
 			PanelA12( Atlantis* _sts, const std::string &orbiter );
 			virtual ~PanelA12( void );
 
+			void OnPreStep( double simt, double simdt, double mjd ) override;
 			void DefineVC( void ) override;
 			void RegisterVC( void ) override;
 			void Realize( void ) override;
