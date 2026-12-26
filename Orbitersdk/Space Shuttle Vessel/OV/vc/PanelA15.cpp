@@ -1,4 +1,5 @@
 #include "PanelA15.h"
+#include "AftWallLines.h"
 #include "StandardSwitch.h"
 #include "../Atlantis.h"
 #include "../ParameterValues.h"
@@ -66,6 +67,18 @@ namespace vc
 		oapiVCSetAreaClickmode_Quadrilateral( AID_A15,
 			_V( 0.84285, 0.83336, -0.0254 ) + ofs, _V( 0.27786, 0.83336, -0.0254 ) + ofs,
 			_V( 0.84285, 0.0, -0.0254 ) + ofs, _V( 0.27786, 0.0, -0.0254 ) + ofs );
+		return;
+	}
+
+	void PanelA15::Realize( void )
+	{
+		using namespace aftlines;
+		discsignals::DiscreteBundle* pPower = STS()->BundleManager()->CreateBundle( A15_POWER, 16 );
+		pPSCommCCUPwr->ConnectPort( 1, pPower, A15_PS_COMM_ON );
+		pDCUtilityPower->ConnectPort( 1, pPower, A15_PS_DC_ON );
+		pACUtilityPower->ConnectPort( 1, pPower, A15_PS_AC_ON );
+
+		AtlantisPanel::Realize();
 		return;
 	}
 }

@@ -389,7 +389,6 @@
     <ClCompile Include="vc\PanelA15.cpp" />
     <ClCompile Include="vc\PanelA15_EDO.cpp" />
     <ClCompile Include="vc\PanelA14.cpp" />
-    <ClCompile Include="vc\PanelAftStatic.cpp" />
     <ClCompile Include="vc\PanelA6U.cpp" />
     <ClCompile Include="vc\PanelA7A3_ISS.cpp" />
     <ClCompile Include="vc\PanelA7A3_SPDS.cpp" />
@@ -764,7 +763,7 @@
     <ClInclude Include="vc\PanelA15.h" />
     <ClInclude Include="vc\PanelA15_EDO.h" />
     <ClInclude Include="vc\PanelA14.h" />
-    <ClInclude Include="vc\PanelAftStatic.h" />
+    <ClInclude Include="vc\AftWallLines.h" />
     <ClInclude Include="vc\PanelA6U.h" />
     <ClInclude Include="vc\PanelA7A3_ISS.h" />
     <ClInclude Include="vc\PanelA7A3_SPDS.h" />

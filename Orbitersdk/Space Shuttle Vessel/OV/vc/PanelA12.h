@@ -28,6 +28,7 @@
 
 
 #include "AtlantisPanel.h"
+#include <DiscOutPort.h>
 
 
 namespace vc
@@ -83,6 +84,8 @@ namespace vc
 
 			bool OV102;
 			bool OV099;
+
+			discsignals::DiscOutPort present;
 
 		public:
 			PanelA12( Atlantis* _sts, const std::string &orbiter );

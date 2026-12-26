@@ -109,6 +109,8 @@ public:
 	bool CirculationPumpRunning( void ) const {return th.circ;}
 	/** The main bus of the circulation pump has power (the pump does not run without it); set by the electrical power system. */
 	void SetCirculationPower( bool powered, double factor = 1.0 ) {circPower = powered; circFactor = factor;}
+	/** The heaters of the water lines of the system have power (the switches TANK/FUEL LINE/H2O SYS of the panel A12 on AUTO and their bus); they keep the lines from freezing like the heaters of the controller. Set by the electrical power system. */
+	void SetLineHeaters( bool powered ) {lineHeaters = powered;}
 	bool VentFrozen( void ) const {return th.ventIce;}
 
 	/** @return true if the failure is active */
@@ -146,6 +148,7 @@ private:
 	// bundle HYD_CIRCn: 0 HYD CIRC PUMP in ON (in), 1 in GPC (in), 2 the pump runs (out)
 	DiscInPort CircOn, CircGpc;
 	bool circPower = true;
+	bool lineHeaters = false;
 	double circFactor = 1.0;
 	DiscOutPort CircRunning;
 };

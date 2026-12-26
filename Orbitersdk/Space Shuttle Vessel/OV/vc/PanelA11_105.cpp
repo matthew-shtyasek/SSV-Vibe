@@ -1,4 +1,5 @@
 #include "PanelA11_105.h"
+#include "AftWallLines.h"
 #include "CircuitBreaker.h"
 #include "StandardSwitch.h"
 #include "../Atlantis.h"
@@ -21,6 +22,7 @@ namespace vc
 		pCryoTank4HeatersO2A->SetLabel( 0, "ON" );
 		pCryoTank4HeatersO2A->SetLabel( 1, "OFF" );
 		pCryoTank4HeatersO2A->SetLabel( 2, "AUTO" );
+		pCryoTank4HeatersO2A->SetInitialPosition( 2 );
 		Add( pCryoTank4HeatersO2B = new StdSwitch3( _sts, "CRYO TANK 4 HEATERS O2 B" ) );
 		pCryoTank4HeatersO2B->SetLabel( 0, "ON" );
 		pCryoTank4HeatersO2B->SetLabel( 1, "OFF" );
@@ -30,6 +32,7 @@ namespace vc
 		pCryoTank4HeatersH2A->SetLabel( 0, "ON" );
 		pCryoTank4HeatersH2A->SetLabel( 1, "OFF" );
 		pCryoTank4HeatersH2A->SetLabel( 2, "AUTO" );
+		pCryoTank4HeatersH2A->SetInitialPosition( 2 );
 		Add( pCryoTank4HeatersH2B = new StdSwitch3( _sts, "CRYO TANK 4 HEATERS H2 B" ) );
 		pCryoTank4HeatersH2B->SetLabel( 0, "ON" );
 		pCryoTank4HeatersH2B->SetLabel( 1, "OFF" );
@@ -464,9 +467,44 @@ namespace vc
 
 	void PanelA11_105::Realize( void )
 	{
-		AtlantisPanel::Realize();
+		using namespace aftlines;
+		discsignals::DiscreteBundle* p = STS()->BundleManager()->CreateBundle( A11_CRYO, 16 );
+		pCryoTank4HeatersO2A->ConnectPort( 2, p, A11_TK4_AUTO );
+		pCryoTank4HeatersO2A->ConnectPort( 0, p, A11_TK4_ON );
+		pCryoTank4HeatersO2B->ConnectPort( 2, p, A11_TK5_AUTO );
+		pCryoTank4HeatersO2B->ConnectPort( 0, p, A11_TK5_ON );
+		pCryoTank4HeatersO2ResetTest->ConnectPort( 2, p, A11_RESET );
+		pCryoTank4HeatersO2ResetTest->ConnectPort( 0, p, A11_TEST );
+		pCryoTank4HeatersH2A->ConnectPort( 2, p, A11_H2A_AUTO );
+		pCryoTank4HeatersH2A->ConnectPort( 0, p, A11_H2A_ON );
+		pCryoTank4HeatersH2B->ConnectPort( 2, p, A11_H2B_AUTO );
+		pCryoTank4HeatersH2B->ConnectPort( 0, p, A11_H2B_ON );
+		pMSCommCCUPwr->ConnectPort( 1, p, A11_MS_CCU_ON );
+		pDCUtilityPower->ConnectPort( 1, p, A11_MS_MNC_ON );
 
-		// TODO
+		StdSwitch3* const o2a[4] = {pPalletCryoTankHeatersO2Tank10A, pPalletCryoTankHeatersO2Tank11A, pPalletCryoTankHeatersO2Tank12A, pPalletCryoTankHeatersO2Tank13A};
+		StdSwitch3* const o2b[4] = {pPalletCryoTankHeatersO2Tank10B, pPalletCryoTankHeatersO2Tank11B, pPalletCryoTankHeatersO2Tank12B, pPalletCryoTankHeatersO2Tank13B};
+		StdSwitch3* const rst[4] = {pPalletCryoTankHeatersO2Tank10ResetTest, pPalletCryoTankHeatersO2Tank11ResetTest, pPalletCryoTankHeatersO2Tank12ResetTest, pPalletCryoTankHeatersO2Tank13ResetTest};
+		StdSwitch3* const h2a[4] = {pPalletCryoTankHeatersH2Tank10A, pPalletCryoTankHeatersH2Tank11A, pPalletCryoTankHeatersH2Tank12A, pPalletCryoTankHeatersH2Tank13A};
+		StdSwitch3* const h2b[4] = {pPalletCryoTankHeatersH2Tank10B, pPalletCryoTankHeatersH2Tank11B, pPalletCryoTankHeatersH2Tank12B, pPalletCryoTankHeatersH2Tank13B};
+		for (int k = 0; k < 4; k++)
+		{
+			char name[32];
+			sprintf_s( name, sizeof( name ), "%s%d", A15_CRYO, 10 + k );
+			discsignals::DiscreteBundle* pt = STS()->BundleManager()->CreateBundle( name, 16 );
+			o2a[k]->ConnectPort( 2, pt, 0 );
+			o2a[k]->ConnectPort( 0, pt, 1 );
+			o2b[k]->ConnectPort( 2, pt, 2 );
+			o2b[k]->ConnectPort( 0, pt, 3 );
+			rst[k]->ConnectPort( 2, pt, 4 );
+			rst[k]->ConnectPort( 0, pt, 5 );
+			h2a[k]->ConnectPort( 2, pt, 6 );
+			h2a[k]->ConnectPort( 0, pt, 7 );
+			h2b[k]->ConnectPort( 2, pt, 8 );
+			h2b[k]->ConnectPort( 0, pt, 9 );
+		}
+
+		AtlantisPanel::Realize();
 		return;
 	}
 }

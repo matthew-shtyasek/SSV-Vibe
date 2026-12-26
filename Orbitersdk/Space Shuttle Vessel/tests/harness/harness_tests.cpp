@@ -17,6 +17,7 @@
 #include "../../OV/dps/MasterTimingUnit.h"
 #include "../../OV/dps/Software/SM/SimpleFCOS_IO_SM.h"
 #include "../../OV/vc/vc_defs.h"
+#include "../../OV/vc/AftWallLines.h"
 #include "../../OV/EPSItems.h"
 #include "../../OV/RCSJets.h"
 #include "../../OV/ETSepTelemetry.h"
@@ -2877,6 +2878,53 @@ static void test_mmu_has_its_switch( void )
 	s.Set( "MMU_POWER", 0, true );
 	s.Run( 0.5 );
 	CHECK( hw->MMUReady( 1 ) );
+}
+
+// the GPS of the panel A13: a receiver takes 80 W when its switch is ON (JSC-12561, items 02500100 and 02500200), a preamplifier 2 W from the bus that its switch selects (UC: MN A up, MN C down;
+// LC: MN C up, MN A down), nothing with the switch OFF
+static void test_gps_loads_follow_the_switches_of_a13( void )
+{
+	using namespace vc::aftlines;
+	Shuttle s;
+	s.AddVessel();
+	eps::PowerSystem* e = s.AddEPS();
+	s.Realize();
+	for (int k = 0; k < 3; k++) EpsSwitch( s, epslines::SW_ESS_FC + k, true );
+	s.Run( FC_SETTLE_S );
+	// the panel leaves the GPS off
+	CHECK( e->ConsumerPower( "GPS RCVR/PROC ASY 1" ) == 0.0 && e->ConsumerPower( "GPS RCVR/PROC ASY 2" ) == 0.0 );
+	CHECK( e->ConsumerPower( "GPS PREAMP ELECT UC" ) == 0.0 && e->ConsumerPower( "GPS PREAMP ELECT LC" ) == 0.0 );
+	s.Set( A13_GPS, A13_RCV_ON, true );
+	s.Set( A13_GPS, A13_PRE_UC_MNA, true );
+	s.Set( A13_GPS, A13_PRE_LC_MNC, true );
+	s.Run( 1.0 );
+	CHECK( std::fabs( e->ConsumerPower( "GPS RCVR/PROC ASY 1" ) - 80.0 ) < 1e-6 && e->ConsumerPower( "GPS RCVR/PROC ASY 2" ) == 0.0 );
+	CHECK( std::fabs( e->ConsumerPower( "GPS PREAMP ELECT UC" ) - 2.0 ) < 1e-6 && std::fabs( e->ConsumerPower( "GPS PREAMP ELECT LC" ) - 2.0 ) < 1e-6 );
+	CHECK( (e->ConsumerBus( "GPS PREAMP ELECT UC" ) == epsmodel::N_MNA) && (e->ConsumerBus( "GPS PREAMP ELECT LC" ) == epsmodel::N_MNC) );
+	// the UC switch down: the preamplifier is on the bus C; the LC switch down: on the bus A
+	s.Set( A13_GPS, A13_PRE_UC_MNA, false );
+	s.Set( A13_GPS, A13_PRE_UC_MNC, true );
+	s.Set( A13_GPS, A13_PRE_LC_MNC, false );
+	s.Set( A13_GPS, A13_PRE_LC_MNA, true );
+	s.Run( 1.0 );
+	CHECK( (e->ConsumerBus( "GPS PREAMP ELECT UC" ) == epsmodel::N_MNC) && (e->ConsumerBus( "GPS PREAMP ELECT LC" ) == epsmodel::N_MNA) );
+	CHECK( e->ConsumerPower( "GPS PREAMP ELECT UC" ) > 0.0 && e->ConsumerPower( "GPS PREAMP ELECT LC" ) > 0.0 );
+	// the switch in the middle (OFF): nothing; the receiver 1 off, the receiver 2 on
+	s.Set( A13_GPS, A13_PRE_UC_MNC, false );
+	s.Set( A13_GPS, A13_RCV_ON, false );
+	s.Set( A13_GPS, A13_RCV_ON + 1, true );
+	s.Run( 1.0 );
+	CHECK( e->ConsumerPower( "GPS PREAMP ELECT UC" ) == 0.0 && e->ConsumerPower( "GPS RCVR/PROC ASY 1" ) == 0.0 );
+	CHECK( std::fabs( e->ConsumerPower( "GPS RCVR/PROC ASY 2" ) - 80.0 ) < 1e-6 );
+}
+
+// the circulation pump gets the bus that its switch of the panel A12 selects: up the bus of its own number (MN A, MN B, MN C), down the next one, OFF: none
+static void test_circ_pump_switch_selects_the_bus( void )
+{
+	using vc::aftlines::CircPumpBus;
+	CHECK( (CircPumpBus( 1, true, false ) == 0) && (CircPumpBus( 2, true, false ) == 1) && (CircPumpBus( 3, true, false ) == 2) );
+	CHECK( (CircPumpBus( 1, false, true ) == 1) && (CircPumpBus( 2, false, true ) == 2) && (CircPumpBus( 3, false, true ) == 0) );
+	CHECK( (CircPumpBus( 1, false, false ) == -1) && (CircPumpBus( 2, true, true ) == -1) );
 }
 
 // the displays take power by the flight: the old cockpit has four display units with CRTs (610 W together, 152.5 W each, with the switch of the IDP), the glass cockpit four IDPs (42.6 W) and
@@ -6892,6 +6940,8 @@ static const TestCase TESTS[] = {
 		{"idp_needs_its_switch_and_its_main_bus", test_idp_needs_its_switch_and_its_main_bus},
 		{"mmu_has_its_switch", test_mmu_has_its_switch},
 		{"cockpit_loads_follow_the_flight", test_cockpit_loads_follow_the_flight},
+		{"gps_loads_follow_the_switches_of_a13", test_gps_loads_follow_the_switches_of_a13},
+		{"circ_pump_switch_selects_the_bus", test_circ_pump_switch_selects_the_bus},
 		{"spec1_mmu_assignment_and_overlay_loads", test_spec1_mmu_assignment_and_overlay_loads},
 		{"launch_record_for_the_fdo", test_launch_record_for_the_fdo},
 		{"pid_bumpless_gains_keep_the_integral_output", test_pid_bumpless_gains_keep_the_integral_output},

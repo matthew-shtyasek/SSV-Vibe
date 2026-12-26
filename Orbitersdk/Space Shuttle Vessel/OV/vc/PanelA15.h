@@ -48,6 +48,7 @@ namespace vc
 
 			void DefineVC( void ) override;
 			void RegisterVC( void ) override;
+			void Realize( void ) override;
 	};
 }
 

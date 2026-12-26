@@ -323,7 +323,6 @@ Date         Developer
 #include "vc/PanelA13_102.h"
 #include "vc/PanelA15.h"
 #include "vc/PanelA15_EDO.h"
-#include "vc/PanelAftStatic.h"
 #include "vc/PanelA8A2.h"
 #include "vc/PanelA7U.h"
 #include "vc/PanelR1.h"

@@ -1,4 +1,5 @@
 #include "PanelA11_102.h"
+#include "AftWallLines.h"
 #include "StandardSwitch.h"
 #include "../Atlantis.h"
 #include "../ParameterValues.h"
@@ -20,15 +21,18 @@ namespace vc
 		pCryoTank45HeatersO2TK4->SetLabel( 0, "ON" );
 		pCryoTank45HeatersO2TK4->SetLabel( 1, "OFF" );
 		pCryoTank45HeatersO2TK4->SetLabel( 2, "AUTO" );
+		pCryoTank45HeatersO2TK4->SetInitialPosition( 2 );
 		Add( pCryoTank45HeatersO2TK5 = new StdSwitch3( _sts, "CRYO TANK 4/5 HEATERS O2 TK5" ) );
 		pCryoTank45HeatersO2TK5->SetLabel( 0, "ON" );
 		pCryoTank45HeatersO2TK5->SetLabel( 1, "OFF" );
 		pCryoTank45HeatersO2TK5->SetLabel( 2, "AUTO" );
+		pCryoTank45HeatersO2TK5->SetInitialPosition( 2 );
 		Add( pCryoTank45HeatersO2TK45ResetTest = new StdSwitch3( _sts, "CRYO TANK 4/5 HEATERS O2 TK4/5 RESET TEST" ) );
 		Add( pCryoTank45HeatersH2TK45A = new StdSwitch3( _sts, "CRYO TANK 4/5 HEATERS H2 TK4/5A" ) );
 		pCryoTank45HeatersH2TK45A->SetLabel( 0, "ON" );
 		pCryoTank45HeatersH2TK45A->SetLabel( 1, "OFF" );
 		pCryoTank45HeatersH2TK45A->SetLabel( 2, "AUTO" );
+		pCryoTank45HeatersH2TK45A->SetInitialPosition( 2 );
 		Add( pCryoTank45HeatersH2TK45B = new StdSwitch3( _sts, "CRYO TANK 4/5 HEATERS H2 TK4/5B" ) );
 		pCryoTank45HeatersH2TK45B->SetLabel( 0, "ON" );
 		pCryoTank45HeatersH2TK45B->SetLabel( 1, "OFF" );
@@ -117,9 +121,22 @@ namespace vc
 
 	void PanelA11_102::Realize( void )
 	{
-		AtlantisPanel::Realize();
+		using namespace aftlines;
+		discsignals::DiscreteBundle* p = STS()->BundleManager()->CreateBundle( A11_CRYO, 16 );
+		pCryoTank45HeatersO2TK4->ConnectPort( 2, p, A11_TK4_AUTO );
+		pCryoTank45HeatersO2TK4->ConnectPort( 0, p, A11_TK4_ON );
+		pCryoTank45HeatersO2TK5->ConnectPort( 2, p, A11_TK5_AUTO );
+		pCryoTank45HeatersO2TK5->ConnectPort( 0, p, A11_TK5_ON );
+		pCryoTank45HeatersO2TK45ResetTest->ConnectPort( 2, p, A11_RESET );
+		pCryoTank45HeatersO2TK45ResetTest->ConnectPort( 0, p, A11_TEST );
+		pCryoTank45HeatersH2TK45A->ConnectPort( 2, p, A11_H2A_AUTO );
+		pCryoTank45HeatersH2TK45A->ConnectPort( 0, p, A11_H2A_ON );
+		pCryoTank45HeatersH2TK45B->ConnectPort( 2, p, A11_H2B_AUTO );
+		pCryoTank45HeatersH2TK45B->ConnectPort( 0, p, A11_H2B_ON );
+		pMSCommCCUPwr->ConnectPort( 1, p, A11_MS_CCU_ON );
+		pDCUtilityPower->ConnectPort( 1, p, A11_MS_MNC_ON );
 
-		// TODO
+		AtlantisPanel::Realize();
 		return;
 	}
 }

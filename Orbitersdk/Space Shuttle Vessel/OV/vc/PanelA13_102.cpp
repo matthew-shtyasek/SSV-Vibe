@@ -1,4 +1,5 @@
 #include "PanelA13_102.h"
+#include "AftWallLines.h"
 #include "StandardSwitch.h"
 #include "ThumbWheel.h"
 #include "RotarySwitchPotentiometer.h"
@@ -55,6 +56,7 @@ namespace vc
 		pOS_AUDIO_SPKR_PWR->SetLabel( 0, "OFF" );
 		pOS_AUDIO_SPKR_PWR->SetLabel( 1, "SPKR" );
 		pOS_AUDIO_SPKR_PWR->SetLabel( 2, "SPKR/MIC" );
+		pOS_AUDIO_SPKR_PWR->SetInitialPosition( 0 );
 
 		Add( pOS_AUDIO_VOX_SENSE = new RotarySwitchPotentiometer( _sts, "OS AUDIO VOX SENSE" ) );
 		Add( pOS_AUDIO_MASTER_SPEAKER_VOLUME = new RotarySwitchPotentiometer( _sts, "OS AUDIO MASTER SPEAKER VOLUME" ) );
@@ -191,9 +193,12 @@ namespace vc
 
 	void PanelA13_102::Realize( void )
 	{
-		AtlantisPanel::Realize();
+		using namespace aftlines;
+		discsignals::DiscreteBundle* pGps = STS()->BundleManager()->CreateBundle( A13_GPS, 16 );
+		pOS_AUDIO_SPKR_PWR->ConnectPort( 2, pGps, A13_SPKR_MIC );
+		pOS_AUDIO_SPKR_PWR->ConnectPort( 1, pGps, A13_SPKR );
 
-		// TODO
+		AtlantisPanel::Realize();
 		return;
 	}
 }

@@ -1,4 +1,5 @@
 #include "PanelA13.h"
+#include "AftWallLines.h"
 #include "StandardSwitch.h"
 #include "RotarySwitchPotentiometer.h"
 #include "../Atlantis.h"
@@ -22,11 +23,13 @@ namespace vc
 		pGPS_PRE_AMP_LC->SetLabel( 0, "MN A" );
 		pGPS_PRE_AMP_LC->SetLabel( 1, "OFF" );
 		pGPS_PRE_AMP_LC->SetLabel( 2, "MN C" );
+		pGPS_PRE_AMP_LC->SetInitialPosition( 2 );
 
 		Add( pGPS_PRE_AMP_UC = new StdSwitch3( _sts, "GPS PRE AMP UC" ) );
 		pGPS_PRE_AMP_UC->SetLabel( 0, "MN C" );
 		pGPS_PRE_AMP_UC->SetLabel( 1, "OFF" );
 		pGPS_PRE_AMP_UC->SetLabel( 2, "MN A" );
+		pGPS_PRE_AMP_UC->SetInitialPosition( 2 );
 
 		if (ov == "Challenger")
 		{
@@ -74,6 +77,7 @@ namespace vc
 		pOS_AUDIO_SPKR_PWR->SetLabel( 0, "OFF" );
 		pOS_AUDIO_SPKR_PWR->SetLabel( 1, "SPKR" );
 		pOS_AUDIO_SPKR_PWR->SetLabel( 2, "SPKR/MIC" );
+		pOS_AUDIO_SPKR_PWR->SetInitialPosition( 0 );
 
 		Add( pOS_AUDIO_MASTER_SPEAKER_VOLUME = new RotarySwitchPotentiometer( _sts, "OS AUDIO MASTER SPEAKER VOLUME" ) );
 		return;
@@ -150,9 +154,22 @@ namespace vc
 
 	void PanelA13::Realize( void )
 	{
-		AtlantisPanel::Realize();
+		using namespace aftlines;
+		discsignals::DiscreteBundle* pGps = STS()->BundleManager()->CreateBundle( A13_GPS, 16 );
+		pGPS_PRE_AMP_UC->ConnectPort( 2, pGps, A13_PRE_UC_MNA );
+		pGPS_PRE_AMP_UC->ConnectPort( 0, pGps, A13_PRE_UC_MNC );
+		pGPS_PRE_AMP_LC->ConnectPort( 2, pGps, A13_PRE_LC_MNC );
+		pGPS_PRE_AMP_LC->ConnectPort( 0, pGps, A13_PRE_LC_MNA );
+		pS14->ConnectPort( 1, pGps, A13_RCV_ON );
+		pS15->ConnectPort( 1, pGps, A13_RCV_ON + 1 );
+		pS16->ConnectPort( 2, pGps, A13_MODE_RUN );
+		pS16->ConnectPort( 0, pGps, A13_MODE_DUMP );
+		pS17->ConnectPort( 2, pGps, A13_MODE_RUN + 2 );
+		pS17->ConnectPort( 0, pGps, A13_MODE_DUMP + 2 );
+		pOS_AUDIO_SPKR_PWR->ConnectPort( 2, pGps, A13_SPKR_MIC );
+		pOS_AUDIO_SPKR_PWR->ConnectPort( 1, pGps, A13_SPKR );
 
-		// TODO
+		AtlantisPanel::Realize();
 		return;
 	}
 

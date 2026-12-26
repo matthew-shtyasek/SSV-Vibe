@@ -163,7 +163,7 @@ void WSB::OnPreStep(double simt, double simdt, double mjd)
 	in.circFactor = circFactor;
 	in.circMaxRun = (usID == 1) ? hydmodel::CIRC_MAX_RUN_SYS1 : hydmodel::CIRC_MAX_RUN;
 	in.circAllowed = (gpcCircOwner == 0) || (gpcCircOwner == usID);// the software starts only one pump at a time
-	in.heater = in.powered && (ControllerA.IsSet() || ControllerB.IsSet());
+	in.heater = (in.powered && (ControllerA.IsSet() || ControllerB.IsSet())) || lineHeaters;
 	in.env = hydmodel::EnvironmentTemperature( InShadow() );
 
 	// tolerances of the parts of this system and noise of the spray (options of the realism page)

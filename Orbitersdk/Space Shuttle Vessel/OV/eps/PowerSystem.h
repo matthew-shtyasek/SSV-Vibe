@@ -59,6 +59,8 @@ namespace eps
 		/** The power [W] that the consumer of that name takes now from its bus (0 when it is off or dropped out); for the tests. */
 		double ConsumerPower( const std::string& name ) const;
 	void SetCCTVMonitorDemand( unsigned int monitor, bool switchedOn, double brightness );
+		/** The bus (epsmodel::Node) that the consumer of that name is on now (-1: no consumer of that name); for the tests. */
+		int ConsumerBus( const std::string& name ) const;
 		/** Voltage of a bus [V] (epsmodel::Node). */
 		double BusVoltage( int node ) const {return model.volt[node];}
 		bool ReacOpen( int cell ) const {return reacO2[cell].IsSet() && reacH2[cell].IsSet();}
@@ -83,7 +85,7 @@ namespace eps
 		void FailFuelCell( int cell, int fault );
 
 	private:
-		enum LoadKind {LK_FIXED = 0, LK_APU, LK_MDM, LK_CIRC, LK_GPC, LK_ITEM, LK_PHASE, LK_FC_HEATER, LK_CCTV, LK_MMU, LK_IDP, LK_MDU};
+		enum LoadKind {LK_FIXED = 0, LK_APU, LK_MDM, LK_CIRC, LK_GPC, LK_ITEM, LK_PHASE, LK_FC_HEATER, LK_CCTV, LK_MMU, LK_IDP, LK_MDU, LK_GPS};
 
 		struct Consumer
 		{
@@ -116,6 +118,8 @@ namespace eps
 		discsignals::DiscOutPort essLost[3];// the same for the essential buses 1BC, 2CA, 3AB (lines 3 to 5 of EPS_MAIN_LOST: the GPCs read them, they control the RPCs of the GPCs)
 		epsmodel::SupplyState essSupply[3];
 		void UpdateSupplies( double simt, double simdt );
+		/** The main bus (0 to 2) of the circulation pump 1 to 3 by the switch of the panel A12; -1 = OFF. */
+		int CircBus( int pump ) const;
 		double acItemW[3];// [W] the AC equipment of the items that is on, by AC bus
 		static constexpr int MDM_COUNT = 17;// the MDMs of the vehicle (dps::SimpleMDM_*): each takes its power from two power inputs
 		dps::SimpleMDM* mdm[MDM_COUNT] = {};// found at the first step (all the subsystems are made then)
@@ -128,6 +132,10 @@ namespace eps
 		discsignals::DiscInPort mduBreaker[11];// the breakers of the MDUs (panel R14, bundle R14_MDU_CB, the line is the number of the MDU)
 		bool glassCockpit = false;// the flight has the glass cockpit (the loads of the displays are those of the IDPs and the MDUs)
 		discsignals::DiscInPort mmuPower[2];// the switches MMU 1 and MMU 2 (panels O14 and O15, bundle MMU_POWER)
+		discsignals::DiscInPort circPanel;// the panel A12 is there (without it every pump is on its own bus)
+		discsignals::DiscInPort circUp[3], circDown[3];// IDC CIRC PUMP POWER 1 to 3 of the panel A12 (bundle A12_CIRC_PUMPS): up = the main bus of the same number, down = the next one, none = OFF
+		discsignals::DiscInPort gpsLine[12];// the switches of the GPS on the panel A13 (bundle A13_GPS, vc::aftlines)
+		discsignals::DiscInPort apuHeater[6];// APU HEATER TANK/FUEL LINE/H2O SYS 1A, 1B, 2A, 2B, 3A, 3B of the panel A12 on AUTO (bundle A12_APU_HEATERS)
 		discsignals::DiscInPort gpcSleep[5];// the GPC is in sleep mode (HALT for 4.5 minutes; set by the computer hardware on the bundle of the GPC)
 		bool first;
 		double twoCellOverTime = 0.0;// [s] that the load has been over the limit of two cells with a cell lost

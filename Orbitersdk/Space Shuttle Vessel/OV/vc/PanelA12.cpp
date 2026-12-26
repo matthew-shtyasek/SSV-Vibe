@@ -1,4 +1,5 @@
 #include "PanelA12.h"
+#include "AftWallLines.h"
 #include "StandardSwitch.h"
 #include "Talkback.h"
 #include "StandardSwitchCover.h"
@@ -26,35 +27,42 @@ namespace vc
 		pAPU_HEATER_GAS_GEN_FUEL_PUMP_1->SetLabel( 0, "B AUTO" );
 		pAPU_HEATER_GAS_GEN_FUEL_PUMP_1->SetLabel( 1, "OFF" );
 		pAPU_HEATER_GAS_GEN_FUEL_PUMP_1->SetLabel( 2, "A AUTO" );
+		pAPU_HEATER_GAS_GEN_FUEL_PUMP_1->SetInitialPosition( 2 );
 
 		Add( pAPU_HEATER_GAS_GEN_FUEL_PUMP_2 = new StdSwitch3( _sts, "APU HEATER GAS GEN/FUEL PUMP 2" ) );
 		pAPU_HEATER_GAS_GEN_FUEL_PUMP_2->SetLabel( 0, "B AUTO" );
 		pAPU_HEATER_GAS_GEN_FUEL_PUMP_2->SetLabel( 1, "OFF" );
 		pAPU_HEATER_GAS_GEN_FUEL_PUMP_2->SetLabel( 2, "A AUTO" );
+		pAPU_HEATER_GAS_GEN_FUEL_PUMP_2->SetInitialPosition( 2 );
 
 		Add( pAPU_HEATER_GAS_GEN_FUEL_PUMP_3 = new StdSwitch3( _sts, "APU HEATER GAS GEN/FUEL PUMP 3" ) );
 		pAPU_HEATER_GAS_GEN_FUEL_PUMP_3->SetLabel( 0, "B AUTO" );
 		pAPU_HEATER_GAS_GEN_FUEL_PUMP_3->SetLabel( 1, "OFF" );
 		pAPU_HEATER_GAS_GEN_FUEL_PUMP_3->SetLabel( 2, "A AUTO" );
+		pAPU_HEATER_GAS_GEN_FUEL_PUMP_3->SetInitialPosition( 2 );
 
 		Add( pAPU_HEATER_LUBE_OIL_LINE_1 = new StdSwitch3( _sts, "APU HEATER LUBE OIL LINE 1" ) );
 		pAPU_HEATER_LUBE_OIL_LINE_1->SetLabel( 0, "B AUTO" );
 		pAPU_HEATER_LUBE_OIL_LINE_1->SetLabel( 1, "OFF" );
 		pAPU_HEATER_LUBE_OIL_LINE_1->SetLabel( 2, "A AUTO" );
+		pAPU_HEATER_LUBE_OIL_LINE_1->SetInitialPosition( 2 );
 
 		Add( pAPU_HEATER_LUBE_OIL_LINE_2 = new StdSwitch3( _sts, "APU HEATER LUBE OIL LINE 2" ) );
 		pAPU_HEATER_LUBE_OIL_LINE_2->SetLabel( 0, "B AUTO" );
 		pAPU_HEATER_LUBE_OIL_LINE_2->SetLabel( 1, "OFF" );
 		pAPU_HEATER_LUBE_OIL_LINE_2->SetLabel( 2, "A AUTO" );
+		pAPU_HEATER_LUBE_OIL_LINE_2->SetInitialPosition( 2 );
 
 		Add( pAPU_HEATER_LUBE_OIL_LINE_3 = new StdSwitch3( _sts, "APU HEATER LUBE OIL LINE 3" ) );
 		pAPU_HEATER_LUBE_OIL_LINE_3->SetLabel( 0, "B AUTO" );
 		pAPU_HEATER_LUBE_OIL_LINE_3->SetLabel( 1, "OFF" );
 		pAPU_HEATER_LUBE_OIL_LINE_3->SetLabel( 2, "A AUTO" );
+		pAPU_HEATER_LUBE_OIL_LINE_3->SetInitialPosition( 2 );
 
 		Add( pAPU_HEATER_TANK_FUEL_LINE_H2O_SYS_1A = new StdSwitch2( _sts, "APU HEATER TANK/FUEL LINE/H2O SYS 1A" ) );
 		pAPU_HEATER_TANK_FUEL_LINE_H2O_SYS_1A->SetLabel( 0, "OFF" );
 		pAPU_HEATER_TANK_FUEL_LINE_H2O_SYS_1A->SetLabel( 1, "AUTO" );
+		pAPU_HEATER_TANK_FUEL_LINE_H2O_SYS_1A->SetInitialPosition( 1 );
 
 		Add( pAPU_HEATER_TANK_FUEL_LINE_H2O_SYS_1B = new StdSwitch2( _sts, "APU HEATER TANK/FUEL LINE/H2O SYS 1B" ) );
 		pAPU_HEATER_TANK_FUEL_LINE_H2O_SYS_1B->SetLabel( 0, "OFF" );
@@ -63,6 +71,7 @@ namespace vc
 		Add( pAPU_HEATER_TANK_FUEL_LINE_H2O_SYS_2A = new StdSwitch2( _sts, "APU HEATER TANK/FUEL LINE/H2O SYS 2A" ) );
 		pAPU_HEATER_TANK_FUEL_LINE_H2O_SYS_2A->SetLabel( 0, "OFF" );
 		pAPU_HEATER_TANK_FUEL_LINE_H2O_SYS_2A->SetLabel( 1, "AUTO" );
+		pAPU_HEATER_TANK_FUEL_LINE_H2O_SYS_2A->SetInitialPosition( 1 );
 
 		Add( pAPU_HEATER_TANK_FUEL_LINE_H2O_SYS_2B = new StdSwitch2( _sts, "APU HEATER TANK/FUEL LINE/H2O SYS 2B" ) );
 		pAPU_HEATER_TANK_FUEL_LINE_H2O_SYS_2B->SetLabel( 0, "OFF" );
@@ -71,6 +80,7 @@ namespace vc
 		Add( pAPU_HEATER_TANK_FUEL_LINE_H2O_SYS_3A = new StdSwitch2( _sts, "APU HEATER TANK/FUEL LINE/H2O SYS 3A" ) );
 		pAPU_HEATER_TANK_FUEL_LINE_H2O_SYS_3A->SetLabel( 0, "OFF" );
 		pAPU_HEATER_TANK_FUEL_LINE_H2O_SYS_3A->SetLabel( 1, "AUTO" );
+		pAPU_HEATER_TANK_FUEL_LINE_H2O_SYS_3A->SetInitialPosition( 1 );
 
 		Add( pAPU_HEATER_TANK_FUEL_LINE_H2O_SYS_3B = new StdSwitch2( _sts, "APU HEATER TANK/FUEL LINE/H2O SYS 3B" ) );
 		pAPU_HEATER_TANK_FUEL_LINE_H2O_SYS_3B->SetLabel( 0, "OFF" );
@@ -79,6 +89,7 @@ namespace vc
 		Add( pHYDRAULIC_HEATER_RUDDER_SPD_BK_A = new StdSwitch2( _sts, "HYDRAULIC HEATER RUDDER SPD BK A" ) );
 		pHYDRAULIC_HEATER_RUDDER_SPD_BK_A->SetLabel( 0, "OFF" );
 		pHYDRAULIC_HEATER_RUDDER_SPD_BK_A->SetLabel( 1, "AUTO" );
+		pHYDRAULIC_HEATER_RUDDER_SPD_BK_A->SetInitialPosition( 1 );
 
 		Add( pHYDRAULIC_HEATER_RUDDER_SPD_BK_B = new StdSwitch2( _sts, "HYDRAULIC HEATER RUDDER SPD BK B" ) );
 		pHYDRAULIC_HEATER_RUDDER_SPD_BK_B->SetLabel( 0, "OFF" );
@@ -87,6 +98,7 @@ namespace vc
 		Add( pHYDRAULIC_HEATER_BODY_FLAP_A = new StdSwitch2( _sts, "HYDRAULIC HEATER BODY FLAP A" ) );
 		pHYDRAULIC_HEATER_BODY_FLAP_A->SetLabel( 0, "OFF" );
 		pHYDRAULIC_HEATER_BODY_FLAP_A->SetLabel( 1, "AUTO" );
+		pHYDRAULIC_HEATER_BODY_FLAP_A->SetInitialPosition( 1 );
 
 		Add( pHYDRAULIC_HEATER_BODY_FLAP_B = new StdSwitch2( _sts, "HYDRAULIC HEATER BODY FLAP B" ) );
 		pHYDRAULIC_HEATER_BODY_FLAP_B->SetLabel( 0, "OFF" );
@@ -95,6 +107,7 @@ namespace vc
 		Add( pHYDRAULIC_HEATER_ELEVON_A = new StdSwitch2( _sts, "HYDRAULIC HEATER ELEVON A" ) );
 		pHYDRAULIC_HEATER_ELEVON_A->SetLabel( 0, "OFF" );
 		pHYDRAULIC_HEATER_ELEVON_A->SetLabel( 1, "AUTO" );
+		pHYDRAULIC_HEATER_ELEVON_A->SetInitialPosition( 1 );
 
 		Add( pHYDRAULIC_HEATER_ELEVON_B = new StdSwitch2( _sts, "HYDRAULIC HEATER ELEVON B" ) );
 		pHYDRAULIC_HEATER_ELEVON_B->SetLabel( 0, "OFF" );
@@ -103,6 +116,7 @@ namespace vc
 		Add( pHYDRAULIC_HEATER_AFT_FUSELAGE_A = new StdSwitch2( _sts, "HYDRAULIC HEATER AFT FUSELAGE A" ) );
 		pHYDRAULIC_HEATER_AFT_FUSELAGE_A->SetLabel( 0, "OFF" );
 		pHYDRAULIC_HEATER_AFT_FUSELAGE_A->SetLabel( 1, "AUTO" );
+		pHYDRAULIC_HEATER_AFT_FUSELAGE_A->SetInitialPosition( 1 );
 
 		Add( pHYDRAULIC_HEATER_AFT_FUSELAGE_B = new StdSwitch2( _sts, "HYDRAULIC HEATER AFT FUSELAGE B" ) );
 		pHYDRAULIC_HEATER_AFT_FUSELAGE_B->SetLabel( 0, "OFF" );
@@ -111,16 +125,21 @@ namespace vc
 		Add( pHYD_CIRC_PUMP_POWER_1 = new StdSwitch2( _sts, "HYD CIRC PUMP POWER 1" ) );
 		pHYD_CIRC_PUMP_POWER_1->SetLabel( 0, "MN B" );
 		pHYD_CIRC_PUMP_POWER_1->SetLabel( 1, "MN A" );
+		pHYD_CIRC_PUMP_POWER_1->SetInitialPosition( 1 );
 
 		Add( pHYD_CIRC_PUMP_POWER_2 = new StdSwitch2( _sts, "HYD CIRC PUMP POWER 2" ) );
 		pHYD_CIRC_PUMP_POWER_2->SetLabel( 0, "MN C" );
 		pHYD_CIRC_PUMP_POWER_2->SetLabel( 1, "MN B" );
+		pHYD_CIRC_PUMP_POWER_2->SetInitialPosition( 1 );
 
 		Add( pHYD_CIRC_PUMP_POWER_3 = new StdSwitch2( _sts, "HYD CIRC PUMP POWER 3" ) );
 		pHYD_CIRC_PUMP_POWER_3->SetLabel( 0, "MN A" );
 		pHYD_CIRC_PUMP_POWER_3->SetLabel( 1, "MN C" );
+		pHYD_CIRC_PUMP_POWER_3->SetInitialPosition( 1 );
 
 		Add( pLG_ARM_DN_RESET = new LockableLever2( _sts, "LG ARM/DN RESET" ) );
+		pLG_ARM_DN_RESET->SetLabel( 0, "NORMAL" );
+		pLG_ARM_DN_RESET->SetLabel( 1, "RESET" );
 
 		Add( pFC_3_STRUCT_RTN_TB = new StandardTalkback2( _sts, "FC 3 STRUCT RTN TB" ) );
 
@@ -343,9 +362,61 @@ namespace vc
 
 	void PanelA12::Realize( void )
 	{
-		AtlantisPanel::Realize();
+		using namespace aftlines;
+		discsignals::DiscreteBundle* pApu = STS()->BundleManager()->CreateBundle( A12_APU_HEATERS, 16 );
+		discsignals::DiscreteBundle* pLine = STS()->BundleManager()->CreateBundle( A12_LINE_HEATERS, 16 );
+		discsignals::DiscreteBundle* pCirc = STS()->BundleManager()->CreateBundle( A12_CIRC_PUMPS, 16 );
 
-		// TODO
+		pAPU_HEATER_TANK_FUEL_LINE_H2O_SYS_1A->ConnectPort( 1, pApu, A12_TANK_AUTO );
+		pAPU_HEATER_TANK_FUEL_LINE_H2O_SYS_1B->ConnectPort( 1, pApu, A12_TANK_AUTO + 1 );
+		pAPU_HEATER_TANK_FUEL_LINE_H2O_SYS_2A->ConnectPort( 1, pApu, A12_TANK_AUTO + 2 );
+		pAPU_HEATER_TANK_FUEL_LINE_H2O_SYS_2B->ConnectPort( 1, pApu, A12_TANK_AUTO + 3 );
+		pAPU_HEATER_TANK_FUEL_LINE_H2O_SYS_3A->ConnectPort( 1, pApu, A12_TANK_AUTO + 4 );
+		pAPU_HEATER_TANK_FUEL_LINE_H2O_SYS_3B->ConnectPort( 1, pApu, A12_TANK_AUTO + 5 );
+
+		pAPU_HEATER_GAS_GEN_FUEL_PUMP_1->ConnectPort( 2, pApu, A12_GAS_GEN_AUTO );
+		pAPU_HEATER_GAS_GEN_FUEL_PUMP_1->ConnectPort( 0, pApu, A12_GAS_GEN_AUTO + 1 );
+		pAPU_HEATER_GAS_GEN_FUEL_PUMP_2->ConnectPort( 2, pApu, A12_GAS_GEN_AUTO + 2 );
+		pAPU_HEATER_GAS_GEN_FUEL_PUMP_2->ConnectPort( 0, pApu, A12_GAS_GEN_AUTO + 3 );
+		pAPU_HEATER_GAS_GEN_FUEL_PUMP_3->ConnectPort( 2, pApu, A12_GAS_GEN_AUTO + 4 );
+		pAPU_HEATER_GAS_GEN_FUEL_PUMP_3->ConnectPort( 0, pApu, A12_GAS_GEN_AUTO + 5 );
+
+		pAPU_HEATER_LUBE_OIL_LINE_1->ConnectPort( 2, pLine, A12_LUBE_AUTO );
+		pAPU_HEATER_LUBE_OIL_LINE_1->ConnectPort( 0, pLine, A12_LUBE_AUTO + 1 );
+		pAPU_HEATER_LUBE_OIL_LINE_2->ConnectPort( 2, pLine, A12_LUBE_AUTO + 2 );
+		pAPU_HEATER_LUBE_OIL_LINE_2->ConnectPort( 0, pLine, A12_LUBE_AUTO + 3 );
+		pAPU_HEATER_LUBE_OIL_LINE_3->ConnectPort( 2, pLine, A12_LUBE_AUTO + 4 );
+		pAPU_HEATER_LUBE_OIL_LINE_3->ConnectPort( 0, pLine, A12_LUBE_AUTO + 5 );
+
+		pHYDRAULIC_HEATER_RUDDER_SPD_BK_A->ConnectPort( 1, pLine, A12_HYD_HEATER_AUTO );
+		pHYDRAULIC_HEATER_RUDDER_SPD_BK_B->ConnectPort( 1, pLine, A12_HYD_HEATER_AUTO + 1 );
+		pHYDRAULIC_HEATER_BODY_FLAP_A->ConnectPort( 1, pLine, A12_HYD_HEATER_AUTO + 2 );
+		pHYDRAULIC_HEATER_BODY_FLAP_B->ConnectPort( 1, pLine, A12_HYD_HEATER_AUTO + 3 );
+		pHYDRAULIC_HEATER_ELEVON_A->ConnectPort( 1, pLine, A12_HYD_HEATER_AUTO + 4 );
+		pHYDRAULIC_HEATER_ELEVON_B->ConnectPort( 1, pLine, A12_HYD_HEATER_AUTO + 5 );
+		pHYDRAULIC_HEATER_AFT_FUSELAGE_A->ConnectPort( 1, pLine, A12_HYD_HEATER_AUTO + 6 );
+		pHYDRAULIC_HEATER_AFT_FUSELAGE_B->ConnectPort( 1, pLine, A12_HYD_HEATER_AUTO + 7 );
+
+		pHYD_CIRC_PUMP_POWER_1->ConnectPort( 1, pCirc, A12_CIRC_UP );
+		pHYD_CIRC_PUMP_POWER_1->ConnectPort( 0, pCirc, A12_CIRC_DOWN );
+		pHYD_CIRC_PUMP_POWER_2->ConnectPort( 1, pCirc, A12_CIRC_UP + 2 );
+		pHYD_CIRC_PUMP_POWER_2->ConnectPort( 0, pCirc, A12_CIRC_DOWN + 2 );
+		pHYD_CIRC_PUMP_POWER_3->ConnectPort( 1, pCirc, A12_CIRC_UP + 4 );
+		pHYD_CIRC_PUMP_POWER_3->ConnectPort( 0, pCirc, A12_CIRC_DOWN + 4 );
+		present.Connect( pCirc, A12_CIRC_PANEL );
+		present.SetLine();
+
+		pLG_ARM_DN_RESET->ConnectPort( 1, STS()->BundleManager()->CreateBundle( "LANDING_GEAR", 16 ), 4 );
+
+		if (OV102)
+		{
+			discsignals::DiscreteBundle* pGps = STS()->BundleManager()->CreateBundle( A13_GPS, 16 );
+			pGPS_POWER->ConnectPort( 1, pGps, A13_RCV_ON );
+			pGPS_PRE_AMP_UPPER->ConnectPort( 1, pGps, A13_PRE_UC_MNA );
+			pGPS_PRE_AMP_LOWER->ConnectPort( 1, pGps, A13_PRE_LC_MNC );
+		}
+
+		AtlantisPanel::Realize();
 		return;
 	}
 

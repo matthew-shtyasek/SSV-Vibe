@@ -1,4 +1,5 @@
 #include "PanelA11_104_EDO.h"
+#include "AftWallLines.h"
 #include "CircuitBreaker.h"
 #include "StandardSwitch.h"
 #include "../Atlantis.h"
@@ -21,6 +22,7 @@ namespace vc
 		pCryoTank4HeatersO2A->SetLabel( 0, "ON" );
 		pCryoTank4HeatersO2A->SetLabel( 1, "OFF" );
 		pCryoTank4HeatersO2A->SetLabel( 2, "AUTO" );
+		pCryoTank4HeatersO2A->SetInitialPosition( 2 );
 		Add( pCryoTank4HeatersO2B = new StdSwitch3( _sts, "CRYO TANK 4 HEATERS O2 B" ) );
 		pCryoTank4HeatersO2B->SetLabel( 0, "ON" );
 		pCryoTank4HeatersO2B->SetLabel( 1, "OFF" );
@@ -30,6 +32,7 @@ namespace vc
 		pCryoTank4HeatersH2A->SetLabel( 0, "ON" );
 		pCryoTank4HeatersH2A->SetLabel( 1, "OFF" );
 		pCryoTank4HeatersH2A->SetLabel( 2, "AUTO" );
+		pCryoTank4HeatersH2A->SetInitialPosition( 2 );
 		Add( pCryoTank4HeatersH2B = new StdSwitch3( _sts, "CRYO TANK 4 HEATERS H2 B" ) );
 		pCryoTank4HeatersH2B->SetLabel( 0, "ON" );
 		pCryoTank4HeatersH2B->SetLabel( 1, "OFF" );
@@ -247,9 +250,22 @@ namespace vc
 
 	void PanelA11_104_EDO::Realize( void )
 	{
-		AtlantisPanel::Realize();
+		using namespace aftlines;
+		discsignals::DiscreteBundle* p = STS()->BundleManager()->CreateBundle( A11_CRYO, 16 );
+		pCryoTank4HeatersO2A->ConnectPort( 2, p, A11_TK4_AUTO );
+		pCryoTank4HeatersO2A->ConnectPort( 0, p, A11_TK4_ON );
+		pCryoTank4HeatersO2B->ConnectPort( 2, p, A11_TK5_AUTO );
+		pCryoTank4HeatersO2B->ConnectPort( 0, p, A11_TK5_ON );
+		pCryoTank4HeatersO2ResetTest->ConnectPort( 2, p, A11_RESET );
+		pCryoTank4HeatersO2ResetTest->ConnectPort( 0, p, A11_TEST );
+		pCryoTank4HeatersH2A->ConnectPort( 2, p, A11_H2A_AUTO );
+		pCryoTank4HeatersH2A->ConnectPort( 0, p, A11_H2A_ON );
+		pCryoTank4HeatersH2B->ConnectPort( 2, p, A11_H2B_AUTO );
+		pCryoTank4HeatersH2B->ConnectPort( 0, p, A11_H2B_ON );
+		pMSCommCCUPwr->ConnectPort( 1, p, A11_MS_CCU_ON );
+		pDCUtilityPower->ConnectPort( 1, p, A11_MS_MNC_ON );
 
-		// TODO
+		AtlantisPanel::Realize();
 		return;
 	}
 }

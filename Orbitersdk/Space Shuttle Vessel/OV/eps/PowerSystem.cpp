@@ -12,6 +12,7 @@
 #include "../GPCPower.h"
 #include "../DisplayPower.h"
 #include "../dps/SimpleMDM.h"
+#include "../vc/AftWallLines.h"
 #include <OrbiterAPI.h>
 #include <algorithm>
 #include <cmath>
@@ -58,6 +59,8 @@ namespace eps
 		inline constexpr double MDM_MAX_W = 80.0;// each MDM takes less than this (COM 2.6); the power of each is a constant of its class (JSC-12561), the load is sized by this
 		inline constexpr const char* MDM_IDS[] = {"FF1", "FF2", "FF3", "FF4", "FA1", "FA2", "FA3", "FA4", "OF1", "OF2", "OF3", "OF4", "OA1", "OA2", "OA3", "PF1", "PF2"};// the MDMs: the subsystems SimpleMDM_<id>
 		inline constexpr double MMU_W = 83.0;// each, COM 2.6: two units on MNA and MNB
+		inline constexpr double GPS_RCVR_W = 80.0;// each GPS receiver/processor, JSC-12561 (items 02500100 and 02500200): on from the power transfer to the end of the mission
+		inline constexpr double GPS_PREAMP_W = 2.0;// each preamplifier (item 02510300 and 02510400)
 		inline constexpr double CIRC_PUMP_W = 2400.0;// each hydraulic circulation pump, COM 2.1
 		inline constexpr double ESSENTIAL_W = 100.0;// [E] control on each essential bus
 		inline constexpr double APU_W = 250.0;// [E] controller, fuel pump and heaters of a running APU
@@ -240,6 +243,11 @@ namespace eps
 			}
 		add( "MMU 1 MNA", N_MNA, loads::MMU_W, 0.0, LK_MMU, 0 );
 		add( "MMU 2 MNB", N_MNB, loads::MMU_W, 0.0, LK_MMU, 1 );
+		// the GPS (panel A13): the receivers by their switches on a bus [E] (the baseline does not say which), the preamplifiers on the bus that the switch selects
+		add( "GPS RCVR/PROC ASY 1", N_MNA + vc::aftlines::A13_RCV_BUS[0], loads::GPS_RCVR_W, 0.0, LK_GPS, 0 );
+		add( "GPS RCVR/PROC ASY 2", N_MNA + vc::aftlines::A13_RCV_BUS[1], loads::GPS_RCVR_W, 0.0, LK_GPS, 1 );
+		add( "GPS PREAMP ELECT UC", N_MNA, loads::GPS_PREAMP_W, 0.0, LK_GPS, 2 );
+		add( "GPS PREAMP ELECT LC", N_MNC, loads::GPS_PREAMP_W, 0.0, LK_GPS, 3 );
 		// the internal load of the start of a cell (JSC-12770 2.4.12: 6 kW): the startup heaters and the pumps take it from the cell itself, at its terminals, while the stack is heated
 		for (int k = 0; k < 3; k++)
 		{
@@ -301,6 +309,17 @@ namespace eps
 		for (int i = 0; i < displaypower::MDU_COUNT; i++) mduBreaker[i].Connect( pDisplays, static_cast<unsigned short>(i) );
 		discsignals::DiscreteBundle* pMmu = BundleManager()->CreateBundle( "MMU_POWER", 16 );
 		for (int m = 0; m < 2; m++) mmuPower[m].Connect( pMmu, m );
+		discsignals::DiscreteBundle* pCirc = BundleManager()->CreateBundle( vc::aftlines::A12_CIRC_PUMPS, 16 );
+		circPanel.Connect( pCirc, vc::aftlines::A12_CIRC_PANEL );
+		for (int p = 0; p < 3; p++)
+		{
+			circUp[p].Connect( pCirc, vc::aftlines::A12_CIRC_UP + (2 * p) );
+			circDown[p].Connect( pCirc, vc::aftlines::A12_CIRC_DOWN + (2 * p) );
+		}
+		discsignals::DiscreteBundle* pGps = BundleManager()->CreateBundle( vc::aftlines::A13_GPS, 16 );
+		for (int l = 0; l < 12; l++) gpsLine[l].Connect( pGps, l );
+		discsignals::DiscreteBundle* pHeat = BundleManager()->CreateBundle( vc::aftlines::A12_APU_HEATERS, 16 );
+		for (int l = 0; l < 6; l++) apuHeater[l].Connect( pHeat, vc::aftlines::A12_TANK_AUTO + l );
 		discsignals::DiscreteBundle* pCw = BundleManager()->CreateBundle( "EPS_CW", 16 );
 		for (int l = 0; l < 15; l++) cwOut[l].Connect( pCw, l );
 		pCw = BundleManager()->CreateBundle( "F9_SEL1", 16 );
@@ -586,6 +605,19 @@ namespace eps
 		cctvMonitorW[monitor] = switchedOn ? loads::CCTV_NOMINAL_W * (0.5 + 0.5 * b / loads::CCTV_NOMINAL_BRIGHTNESS) : 0.0;
 	}
 
+	int PowerSystem::CircBus( int pump ) const
+	{
+		if (!circPanel.IsSet()) return pump - 1;// no panel A12 (the test stand): the pump is on its own bus
+		return vc::aftlines::CircPumpBus( pump, circUp[pump - 1].IsSet(), circDown[pump - 1].IsSet() );
+	}
+
+	int PowerSystem::ConsumerBus( const std::string& name ) const
+	{
+		for (const Consumer& c : consumers)
+			if (c.name == name) return model.load[c.index].node;
+		return -1;
+	}
+
 	void PowerSystem::UpdateConsumers( void )
 	{
 		BindMdms();
@@ -623,8 +655,11 @@ namespace eps
 					break;
 				case LK_CIRC:
 				{
+					// the pump has the bus that its switch of the panel A12 selects, and none with the switch OFF
 					WSB* w = STS()->GetWSB( c.unit + 1 );
-					l.on = (w != NULL) && w->CirculationPumpRunning();
+					const int bus = CircBus( c.unit + 1 );
+					l.on = (w != NULL) && (bus >= 0) && w->CirculationPumpRunning();
+					if (bus >= 0) l.node = N_MNA + bus;
 					break;
 				}
 				case LK_MDM:
@@ -701,6 +736,22 @@ namespace eps
 					if (l.on) l.power = displaypower::MDU_W;
 					break;
 				}
+				case LK_GPS:
+				{
+					using namespace vc::aftlines;
+					if (c.unit < 2)
+					{
+						l.on = gpsLine[A13_RCV_ON + c.unit].IsSet();
+						break;
+					}
+					// the preamplifier UC: MN A up, MN C down; LC: MN C up, MN A down
+					const bool uc = (c.unit == 2);
+					const bool up = gpsLine[uc ? A13_PRE_UC_MNA : A13_PRE_LC_MNC].IsSet();
+					const bool down = gpsLine[uc ? A13_PRE_UC_MNC : A13_PRE_LC_MNA].IsSet();
+					l.on = (up != down);
+					if (l.on) l.node = N_MNA + (up ? (uc ? 0 : 2) : (uc ? 2 : 0));
+					break;
+				}
 				case LK_MMU:
 				{
 					// the mass memory has power when its switch is on (the node is its main bus, A for MMU 1 and B for MMU 2)
@@ -767,8 +818,13 @@ namespace eps
 		{
 			WSB* w = STS()->GetWSB( s );
 			if (w == NULL) continue;
-			const double v = model.volt[N_MNA + s - 1];
-			w->SetCirculationPower( v >= loads::CIRC_MIN_V, (v >= 28.0) ? 1.0 : (v / 28.0) );
+			const int bus = CircBus( s );
+			const double v = (bus >= 0) ? model.volt[N_MNA + bus] : 0.0;
+			w->SetCirculationPower( (bus >= 0) && (v >= loads::CIRC_MIN_V), (v >= 28.0) ? 1.0 : (v / 28.0) );
+			// the heaters of the water lines of the system (TANK/FUEL LINE/H2O SYS A or B on AUTO) have power from the main bus of the system (A) or the next one (B) [E]
+			const bool heatA = apuHeater[2 * (s - 1)].IsSet() && BusPowered( N_MNA + s - 1 );
+			const bool heatB = apuHeater[(2 * (s - 1)) + 1].IsSet() && BusPowered( N_MNA + (s % 3) );
+			w->SetLineHeaters( heatA || heatB );
 		}
 		int live = 0;
 		for (int k = 0; k < INVERTER_COUNT; k++)
