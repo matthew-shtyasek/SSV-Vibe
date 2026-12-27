@@ -17,6 +17,7 @@
 #include "../../OV/RCSFeed.h"
 #include "../../OV/RCSMath.h"
 #include "../../OV/RMS.h"
+#include "../../OV/ActiveLatchGroup.h"
 #include "../../OV/SSVOptions.h"
 #include "../../OV/WSB.h"
 #include "../../OV/dps/IDP.h"
@@ -201,9 +202,25 @@ unsigned int Atlantis::GetGPCMajorMode() const
 	return fake::MajorMode();
 }
 
+static ActiveLatchGroup* fakeActiveLatchGroups[16] = {};
+static int fakeActiveLatchGroupCount = 0;
+
+void fake::ClearActiveLatchGroups( void )
+{
+	for (int i = 0; i < 16; i++) fakeActiveLatchGroups[i] = NULL;
+	fakeActiveLatchGroupCount = 0;
+}
+
+void fake::AddActiveLatchGroup( ActiveLatchGroup* group )
+{
+	if ((group != NULL) && (fakeActiveLatchGroupCount < 16)) fakeActiveLatchGroups[fakeActiveLatchGroupCount++] = group;
+}
+
 void Atlantis::GetPayloadLatchMotors( double motors[3][2] ) const
 {
 	for (int i = 0; i < 3; i++) motors[i][0] = motors[i][1] = 0.0;
+	for (int i = 0; i < fakeActiveLatchGroupCount; i++)
+		if (fakeActiveLatchGroups[i] != NULL) fakeActiveLatchGroups[i]->AddMotorsRunning( motors );
 }
 
 int Atlantis::GetPayloadsInBay( void ) const

@@ -35,6 +35,8 @@ MPM::MPM( AtlantisSubsystemDirector *_director, const std::string &_ident, const
 {
 	epsMpm = 0.0;
 	epsMrl[0] = epsMrl[1] = epsMrl[2] = 0.0;
+	epsMpmMotor[0] = epsMpmMotor[1] = 0.0;
+	for (int i = 0; i < 3; i++) epsMrlMotor[i][0] = epsMrlMotor[i][1] = 0.0;
 	MRL[0] = 1.0;
 	MRL[1] = 1.0;
 	MRL[2] = 1.0;
@@ -309,15 +311,21 @@ void MPM::OnPreStep( double simt, double simdt, double mjd )
 	LatchSystem::OnPreStep( simt, simdt, mjd );
 
 	epsMpm = 0.0;
+	epsMpmMotor[0] = epsMpmMotor[1] = 0.0;
 	if (!doubleAttached)// don't allow MPM movement when payload is attached to something else
 	{
-		epsMpm = 0.0;
 		double dpos = simdt * MPM_DEPLOY_SPEED * (MPM_MOTOR_1_PWR.GetVoltage() + MPM_MOTOR_2_PWR.GetVoltage()) * (STS()->GravityLoaded() ? 0.0 : 1.0);// the MPMs are designed for zero g and can not be moved on the ground
 		if (dpos != 0.0)
 		{
 			const double oldRollout = Rollout;
 			Rollout = range( 0.0, Rollout + dpos, 1.0 );
-			if (Rollout != oldRollout) epsMpm = MPM_MOTOR_1_PWR.GetVoltage() + MPM_MOTOR_2_PWR.GetVoltage();
+			// relay direction commands are ±1 (sign is travel direction, not motor count): count the motors that actually drove the MPM
+			if (Rollout != oldRollout)
+			{
+				epsMpmMotor[0] = (MPM_MOTOR_1_PWR.GetVoltage() != 0.0) ? 1.0 : 0.0;
+				epsMpmMotor[1] = (MPM_MOTOR_2_PWR.GetVoltage() != 0.0) ? 1.0 : 0.0;
+				epsMpm = epsMpmMotor[0] + epsMpmMotor[1];
+			}
 			STS()->SetAnimation( anim_mpm, Rollout );
 			mpm_moved = true;
 		}
@@ -330,9 +338,14 @@ void MPM::OnPreStep( double simt, double simdt, double mjd )
 	MRL[1] = range( 0.0, MRL[1] + (simdt * MRL_LATCH_SPEED * (dead * (MID_MRL_MOTOR_1_PWR.GetVoltage() + MID_MRL_MOTOR_2_PWR.GetVoltage()))), 1.0 );
 	MRL[2] = range( 0.0, MRL[2] + (simdt * MRL_LATCH_SPEED * (dead * (AFT_MRL_MOTOR_1_PWR.GetVoltage() + AFT_MRL_MOTOR_2_PWR.GetVoltage()))), 1.0 );
 
-	epsMrl[0] = (MRL[0] != oldMRL[0]) ? (dead * (FWD_MRL_MOTOR_1_PWR.GetVoltage() + FWD_MRL_MOTOR_2_PWR.GetVoltage())) : 0.0;
-	epsMrl[1] = (MRL[1] != oldMRL[1]) ? (dead * (MID_MRL_MOTOR_1_PWR.GetVoltage() + MID_MRL_MOTOR_2_PWR.GetVoltage())) : 0.0;
-	epsMrl[2] = (MRL[2] != oldMRL[2]) ? (dead * (AFT_MRL_MOTOR_1_PWR.GetVoltage() + AFT_MRL_MOTOR_2_PWR.GetVoltage())) : 0.0;
+	// per-motor running flags (the sign of the relay command is direction, not which motor is energized)
+	epsMrlMotor[0][0] = (MRL[0] != oldMRL[0] && FWD_MRL_MOTOR_1_PWR.GetVoltage() != 0.0) ? dead : 0.0;
+	epsMrlMotor[0][1] = (MRL[0] != oldMRL[0] && FWD_MRL_MOTOR_2_PWR.GetVoltage() != 0.0) ? dead : 0.0;
+	epsMrlMotor[1][0] = (MRL[1] != oldMRL[1] && MID_MRL_MOTOR_1_PWR.GetVoltage() != 0.0) ? dead : 0.0;
+	epsMrlMotor[1][1] = (MRL[1] != oldMRL[1] && MID_MRL_MOTOR_2_PWR.GetVoltage() != 0.0) ? dead : 0.0;
+	epsMrlMotor[2][0] = (MRL[2] != oldMRL[2] && AFT_MRL_MOTOR_1_PWR.GetVoltage() != 0.0) ? dead : 0.0;
+	epsMrlMotor[2][1] = (MRL[2] != oldMRL[2] && AFT_MRL_MOTOR_2_PWR.GetVoltage() != 0.0) ? dead : 0.0;
+	for (int k = 0; k < 3; k++) epsMrl[k] = epsMrlMotor[k][0] + epsMrlMotor[k][1];
 
 	// handle attachment
 	if (AllMRLLatchesOpen() != PrevLatchState)

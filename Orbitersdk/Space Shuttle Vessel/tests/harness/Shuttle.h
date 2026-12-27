@@ -71,6 +71,7 @@ namespace fake
 
 			~Shuttle()
 			{
+				fake::ClearActiveLatchGroups();
 				if (rms != NULL) rms->SetGpcLogic( NULL );
 				delete gpc;
 				delete director;// deletes the subsystems

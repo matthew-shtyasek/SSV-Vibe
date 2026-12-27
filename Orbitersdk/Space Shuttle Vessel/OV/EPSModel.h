@@ -227,6 +227,8 @@ namespace epsmodel
 	inline constexpr double INV_REG_MIN = 24.0;// [V] [E] regulation of the output holds above this input voltage; below, the output falls with it
 	inline constexpr double INV_DROP_V = 18.0;// [V] [E] the inverter drops out below this input voltage
 	inline constexpr double INV_AMPS_CONT = 6.41;// [A] 100% (JSC 3.3.2.1); 9.62 A 150% 30 minutes; 12.8 A 200% 2 minutes
+	// AC cables behind the inverters (phase buses AC1..AC3, motor control assemblies and harnesses to the AC equipment) [E]: calibrated to the remaining ~0.9 percentage points of the 5.46% total orbiter line losses of Spacelab 1 (NTRS 19760025144 table 4.1-I: 192.5 kWh of 3526.8 kWh at the load bus at 21.2 kW orbiter+payload load, whereas the DC feeders and branches account for ~4.6% at that load and ~3.55% at ~12.5 kW orbiter-only load); at the rated continuous phase current 6.41 A (750 VA) the AC cable drop is 7.7 V (~110 V at a full-load 115 V AC appliance, ~2.6 V drop at the typical 2.2 A orbital phase current)
+	inline constexpr double AC_FEED_R = 1.2;// [ohm] [E] nominal resistance of the AC distribution harness per phase
 	inline constexpr double AC_OVER_V = 125.0, AC_OVER_V_SPREAD = 2.0;// [V] 123 to 127
 	inline constexpr double AC_OVER_T = 0.070, AC_OVER_T_SPREAD = 0.020;// [s] 50 to 90 ms
 	inline constexpr double AC_UNDER_V = 105.0, AC_UNDER_V_SPREAD = 3.0;// [V] 102 to 108
@@ -248,7 +250,7 @@ namespace epsmodel
 	inline constexpr double SIGMA_INV_EFF = 0.01;// relative [E]
 	inline constexpr double SIGMA_INV_NOLOAD = 0.2;// relative [E]
 	enum FcParam {TOL_FC_V = 0, TOL_FC_DEG};
-	enum InvParam {TOL_INV_V = 0, TOL_INV_EFF, TOL_INV_NOLOAD};
+	enum InvParam {TOL_INV_V = 0, TOL_INV_EFF, TOL_INV_NOLOAD, TOL_INV_R};
 	enum AcParam {TOL_AC_OVER_V = 0, TOL_AC_OVER_T, TOL_AC_UNDER_V, TOL_AC_UNDER_T, TOL_AC_OVL1_T, TOL_AC_OVL2_I, TOL_AC_OVL2_T};
 	enum LoadParam {TOL_LOAD_POWER = 0, TOL_LOAD_TAU, TOL_LOAD_VMIN};
 
@@ -508,8 +510,11 @@ namespace epsmodel
 		double eff;
 		double noLoad;// [W]
 		double loadVA, pf;// of the phase bus
-		double vOut;// [V]
+		double vOut;// [V] at the inverter output / AC bus
+		double vLoad;// [V] at the AC load terminals after the AC harness drop
 		double iOut;// [A]
+		double rAc;// [ohm] [E] resistance of the AC phase harness behind the inverter
+		double pCableLoss;// [W] I^2 R dissipated in the AC phase harness
 		double overAcc, underAcc, ovl1Acc, ovl2Acc;// [s] of the sensor
 	};
 
@@ -588,7 +593,9 @@ namespace epsmodel
 				iv.noLoad = INV_NO_LOAD;
 				iv.loadVA = 0.0;
 				iv.pf = 0.9;
-				iv.vOut = iv.iOut = 0.0;
+				iv.vOut = iv.vLoad = iv.iOut = 0.0;
+				iv.rAc = AC_FEED_R;
+				iv.pCableLoss = 0.0;
 				iv.overAcc = iv.underAcc = iv.ovl1Acc = iv.ovl2Acc = 0.0;
 				iv.load = AddLoad( N_MNA + iv.bus, 0.0, 0.0, INV_DROP_V );
 				load[iv.load].on = false;
@@ -673,6 +680,7 @@ namespace epsmodel
 				iv.vSet = on ? disp::Abs( INV_VOUT, SIGMA_INV_V, disp::Fixed( seed, base + TOL_INV_V ), sc ) : INV_VOUT;
 				iv.eff = on ? disp::Rel( INV_EFF, SIGMA_INV_EFF, disp::Fixed( seed, base + TOL_INV_EFF ), sc ) : INV_EFF;
 				iv.noLoad = on ? disp::Rel( INV_NO_LOAD, SIGMA_INV_NOLOAD, disp::Fixed( seed, base + TOL_INV_NOLOAD ), sc ) : INV_NO_LOAD;
+				iv.rAc = on ? disp::Rel( AC_FEED_R, SIGMA_R, disp::Fixed( seed, base + TOL_INV_R ), sc ) : AC_FEED_R;
 			}
 			for (int b = 0; b < AC_BUS_COUNT; b++)
 			{
@@ -772,6 +780,13 @@ namespace epsmodel
 		{
 			double p = 0.0;
 			for (int k = 0; k < loadCount; k++) p += load[k].current * load[k].current * load[k].rFeed;
+			return p;
+		}
+		/** Power lost in the AC cables behind the inverters [W] (I^2 R of each phase harness). */
+		double AcCableLoss( void ) const
+		{
+			double p = 0.0;
+			for (int k = 0; k < INVERTER_COUNT; k++) p += inv[k].pCableLoss;
 			return p;
 		}
 		/** Power lost in the connections of the network: fuel cells to buses, ties, essential buses [W] (cables and contactors, and the drop of the diodes). */
@@ -1171,7 +1186,7 @@ namespace epsmodel
 			return (t < MIN_SUBSTEP) ? ((left < MIN_SUBSTEP) ? left : MIN_SUBSTEP) : t;
 		}
 
-		/** The AC side: the output of each inverter from the voltage of its main bus, and its DC power from the load of its phase bus. */
+		/** The AC side: the output of each inverter from the voltage of its main bus, the I^2 R loss of the AC phase cable, and its DC power from the load and cable loss of its phase bus. */
 		void UpdateInverters( void )
 		{
 			for (int k = 0; k < INVERTER_COUNT; k++)
@@ -1184,9 +1199,48 @@ namespace epsmodel
 				if (iv.pwrOn && (vdc > INV_DROP_V)) vout = iv.vSet * ((vdc >= INV_REG_MIN) ? 1.0 : (vdc / INV_REG_MIN));
 				iv.vOut = vout;
 				const bool connected = iv.acOn && (vout > 1.0);
-				const double pAc = connected ? (iv.loadVA * iv.pf) : 0.0;
-				iv.iOut = connected ? (iv.loadVA / vout) : 0.0;
-				l.power = (pAc / iv.eff) + iv.noLoad;
+				if (connected && (iv.loadVA > 0.0))
+				{
+					const double pf = (iv.pf < 0.0) ? 0.0 : ((iv.pf > 1.0) ? 1.0 : iv.pf);
+					const double r = (iv.rAc > 0.0) ? iv.rAc : 0.0;
+					double i = iv.loadVA / vout;
+					double vl = vout;
+					if (r > 0.0)
+					{
+						// V_out^2 = (V_load + I * R_ac * cos(phi))^2 + (I * R_ac * sin(phi))^2 = V_load^2 + 2 * S * pf * R_ac + (S * R_ac / V_load)^2
+						const double s = iv.loadVA;
+						const double b = (vout * vout) - (2.0 * s * pf * r);
+						const double sr = s * r;
+						const double disc = (b * b) - (4.0 * sr * sr);
+						if ((b > 0.0) && (disc >= 0.0))
+						{
+							vl = sqrt( 0.5 * (b + sqrt( disc )) );
+							i = s / vl;
+						}
+						else
+						{
+							// voltage collapse on an extreme AC short/overload: linear load impedance matching at the nominal voltage
+							const double zLoad = (vout * vout) / s;
+							const double zTot = sqrt( (zLoad * zLoad) + (2.0 * zLoad * r * pf) + (r * r) );
+							i = vout / zTot;
+							vl = i * zLoad;
+						}
+					}
+					iv.vLoad = vl;
+					iv.iOut = i;
+					iv.pCableLoss = i * i * r;
+					// apparent power actually delivered at the load terminals (equals loadVA in the normal branch; lower in the impedance-collapse branch)
+					const double sActual = iv.iOut * iv.vLoad;
+					const double pAc = (sActual * pf) + iv.pCableLoss;
+					l.power = (pAc / iv.eff) + iv.noLoad;
+				}
+				else
+				{
+					iv.vLoad = connected ? vout : 0.0;
+					iv.iOut = 0.0;
+					iv.pCableLoss = 0.0;
+					l.power = iv.noLoad;
+				}
 				l.tolPower = 1.0;
 			}
 		}

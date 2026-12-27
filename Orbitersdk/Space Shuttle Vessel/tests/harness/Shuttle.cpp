@@ -81,6 +81,7 @@ namespace fake
 
 	ActiveLatchGroup* Shuttle::AddActiveLatch( void )
 	{
+		if (latches == NULL) fake::ClearActiveLatchGroups();
 		missionPayloads.active[0].IsUsed = true;
 		missionPayloads.active[0].PLID[0] = 154;
 		missionPayloads.active[0].IsAttachment[0] = true;
@@ -89,6 +90,7 @@ namespace fake
 		latches = new ActiveLatchGroup( director, "ActiveLatch0", 0, missionPayloads );
 		director->AddSubsystem( latches );
 		latches->CreateAttachment();
+		fake::AddActiveLatchGroup( latches );
 		return latches;
 	}
 

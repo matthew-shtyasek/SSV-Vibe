@@ -130,6 +130,10 @@ class MPM : public LatchSystem, public MPM_Base
 		double GetMpmMotorsRunning( void ) const {return epsMpm;}
 		/** Motors of the retention latches of the arm that run now [0, 2]: 0 = FWD, 1 = MID, 2 = AFT. */
 		double GetMrlMotorsRunning( int latch ) const {return epsMrl[latch];}
+		/** Individual motor of the deploy/stow drive (0 or 1) runs now: 0 or 1 (keeps motor identity for the AC buses). */
+		double GetMpmMotorRunning( int motor ) const {return epsMpmMotor[motor];}
+		/** Individual motor (0 or 1) of a retention latch (0 FWD, 1 MID, 2 AFT) runs now: 0 or 1. */
+		double GetMrlMotorRunning( int latch, int motor ) const {return epsMrlMotor[latch][motor];}
 
 	protected:
 		/** The electronics of the retention latches have no power (RMS LATCHES switch in DEADFACE): the motors and the indications are out. */
@@ -170,6 +174,8 @@ class MPM : public LatchSystem, public MPM_Base
 
 		double epsMpm;
 		double epsMrl[3];
+		double epsMpmMotor[2];// per-motor running flags of the deploy/stow drive
+		double epsMrlMotor[3][2];// per-motor running flags of each retention latch
 
 		/**
 		* Checks if all latches are open enough for payload release, i.e., >= 50%.

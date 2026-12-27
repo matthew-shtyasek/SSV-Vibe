@@ -344,9 +344,11 @@ void ActiveLatchGroup::OnPreStep( double simt, double simdt, double mjd )
 		if (LatchInstalled[i])
 		{
 			const double oldLatch = LatchState[i];
-			LatchState[i] = range( 0.0, LatchState[i] + (simdt * PL_LATCH_RATE * (MOTOR_1_PWR[i].GetVoltage() + MOTOR_2_PWR[i].GetVoltage())), 1.0 );
-			epsMotor[i][0] = (LatchState[i] != oldLatch) ? static_cast<double>(MOTOR_1_PWR[i].GetVoltage()) : 0.0;
-			epsMotor[i][1] = (LatchState[i] != oldLatch) ? static_cast<double>(MOTOR_2_PWR[i].GetVoltage()) : 0.0;
+			const double v1 = MOTOR_1_PWR[i].GetVoltage(), v2 = MOTOR_2_PWR[i].GetVoltage();
+			LatchState[i] = range( 0.0, LatchState[i] + (simdt * PL_LATCH_RATE * (v1 + v2)), 1.0 );
+			// the bundle lines carry a relay direction command (±1), not a bus voltage: report the running motor of the drive as 1 so that the drive motor is not counted per latch
+			epsMotor[i][0] = ((LatchState[i] != oldLatch) && (v1 != 0.0)) ? 1.0 : 0.0;
+			epsMotor[i][1] = ((LatchState[i] != oldLatch) && (v2 != 0.0)) ? 1.0 : 0.0;
 
 			// animation
 			STS()->SetAnimation( animActiveLatch[i], LatchState[i] );

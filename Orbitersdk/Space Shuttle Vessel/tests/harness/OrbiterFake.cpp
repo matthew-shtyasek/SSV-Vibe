@@ -37,6 +37,7 @@ namespace fake
 		// The code reads its data and writes its logs relative to the folder of Orbiter. The stand has a folder of its own (in the temporary folder) for that, with junctions to the
 		// folders of the data of the repository (Config, Missions, Scenarios), made once; the logs of a test (SSV_FlightLogs) are removed at the start of the next one. Only that
 		// folder is removed: a recursive removal must not go through a junction into the repository.
+		ClearActiveLatchGroups();
 		g_writers.clear();
 		// a folder of its own for the build with the AddressSanitizer: the two builds can run at the same time (they share the logs of a test otherwise: the test of the lines of the log of the APU failed)
 #ifdef __SANITIZE_ADDRESS__

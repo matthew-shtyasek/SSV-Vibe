@@ -772,7 +772,7 @@ namespace
 		{
 			s.Step( step );
 			joules += e->Model().GeneratedPower() * step;
-			lossJoules += (e->Model().FeederLoss() + e->Model().BranchLoss()) * step;
+			lossJoules += (e->Model().FeederLoss() + e->Model().AcCableLoss() + e->Model().BranchLoss()) * step;
 			loadJoules += e->Model().LoadPower() * step;
 		}
 		MissionBalance b = {joules / 3.6e6, lossJoules / 3.6e6, loadJoules / 3.6e6, 0.0, 0.0, 0.0, s.prsd()->HasReactants()};
@@ -796,12 +796,12 @@ static void test_eps_energy_and_reactants_over_a_mission( void )
 	constexpr double O2_TO_H2 = 7.937;// [-] 15.999 / (2 * 1.008) by mass
 	constexpr double MEAN_KW_MIN = 8.0, MEAN_KW_MAX = 20.0;// the vessel on orbit with all its loads (the real flights: 12-16 kW)
 	constexpr double STEP_INVARIANCE = 0.01;// [-] the energy of two days in steps of 10 s and of 120 s
-	constexpr double LOSS_SHARE_MIN = 0.025, LOSS_SHARE_MAX = 0.065;// of the energy of the loads
+	constexpr double LOSS_SHARE_MIN = 0.038, LOSS_SHARE_MAX = 0.065;// of the energy of the loads (DC feeders, branches and AC cables behind the inverters)
 	const MissionBalance b = RunMission( MISSION_S, 30.0 );
 	const double meanKw = b.kwh / (MISSION_S / 3600.0);
 	CHECK( (meanKw > MEAN_KW_MIN) && (meanKw < MEAN_KW_MAX) );
-	// the line losses: 5 percent of the energy of the loads in the real vehicle (Spacelab 1, NTRS 19760025144 table 4.1: 193 kWh of 3527 kWh at the load bus); the model has the cables of the DC feeders
-	// (the 1.4 V of a feeder at its design current gives 3.4 percent), and not the AC cables behind the inverters (the rest of the real figure)
+	// the line losses: 5.46 percent of the energy at the load bus in Spacelab 1 with its 7.5 kW payload (NTRS 19760025144 table 4.1-I: 192.5 kWh of 3526.8 kWh at 21.2 kW mean load);
+	// without Spacelab (~13 kW orbiter-only mean load, lower I^2 R on the main branches) the DC feeders, branches and AC cables dissipate ~4.2 to 4.8 percent, and rise to ~5.4 percent with a Spacelab-sized load
 	const double lossShare = b.lossKwh / b.loadKwh;
 	CHECK( (lossShare > LOSS_SHARE_MIN) && (lossShare < LOSS_SHARE_MAX) );
 	CHECK( (b.h2 / b.kwh > H2_PER_KWH_MIN) && (b.h2 / b.kwh < H2_PER_KWH_MAX) );
@@ -3811,7 +3811,7 @@ static void test_payload_mpm_scenario_roundtrip( void )
 namespace
 {
 	constexpr const char* B_LATCH = "PL_1_SEL_LATCH_1";
-	constexpr unsigned short L_LATCH_LATCHED = 0, L_LATCH_RELEASED = 1, L_LATCH_MOTOR_1 = 2, L_LATCH_IND_A = 3;
+	constexpr unsigned short L_LATCH_LATCHED = 0, L_LATCH_RELEASED = 1, L_LATCH_MOTOR_1 = 2, L_LATCH_IND_A = 3, L_LATCH_MOTOR_2 = 6;
 	constexpr double LATCH_TRAVEL_S = 90.0;// the latch needs less than this to go from one end to the other
 }
 
@@ -3819,21 +3819,55 @@ namespace
 static void test_active_latch_closes_and_opens( void )
 {
 	Shuttle s;
+	s.AddSystems();
 	s.AddActiveLatch();
+	eps::PowerSystem* e = s.AddEPS();
 	s.Realize();
 	s.Set( B_LATCH, L_LATCH_IND_A, true );
 	s.Run( 1.0 );
+	const double idleLoad = e->Model().LoadPower();
 	CHECK( s.Get( B_LATCH, L_LATCH_RELEASED ) > 2.5f );// released at the start
 	CHECK( s.Get( B_LATCH, L_LATCH_LATCHED ) < 2.5f );
 
-	s.Bundle( B_LATCH )->SetDiscrete( L_LATCH_MOTOR_1, -5.0f );
+	// closing (-1.0f / -5.0f) and opening (+1.0f / +5.0f) both load the AC phase buses without tripping any DC load at nominal bus voltage (STS-31 E9305567CF1F regression)
+	s.Bundle( B_LATCH )->SetDiscrete( L_LATCH_MOTOR_1, -1.0f );
+	s.Bundle( B_LATCH )->SetDiscrete( L_LATCH_MOTOR_2, -1.0f );
+	s.Run( 1.0 );
+	CHECK( e->Model().LoadPower() > (idleLoad + 150.0) );
+	for (int k = 0; k < e->Model().LoadCount(); k++) CHECK( !e->Model().load[k].tripped && !e->Model().load[k].dropped );
 	s.Run( LATCH_TRAVEL_S );
 	CHECK( s.Get( B_LATCH, L_LATCH_LATCHED ) > 2.5f );
 	CHECK( s.Get( B_LATCH, L_LATCH_RELEASED ) < 2.5f );
 
-	s.Bundle( B_LATCH )->SetDiscrete( L_LATCH_MOTOR_1, 5.0f );
+	s.Bundle( B_LATCH )->SetDiscrete( L_LATCH_MOTOR_1, 1.0f );
+	s.Bundle( B_LATCH )->SetDiscrete( L_LATCH_MOTOR_2, 1.0f );
+	s.Run( 1.0 );
+	CHECK( e->Model().LoadPower() > (idleLoad + 150.0) );
+	for (int k = 0; k < e->Model().LoadCount(); k++) CHECK( !e->Model().load[k].tripped && !e->Model().load[k].dropped );
 	s.Run( LATCH_TRAVEL_S );
 	CHECK( s.Get( B_LATCH, L_LATCH_RELEASED ) > 2.5f );
+}
+
+// a fixture with latch groups is destroyed before the next EPS fixture runs: the latch registry must not point at freed groups
+static void test_eps_after_active_latch_teardown( void )
+{
+	{
+		Shuttle s1;
+		s1.AddSystems();
+		s1.AddActiveLatch();
+		eps::PowerSystem* e1 = s1.AddEPS();
+		s1.Realize();
+		s1.Run( 2.0 );
+		CHECK( e1->Model().LoadPower() > 0.0 );
+	}
+	{
+		Shuttle s2;
+		s2.AddSystems();
+		eps::PowerSystem* e2 = s2.AddEPS();
+		s2.Realize();
+		s2.Run( 2.0 );
+		CHECK( e2->Model().LoadPower() > 0.0 );
+	}
 }
 
 static void test_active_latch_scenario_roundtrip( void )
@@ -7027,6 +7061,7 @@ static const TestCase TESTS[] = {
 		{"payload_bay_port_door_waits_for_starboard", test_payload_bay_port_door_waits_for_starboard},
 		{"payload_bay_scenario_roundtrip", test_payload_bay_scenario_roundtrip},
 		{"active_latch_closes_and_opens", test_active_latch_closes_and_opens},
+		{"eps_after_active_latch_teardown", test_eps_after_active_latch_teardown},
 		{"active_latch_scenario_roundtrip", test_active_latch_scenario_roundtrip},
 		{"spds_and_doors_run_and_roundtrip", test_spds_and_doors_run_and_roundtrip},
 		{"air_data_probes_deploy_and_stow", test_air_data_probes_deploy_and_stow},

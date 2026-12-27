@@ -29,6 +29,7 @@
 
 #include "../AtlantisSubsystem.h"
 #include "../EPSModel.h"
+#include "../EPSItems.h"
 #include "../EPSLines.h"
 #include "../EPSNoise.h"
 #include <DiscInPort.h>
@@ -122,7 +123,10 @@ namespace eps
 		void UpdateSupplies( double simt, double simdt );
 		/** The main bus (0 to 2) of the circulation pump 1 to 3 by the switch of the panel A12; -1 = OFF. */
 		int CircBus( int pump ) const;
-		double acItemW[3];// [W] the AC equipment of the items that is on, by AC bus
+		double acItemW[3];// [W] the AC equipment of the items that is on, by AC bus (AC 1..3, spread over its three phases for three-phase loads)
+		double acItemStartVa[3];// [VA] additional starting apparent power of the AC motors by AC bus
+		double acMotorTime[epsitems::ITEM_COUNT];// [s] running time of each AC motor item
+		bool acMotorWasOn[epsitems::ITEM_COUNT];
 		static constexpr int MDM_COUNT = 17;// the MDMs of the vehicle (dps::SimpleMDM_*): each takes its power from two power inputs
 		dps::SimpleMDM* mdm[MDM_COUNT] = {};// found at the first step (all the subsystems are made then)
 		int mdmBus[MDM_COUNT * 2];// the main bus (0 = A, 1 = B, 2 = C; -1 none) that each power input of each MDM uses now
@@ -165,7 +169,7 @@ namespace eps
 
 		void BuildConsumers( void );
 		void ReadSwitches( double simt );
-		void UpdateConsumers( void );
+		void UpdateConsumers( double simdt );
 		void UpdateFuelCells( double simt, double simdt );
 		void UpdateCables( double simt );
 		void UpdateFaults( double simt, double simdt );

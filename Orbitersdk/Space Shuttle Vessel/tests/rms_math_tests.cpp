@@ -4823,11 +4823,14 @@ static void test_eps_inverters( void )
 		CHECK( e.LivePhases( 0 ) == 3 );
 		for (int p = 0; p < 3; p++)
 		{
-			CHECK_NEAR( e.inv[p].vOut, 118.0, 1e-9 );// 117 +3 -1
-			CHECK_NEAR( e.inv[p].iOut, 500.0 / 118.0, 1e-6 );
+			CHECK_NEAR( e.inv[p].vOut, 118.0, 1e-9 );// 117 +3 -1 at the inverter terminals
+			CHECK( (e.inv[p].vLoad < e.inv[p].vOut) && (e.inv[p].vLoad > 110.0) );// voltage drop on the AC phase harness
+			CHECK_NEAR( e.inv[p].iOut, 500.0 / e.inv[p].vLoad, 1e-6 );
+			CHECK_NEAR( e.inv[p].pCableLoss, e.inv[p].iOut * e.inv[p].iOut * e.inv[p].rAc, 1e-6 );
 			const Load& l = e.load[e.inv[p].load];
-			CHECK_NEAR( l.current * e.volt[N_MNA], ((500.0 * 0.9) / INV_EFF) + INV_NO_LOAD, 0.5 );// the efficiency of 76.5%
+			CHECK_NEAR( l.current * e.volt[N_MNA], (((500.0 * 0.9) + e.inv[p].pCableLoss) / INV_EFF) + INV_NO_LOAD, 0.5 );// the efficiency of 76.5% plus the AC cable loss
 		}
+		CHECK_NEAR( e.AcCableLoss(), e.inv[0].pCableLoss + e.inv[1].pCableLoss + e.inv[2].pCableLoss, 1e-6 );
 		CHECK( e.LoadPower() > (idle + 1500.0) );
 		CHECK( !e.ac[0].overloadAlarm );
 		// the loss of one inverter: two phases are left; of two: none of the three-phase loads works
@@ -4840,12 +4843,12 @@ static void test_eps_inverters( void )
 		CHECK_NEAR( e.inv[0].iOut, 0.0, 1e-9 );
 	}
 	{
-		// overload: 2000 VA = 17 A on a phase is above 14.5 A (10 to 20 s: 15 s nominal) and below 17.3 A of the short limit
+		// overload: 1750 VA (~16.4 A with the AC cable drop) on a phase is above 14.5 A (10 to 20 s: 15 s nominal) and below 17.3 A of the short limit
 		Eps e;
 		e.AddLoad( N_MNA, 7000.0 );
 		e.StartNominal();
 		e.inv[0].pwrOn = e.inv[0].acOn = true;
-		e.SetAcLoad( 0, 0, 2000.0, 0.9 );
+		e.SetAcLoad( 0, 0, 1750.0, 0.9 );
 		double t = -1.0;
 		for (int k = 1; k <= 300; k++)
 		{
@@ -4914,6 +4917,47 @@ static void test_eps_inverters( void )
 	}
 }
 
+static void test_eps_ac_cable_loss( void )
+{
+	using namespace epsmodel;
+	// AC harness behind the inverters: terminal voltage after the cable, I^2 R losses at the load terminals and no double counting
+	Eps e;
+	e.AddLoad( N_MNA, 6000.0 );
+	e.StartNominal();
+	e.inv[0].pwrOn = e.inv[0].acOn = true;
+	e.SetAcLoad( 0, 0, 500.0, 0.9 );
+	e.Settle( 20 );
+	Inverter& iv = e.inv[0];
+	CHECK( iv.vLoad < iv.vOut );
+	const double r = iv.rAc, s = 500.0, pf = 0.9;
+	CHECK_NEAR( iv.iOut * iv.vLoad, s, 1e-6 );// S = V_load * I
+	// V_out^2 = V_load^2 + 2 * S * R * cos(phi) + (S * R / V_load)^2
+	const double lhs = iv.vLoad * iv.vLoad + (2.0 * s * r * pf) + ((s * r) * (s * r) / (iv.vLoad * iv.vLoad));
+	CHECK_NEAR( lhs, iv.vOut * iv.vOut, 1e-4 );
+	CHECK_NEAR( iv.pCableLoss, iv.iOut * iv.iOut * r, 1e-9 );
+	const Load& l = e.load[iv.load];
+	CHECK_NEAR( l.power, ((s * pf + iv.pCableLoss) / iv.eff) + iv.noLoad, 1e-6 );
+	// the source energy balance: generated = bus power of all loads (feeders included) + branch losses (diode softplus offset small)
+	const double gen = e.GeneratedPower(), drawn = e.LoadPower(), brLoss = e.BranchLoss();
+	CHECK( std::fabs( gen - (drawn + brLoss) ) < (gen * 0.005) );
+	// I^2 R: doubling the apparent power of the phase raises the cable loss about four times (slightly above four: the sag raises I = S/V_load)
+	const double loss500 = iv.pCableLoss;
+	e.SetAcLoad( 0, 0, 1000.0, 0.9 );
+	e.Settle( 20 );
+	CHECK( (iv.pCableLoss / loss500) > 4.0 && (iv.pCableLoss / loss500) < 4.6 );
+	// extreme overload (impedance-collapse branch): the inverter accounts for the apparent power actually delivered at the terminals, not the requested VA
+	e.inv[0].acOn = true;
+	e.SetAcLoad( 0, 0, 6000.0, 0.9 );
+	e.Settle( 5 );
+	CHECK( (iv.iOut * iv.vLoad) < 5000.0 );
+	const double sAct = iv.iOut * iv.vLoad;
+	CHECK_NEAR( l.power, ((sAct * pf + iv.pCableLoss) / iv.eff) + iv.noLoad, 1e-5 );
+	// disconnecting the phase load returns the load terminals to the inverter bus voltage and drops AC cable losses to zero
+	e.inv[0].acOn = false;
+	e.Settle( 5 );
+	CHECK( iv.iOut == 0.0 && iv.pCableLoss == 0.0 && iv.vLoad == 0.0 );
+}
+
 static void test_eps_long_steps( void )
 {
 	using namespace epsmodel;
@@ -4942,7 +4986,7 @@ static void test_eps_long_steps( void )
 		const int r = e.AddLoad( N_MNA, 0.0, 10.0 );
 		e.StartNominal();
 		e.inv[0].pwrOn = e.inv[0].acOn = true;
-		e.SetAcLoad( 0, 0, 2000.0, 0.9 );
+		e.SetAcLoad( 0, 0, 1750.0, 0.9 );
 		e.load[r].shortR = e.volt[N_MNA] / 15.0;
 		// whole step: the events inside it cut it, so the state after the step is the one of the real time
 		e.Step( dt );
@@ -4959,7 +5003,7 @@ static void test_eps_long_steps( void )
 			e->AddLoad( N_MNA, 7000.0 );
 			e->StartNominal();
 			e->inv[0].pwrOn = e->inv[0].acOn = true;
-			e->SetAcLoad( 0, 0, 2000.0, 0.9 );
+			e->SetAcLoad( 0, 0, 1750.0, 0.9 );
 		}
 		for (int k = 0; k < 14; k++) a.Step( 1.0 );
 		a.Step( 0.9 );
@@ -5358,17 +5402,30 @@ static void test_eps_items( void )
 	CHECK_NEAR( eps_item_w( "51010310", a ), 0.0, 1e-9 );
 	a.rmsBackup = true;
 	CHECK_NEAR( eps_item_w( "51010310", a ), 60.0, 1e-9 );
-	// the drive of the arm: the motors that run
-	a.mpmMotors = 1.0;
-	CHECK_NEAR( eps_item_w( "51040100", a ), 70.0, 1e-9 );
-	CHECK_NEAR( eps_item_w( "51040200", a ), 0.0, 1e-9 );
-	a.mpmMotors = 2.0;
+	// the drive of the arm: each motor keeps its own item and its own AC bus (motor 2 alone does not energize motor 1 on AC 1)
+	a.mpmMotor[1] = 1.0;
+	CHECK_NEAR( eps_item_w( "51040100", a ), 0.0, 1e-9 );
 	CHECK_NEAR( eps_item_w( "51040200", a ), 70.0, 1e-9 );
-	a.mrlMotors[1] = 1.0;// the latch MID, one motor
+	a.mpmMotor[0] = 1.0;
+	CHECK_NEAR( eps_item_w( "51040100", a ), 70.0, 1e-9 );
+	CHECK_NEAR( eps_item_w( "51040200", a ), 70.0, 1e-9 );
+	a.mrlMotor[1][1] = 1.0;// latch MID, motor 2 only
+	CHECK_NEAR( eps_item_w( "51060300", a ), 0.0, 1e-9 );
+	CHECK_NEAR( eps_item_w( "51060400", a ), 60.0, 1e-9 );
+	a.mrlMotor[1][0] = 1.0;// both motors of MID
 	CHECK_NEAR( eps_item_w( "51060300", a ), 60.0, 1e-9 );
-	CHECK_NEAR( eps_item_w( "51060400", a ), 0.0, 1e-9 );
+	CHECK_NEAR( eps_item_w( "51060400", a ), 60.0, 1e-9 );
 	CHECK_NEAR( eps_item_w( "51050100", a ), 0.0, 1e-9 );
-	// the latches of a payload
+	// the latches of a payload (three-phase AC motors driven by the mid motor control assemblies, JSC-12770 Vol. 2 3.3.3.3)
+	for (int i = 0; i < ITEM_COUNT; i++)
+		if ((ITEMS[i].rule == R_PL_MOTOR) || (ITEMS[i].rule == R_MPM_MOTOR) || (ITEMS[i].rule == R_MRL_MOTOR)) CHECK( ITEMS[i].ac );
+	for (int i = 0; i < ITEM_COUNT; i++)
+	{
+		const Item& it = ITEMS[i];
+		if ((it.rule == R_PL_MOTOR) && (it.arg % 2 == 1))
+			CHECK( AcBusOf( ITEMS[i - 1], 0 ) != AcBusOf( it, 0 ) );// motor 1 and motor 2 of a drive on different AC buses
+		if (it.rule == R_MPM_MOTOR) CHECK( AcBusOf( it, 0 ) == it.arg );// MPM motor 1 on AC 1, motor 2 on AC 2
+	}
 	a.plMotors[2][1] = 1.0;// payload 3, motor 2
 	CHECK_NEAR( eps_item_w( "51070600", a ), 100.0, 1e-9 );
 	CHECK_NEAR( eps_item_w( "51070500", a ), 0.0, 1e-9 );
@@ -6150,6 +6207,7 @@ static const TestCase TESTS[] = {
 		{"eps_network", test_eps_network},
 		{"eps_protection", test_eps_protection},
 		{"eps_inverters", test_eps_inverters},
+		{"eps_ac_cable_loss", test_eps_ac_cable_loss},
 		{"eps_long_steps", test_eps_long_steps},
 		{"eps_overload_settles", test_eps_overload_settles},
 		{"eps_stack_heats_without_the_coolant_pump", test_eps_stack_heats_without_the_coolant_pump},

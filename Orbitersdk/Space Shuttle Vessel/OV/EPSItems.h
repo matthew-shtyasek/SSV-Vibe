@@ -124,22 +124,22 @@ namespace epsitems
 		{"51020000", "MANIP CTL INT UNIT", R_RMS_ON, 0, false, EPS_W( 150.0 )},
 		{"51030100", "MANIP CNTL PANEL DC", R_RMS_ON, 0, false, EPS_W( 5.0 )},
 		{"51030200", "MANIP CNTL PANEL AC", R_RMS_ON, 0, true, EPS_W( 113.0 )},
-		{"51040100", "LH RMS POSIT MTR 1 (equal to the MTR 2)", R_MPM_MOTOR, 0, false, EPS_W( 70.0 )},
-		{"51040200", "LH RMS POSIT MTR 2", R_MPM_MOTOR, 1, false, EPS_W( 70.0 )},
-		{"51050100", "L MAN FWD RET LCH 1", R_MRL_MOTOR, 0, false, EPS_W( 60.0 )},
-		{"51060200", "L MAN FWD RET LCH 2", R_MRL_MOTOR, 1, false, EPS_W( 60.0 )},
-		{"51060300", "L MAN MID RET LCH 1", R_MRL_MOTOR, 2, false, EPS_W( 60.0 )},
-		{"51060400", "L MAN MID RET LCH 2", R_MRL_MOTOR, 3, false, EPS_W( 60.0 )},
-		{"51060500", "L MAN AFT RET LCH 1", R_MRL_MOTOR, 4, false, EPS_W( 60.0 )},
-		{"51060600", "L MAN AFT RET LCH 2", R_MRL_MOTOR, 5, false, EPS_W( 60.0 )},
+		{"51040100", "LH RMS POSIT MTR 1 (equal to the MTR 2)", R_MPM_MOTOR, 0, true, EPS_W( 70.0 )},
+		{"51040200", "LH RMS POSIT MTR 2", R_MPM_MOTOR, 1, true, EPS_W( 70.0 )},
+		{"51050100", "L MAN FWD RET LCH 1", R_MRL_MOTOR, 0, true, EPS_W( 60.0 )},
+		{"51060200", "L MAN FWD RET LCH 2", R_MRL_MOTOR, 1, true, EPS_W( 60.0 )},
+		{"51060300", "L MAN MID RET LCH 1", R_MRL_MOTOR, 2, true, EPS_W( 60.0 )},
+		{"51060400", "L MAN MID RET LCH 2", R_MRL_MOTOR, 3, true, EPS_W( 60.0 )},
+		{"51060500", "L MAN AFT RET LCH 1", R_MRL_MOTOR, 4, true, EPS_W( 60.0 )},
+		{"51060600", "L MAN AFT RET LCH 2", R_MRL_MOTOR, 5, true, EPS_W( 60.0 )},
 
-		// payload retention latches: the drive of each payload (PL SEL 1 to 3) has two motors
-		{"51070100", "PL RET LCH DR 1 MT 1", R_PL_MOTOR, 2, false, EPS_W( 100.0 )},
-		{"51070200", "PL RET LCH DR 1 MT 2", R_PL_MOTOR, 3, false, EPS_W( 100.0 )},
-		{"51070300", "PL RET LCH DR 2 MT 1", R_PL_MOTOR, 4, false, EPS_W( 100.0 )},
-		{"51070400", "PL RET LCH DR 2 MT 2", R_PL_MOTOR, 5, false, EPS_W( 100.0 )},
-		{"51070500", "PL RET LCH DR 3 MT 1", R_PL_MOTOR, 6, false, EPS_W( 100.0 )},
-		{"51070600", "PL RET LCH DR 3 MT 2", R_PL_MOTOR, 7, false, EPS_W( 100.0 )},
+		// payload retention latches: three-phase AC motors from the mid motor control assemblies (JSC-12770 Vol. 2 3.3.3.3); JSC-12561 items 51070100..51070600 give 100 W for each motor position MT 1 and MT 2
+		{"51070100", "PL RET LCH DR 1 MT 1", R_PL_MOTOR, 2, true, EPS_W( 100.0 )},
+		{"51070200", "PL RET LCH DR 1 MT 2", R_PL_MOTOR, 3, true, EPS_W( 100.0 )},
+		{"51070300", "PL RET LCH DR 2 MT 1", R_PL_MOTOR, 4, true, EPS_W( 100.0 )},
+		{"51070400", "PL RET LCH DR 2 MT 2", R_PL_MOTOR, 5, true, EPS_W( 100.0 )},
+		{"51070500", "PL RET LCH DR 3 MT 1", R_PL_MOTOR, 6, true, EPS_W( 100.0 )},
+		{"51070600", "PL RET LCH DR 3 MT 2", R_PL_MOTOR, 7, true, EPS_W( 100.0 )},
 
 		// floodlights of the payload bay (panel A7U, bundle PLB_LIGHTS): [E] the assemblies feed the lights in the order of the switches of the panel (the first
 		// three, the other three), the baseline does not say it
@@ -165,8 +165,8 @@ namespace epsitems
 		int mm;
 		bool rmsOn, rmsBackup;
 		double rmsMotorsW;// [W] electrical power of the motors of the joints (see RMS::GetMotorPower)
-		double mpmMotors;// [0, 2] motors of the deploy/stow drive that run
-		double mrlMotors[3];// [0, 2] motors of the retention latches of the arm (FWD, MID, AFT)
+		double mpmMotor[2];// [0, 1] individual motors of the deploy/stow drive that run
+		double mrlMotor[3][2];// [latch FWD/MID/AFT][motor 0/1] individual motors of the retention latches of the arm that run
 		double plMotors[3][2];// [0, 1] motors of the retention latches of the payloads 1 to 3
 		bool flood[10];// lines of PLB_LIGHTS
 		int payloads;// payloads in the bay (not held by the arm)
@@ -175,16 +175,34 @@ namespace epsitems
 		{
 			mm = 0;
 			rmsOn = rmsBackup = false;
-			rmsMotorsW = mpmMotors = 0.0;
+			rmsMotorsW = 0.0;
+			mpmMotor[0] = mpmMotor[1] = 0.0;
 			for (int i = 0; i < 3; i++)
 			{
-				mrlMotors[i] = 0.0;
+				mrlMotor[i][0] = mrlMotor[i][1] = 0.0;
 				plMotors[i][0] = plMotors[i][1] = 0.0;
 			}
 			for (int i = 0; i < 10; i++) flood[i] = false;
 			payloads = 0;
 		}
 	};
+
+	/**
+	 * AC bus (0, 1, 2 = AC 1, 2, 3) of a three-phase AC item (JSC-12770 Vol. 2 3.3.3.3: each motor control assembly has two AC buses and the redundant motors
+	 * of a mechanism are fed from different halves). [E] Exact MCA channel of each item is not in the baseline: the three payload drives are balanced over AC 1..3
+	 * and motor 1 and motor 2 of each drive are on different AC buses; MPM motor 1 on AC 1 and motor 2 on AC 2; MRL groups balanced with the two motors on different buses.
+	 * Single-phase AC items keep the historical bus `fallback`.
+	 */
+	inline int AcBusOf( const Item& it, int fallback )
+	{
+		switch (it.rule)
+		{
+			case R_PL_MOTOR: return ((it.arg / 2) - 1 + (it.arg % 2)) % 3;
+			case R_MPM_MOTOR: return it.arg % 3;
+			case R_MRL_MOTOR: return ((it.arg / 2) + (it.arg % 2)) % 3;
+			default: return fallback;
+		}
+	}
 
 	inline double Clamp01( double x )
 	{
@@ -200,8 +218,8 @@ namespace epsitems
 			case R_RMS_ON: return c.rmsOn ? it.w[0] : 0.0;
 			case R_RMS_BACKUP: return (c.rmsOn && c.rmsBackup) ? it.w[0] : 0.0;
 			case R_RMS_MOTORS: return c.rmsOn ? ((c.rmsMotorsW < 0.0) ? 0.0 : c.rmsMotorsW) : 0.0;
-			case R_MPM_MOTOR: return it.w[0] * Clamp01( c.mpmMotors - it.arg );
-			case R_MRL_MOTOR: return it.w[0] * Clamp01( c.mrlMotors[it.arg / 2] - (it.arg % 2) );
+			case R_MPM_MOTOR: return it.w[0] * Clamp01( c.mpmMotor[it.arg] );
+			case R_MRL_MOTOR: return it.w[0] * Clamp01( c.mrlMotor[it.arg / 2][it.arg % 2] );
 			case R_PL_MOTOR: return it.w[0] * Clamp01( c.plMotors[(it.arg / 2) - 1][it.arg % 2] );
 			case R_FLOOD:
 			{

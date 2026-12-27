@@ -22,6 +22,8 @@ namespace dps { class IDP; class MasterTimingUnit; }
 namespace mission { class Mission; }
 namespace rcsjets { struct Valve; }
 
+class ActiveLatchGroup;
+
 namespace fake
 {
 	/** The major mode that the fake vessel reports (a test sets it; 201 is the orbit). */
@@ -118,6 +120,10 @@ namespace fake
 
 	/** The MPMs that Atlantis::GetPortMPM and GetStarboardMPM return. */
 	void SetMPMs( MPM_Base* port, MPM_Base* starboard );
+
+	/** Active latch groups of the current fixture for Atlantis::GetPayloadLatchMotors. */
+	void ClearActiveLatchGroups( void );
+	void AddActiveLatchGroup( ActiveLatchGroup* group );
 
 	/** The systems of the vessel that the stand has (the pointers that the real Atlantis keeps); NULL = not there. */
 	struct Wiring

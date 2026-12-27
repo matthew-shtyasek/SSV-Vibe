@@ -97,7 +97,8 @@ namespace eps
 		prevUndervolts( false ), prevSmAlert( false ), prevConverged( true )
 	{
 		for (int k = 0; k < SW_LINES; k++) swPrev[k] = false;
-		for (int k = 0; k < 3; k++) acItemW[k] = 0.0;
+		for (int k = 0; k < 3; k++) { acItemW[k] = 0.0; acItemStartVa[k] = 0.0; }
+		for (int k = 0; k < epsitems::ITEM_COUNT; k++) { acMotorTime[k] = 0.0; acMotorWasOn[k] = false; }
 		for (int k = 0; k < 3; k++)
 		{
 			tieSwitch[k] = false;
@@ -158,13 +159,7 @@ namespace eps
 					}
 				model.load[i].rated = size;
 			}
-			// the motors of the retention latches, of the MPMs and of the MRLs start with a current several times the steady one [E]
-			if ((kind == LK_ITEM) && ((epsitems::ITEMS[unit].rule == epsitems::R_MPM_MOTOR) || (epsitems::ITEMS[unit].rule == epsitems::R_MRL_MOTOR) || (epsitems::ITEMS[unit].rule == epsitems::R_PL_MOTOR)))
-			{
-				model.load[i].inrushK = epsmodel::MOTOR_INRUSH_K;
-				model.load[i].inrushTau = epsmodel::MOTOR_INRUSH_TAU;
-			}
-			model.load[i].rFeed = epsmodel::FEED_DROP_V / (design / epsmodel::FEED_DESIGN_V);
+						model.load[i].rFeed = epsmodel::FEED_DROP_V / (design / epsmodel::FEED_DESIGN_V);
 			// the motor of the circulation pump starts with a current several times the steady one [E]
 			if (kind == LK_CIRC)
 			{
@@ -618,7 +613,7 @@ namespace eps
 		return -1;
 	}
 
-	void PowerSystem::UpdateConsumers( void )
+	void PowerSystem::UpdateConsumers( double simdt )
 	{
 		BindMdms();
 		epsitems::Context ctx;
@@ -629,8 +624,9 @@ namespace eps
 			ctx.rmsOn = rms->IsPowered();
 			ctx.rmsBackup = rms->IsBackupPower();
 			ctx.rmsMotorsW = rms->GetMotorPower();
-			ctx.mpmMotors = rms->GetMpmMotorsRunning();
-			for (int i = 0; i < 3; i++) ctx.mrlMotors[i] = rms->GetMrlMotorsRunning( i );
+		ctx.mpmMotor[0] = rms->GetMpmMotorRunning( 0 );
+		ctx.mpmMotor[1] = rms->GetMpmMotorRunning( 1 );
+		for (int i = 0; i < 3; i++) for (int m = 0; m < 2; m++) ctx.mrlMotor[i][m] = rms->GetMrlMotorRunning( i, m );
 		}
 		STS()->GetPayloadLatchMotors( ctx.plMotors );
 		ctx.payloads = STS()->GetPayloadsInBay();
@@ -777,10 +773,31 @@ namespace eps
 					l.on = true;
 			}
 		}
-		for (int b = 0; b < AC_BUS_COUNT; b++) acItemW[b] = 0.0;
+		// starting current of the AC motors: brief inrush (MOTOR_INRUSH_K, MOTOR_INRUSH_TAU) at a low starting power factor [E], on the AC phases of the motor
+		constexpr double AC_MOTOR_START_PF = 0.4;
+		for (int b = 0; b < AC_BUS_COUNT; b++) { acItemW[b] = 0.0; acItemStartVa[b] = 0.0; }
 		for (int k = 0; k < epsitems::ITEM_COUNT; k++)
 		{
-			if (epsitems::ITEMS[k].ac) acItemW[k % 3] += epsitems::Watts( epsitems::ITEMS[k], ctx );
+			const epsitems::Item& it = epsitems::ITEMS[k];
+			if (!it.ac) continue;
+			const double w = epsitems::Watts( it, ctx );
+			const bool motor = (it.rule == epsitems::R_MPM_MOTOR) || (it.rule == epsitems::R_MRL_MOTOR) || (it.rule == epsitems::R_PL_MOTOR);
+			if (w <= 0.0)
+			{
+				acMotorTime[k] = 0.0;
+				acMotorWasOn[k] = false;
+				continue;
+			}
+			const int bus = epsitems::AcBusOf( it, k % 3 );
+			acItemW[bus] += w;
+			if (motor)
+			{
+				if (!acMotorWasOn[k]) acMotorTime[k] = 0.0;
+				const double inrush = 1.0 + ((epsmodel::MOTOR_INRUSH_K - 1.0) * exp( -acMotorTime[k] / epsmodel::MOTOR_INRUSH_TAU ));
+				acItemStartVa[bus] += (w * (inrush - 1.0)) / AC_MOTOR_START_PF;
+				acMotorTime[k] += simdt;
+				acMotorWasOn[k] = true;
+			}
 		}
 		// the lighting: its power follows the floodlights that are on and the knobs of the panel lights
 		CabinLighting* cl = STS()->GetCabinLighting();
@@ -793,7 +810,7 @@ namespace eps
 			for (int ph = 0; ph < 3; ph++)
 			{
 				double pw = (((loads::AC_EQUIPMENT_W + lightW) / INVERTER_COUNT) * loads::AC_PHASE_WEIGHT[b][ph]) + (acItemW[b] / 3.0);// W per phase
-				double va = pw / loads::PF_BASE;
+				double va = (pw / loads::PF_BASE) + (acItemStartVa[b] / 3.0);
 				if (model.fc[b].on && (model.fc[b].fault != FC_FAULT_COOLANT))
 				{
 					const double p = loads::FCP_AC_W / 3.0;
@@ -952,7 +969,7 @@ namespace eps
 		UpdateFuelCells( simt, simdt );
 		UpdateCables( simt );
 		for (int l = 0; l < SW_LINES; l++) swPrev[l] = sw[l].IsSet();// after all that read the edges of the switches (the levers of the cells too)
-		UpdateConsumers();
+		UpdateConsumers( simdt );
 		if (simdt > 0.0) model.Step( simdt );
 		UpdateSupplies( simt, simdt );
 		UseReactants();
@@ -1103,8 +1120,8 @@ namespace eps
 			logTime = simt;
 			double loss = 0.0;
 			for (int k = 0; k < BRANCH_COUNT; k++) loss += model.br[k].current * (model.volt[model.br[k].a] - model.volt[model.br[k].b]);
-			// the power lost in the distribution (the figure of JSC for a mission: 124 kWh, 0.75 kW on average): calibration of the resistances of the feeders
-			w->Line( "LOSS t=%.1f feeders=%.1f branches=%.1f load=%.0f generated=%.0f", simt, model.FeederLoss(), model.BranchLoss(), model.LoadPower(), model.GeneratedPower() );
+			// the power lost in the distribution (the figure of JSC for a mission: 193 kWh of 3527 kWh, ~0.75-1.16 kW on average): DC feeders, branches and AC cables behind the inverters
+			w->Line( "LOSS t=%.1f feeders=%.1f ac=%.1f branches=%.1f load=%.0f generated=%.0f", simt, model.FeederLoss(), model.AcCableLoss(), model.BranchLoss(), model.LoadPower(), model.GeneratedPower() );
 			w->Line( "BUS t=%.1f MN %.2f %.2f %.2f ESS %.2f %.2f %.2f gen=%.3f kW load=%.3f kW loss=%.1f W light=%.2f conv=%d", simt, model.volt[N_MNA], model.volt[N_MNB], model.volt[N_MNC],
 				model.volt[N_ESS1BC], model.volt[N_ESS2CA], model.volt[N_ESS3AB], model.GeneratedPower() * 1.0e-3, model.LoadPower() * 1.0e-3, loss, lightFactor, model.converged ? 1 : 0 );
 			for (int k = 0; k < 3; k++)
