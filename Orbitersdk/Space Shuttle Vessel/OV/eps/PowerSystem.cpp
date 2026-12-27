@@ -13,6 +13,8 @@
 #include "../DisplayPower.h"
 #include "../dps/SimpleMDM.h"
 #include "../vc/AftWallLines.h"
+#include "../ParameterValues.h"
+#include "../../T0UmbilicalReference.h"
 #include <OrbiterAPI.h>
 #include <algorithm>
 #include <cmath>
@@ -54,6 +56,8 @@ namespace eps
 		inline constexpr double GPC_HALT_W = 246.0 + 313.0;
 		inline constexpr double GPC_SLEEP_W = 56.0;// sleep mode: 56 W instead of 560 W (DPS Workbook USA005350, 2.1.1)
 		inline constexpr int GPC_COUNT = 5;// each is on when its switch GPC POWER (panel O6) is ON; the 338 kWh of the table are 3.6 on average over the mission
+		inline constexpr double CNTL_LOGIC_W = 15.0;// [W] [E] D&C switch and relay control logic on one control bus (control buses supply no operational system loads, JSC 3.3.1.3)
+		inline constexpr double MEC_AVG_W = 84.0;// [W] JSC-12561 06030100 / 06030200 MEC #1/#2 average
 		inline constexpr double TWO_CELL_LIMIT_W = 18000.0;// with a fuel cell lost the crew brings the load of the vehicle under this (the 18 kW rule of the powerdown, PLAN 16.1)
 		inline constexpr double TWO_CELL_HOLD_S = 60.0;// [s] over the limit before the event of the log
 		inline constexpr double MDM_MAX_W = 80.0;// each MDM takes less than this (COM 2.6); the power of each is a constant of its class (JSC-12561), the load is sized by this
@@ -114,6 +118,10 @@ namespace eps
 		for (int k = 0; k < INVERTER_COUNT; k++) prevAcOn[k] = prevLatched[k] = false;
 		for (int k = 0; k < BRANCH_COUNT; k++) prevBr[k] = false;
 
+		for (int g = 0; g < 4; g++) prevPlSwitchKey[g] = -99;
+		for (int k = 0; k < MAX_LOADS; k++) loadSwPrev[k] = true;
+		for (int k = 0; k < 3; k++) circLoad[k] = -1;
+
 		BuildConsumers();
 
 		// the orbiter as the scenarios leave it: the cells running and ready, connected to their buses, the inverters on, the ties open
@@ -128,10 +136,10 @@ namespace eps
 	{
 		static const char* BUS[3] = {"MNA", "MNB", "MNC"};
 		static const char* ESS[3] = {"ESS1BC", "ESS2CA", "ESS3AB"};
-		auto add = [this]( const std::string& what, int node, double w, double rated, int kind, int unit )
+		auto add = [this]( const std::string& what, int node, double w, double rated, int kind, int unit ) -> int
 		{
 			const int i = model.AddLoad( node, w, rated );
-			if (i < 0) return;
+			if (i < 0) return -1;
 			// the feeder of the load: [E] the drop at its design current is the same for all (cable, connectors, contacts); the design power is the nominal one,
 			// the largest of the phases for an item (700 W when the item has only a rule)
 			double design = (rated * epsmodel::FEED_DESIGN_V > w) ? (rated * epsmodel::FEED_DESIGN_V) : w;
@@ -159,7 +167,7 @@ namespace eps
 					}
 				model.load[i].rated = size;
 			}
-						model.load[i].rFeed = epsmodel::FEED_DROP_V / (design / epsmodel::FEED_DESIGN_V);
+			model.load[i].rFeed = epsmodel::FEED_DROP_V / (design / epsmodel::FEED_DESIGN_V);
 			// the motor of the circulation pump starts with a current several times the steady one [E]
 			if (kind == LK_CIRC)
 			{
@@ -171,14 +179,17 @@ namespace eps
 			c.kind = kind;
 			c.unit = unit;
 			c.name = what;
+			c.nominalW = model.load[i].power;
 			consumers.push_back( c );
+			return i;
 		};
 		for (const loads::Group& g : loads::DC_GROUPS)
 			for (int b = 0; b < 3; b++)
 			{
 				// TV monitors belong to communications; retain the nominal budget on each main bus.
 				const double tv = (b < 2 && strcmp( g.name, "COMMUNICATIONS" ) == 0) ? loads::CCTV_NOMINAL_W : 0.0;
-				add( std::string( g.name ) + " " + BUS[b], N_MNA + b, g.w / 3.0 - tv, 0.0, LK_FIXED, b );
+				const int kind = (strcmp( g.name, "REACTION JET DRIVERS" ) == 0) ? LK_RG : ((strcmp( g.name, "COMMUNICATIONS" ) == 0) ? LK_COMM : LK_FIXED);
+				add( std::string( g.name ) + " " + BUS[b], N_MNA + b, g.w / 3.0 - tv, 0.0, kind, b );
 			}
 		for (int b = 0; b < 3; b++)
 		{
@@ -188,7 +199,7 @@ namespace eps
 			sprintf_s( n, sizeof( n ), "CONTROL %s", ESS[b] );
 			add( n, N_ESS1BC + b, loads::ESSENTIAL_W, 0.0, LK_FIXED, b );
 			sprintf_s( n, sizeof( n ), "HYD CIRC PUMP %d", b + 1 );
-			add( n, N_MNA + b, loads::CIRC_PUMP_W, 0.0, LK_CIRC, b );
+			circLoad[b] = add( n, N_MNA + b, loads::CIRC_PUMP_W, 0.0, LK_CIRC, b );
 		}
 		for (int g = 0; g < loads::GPC_COUNT; g++)
 		{
@@ -260,8 +271,53 @@ namespace eps
 		}
 		add( "CCTV MONITOR 1", N_MNA, loads::CCTV_NOMINAL_W, 0.0, LK_CCTV, 0 );
 		add( "CCTV MONITOR 2", N_MNB, loads::CCTV_NOMINAL_W, 0.0, LK_CCTV, 1 );
+
+		// power drawn by the control-bus feeds from each main bus (accounting loads driven by the solved CNTL feed currents, no fixed fictitious draw)
+		static const char* const CNM[3] = {"MNA", "MNB", "MNC"};
+		for (int b = 0; b < 3; b++)
+		{
+			const std::string nm = std::string( "CNTL FEEDS " ) + CNM[b];
+			const int i = model.AddLoad( N_MNA + b, 45.0, 0.0 );
+			if (i >= 0)
+			{
+				model.load[i].rFeed = 0.0;
+				Consumer c;
+				c.index = i;
+				c.kind = LK_CNTLD;
+				c.unit = b;
+				c.name = nm;
+				c.nominalW = 45.0;
+				consumers.push_back( c );
+			}
+		}
+		// MEC 1 and 2 average power (JSC-12561 06030100 / 06030200), fed by main buses A and B [E] and switched by O17 MEC 1/2
+		add( "MEC 1", N_MNA, loads::MEC_AVG_W, 0.0, LK_MEC, 0 );
+		add( "MEC 2", N_MNB, loads::MEC_AVG_W, 0.0, LK_MEC, 1 );
+		// SRB electrical buses (to SRB separation): JSC-12561 section 16 items; halves on SRB A and SRB B are an estimate [E]
+		// MDMs: 16010100 (twin 16010200 [E]), 16010200, 16010300, 16010400 = 52 W each; RGA run: 16030100/16030400 18 W each;
+		// HPU APU controllers 16180100..16180400 12 W each; FSM valves 16220100..4 26 W; fuel shutoff valves 16230100..4 42 W; fuel control valves 16240100..4 42 W at 65% duty (JSC usage text)
+		add( "SRB MDM LL1", N_MNA, 52.0, 0.0, LK_SRB, 0 );
+		add( "SRB MDM LL2", N_MNA, 52.0, 0.0, LK_SRB, 0 );
+		add( "SRB MDM LR1", N_MNB, 52.0, 0.0, LK_SRB, 1 );
+		add( "SRB MDM LR2", N_MNB, 52.0, 0.0, LK_SRB, 1 );
+		for (int b = 0; b < 2; b++)
+		{
+			const int node = N_MNA + b;
+			const char* side = b == 0 ? "SRB A" : "SRB B";
+			char n[40];
+			sprintf_s( n, sizeof( n ), "%s HPU CNTLR 1", side ); add( n, node, 12.0, 0.0, LK_SRB, b );
+			sprintf_s( n, sizeof( n ), "%s HPU CNTLR 2", side ); add( n, node, 12.0, 0.0, LK_SRB, b );
+			sprintf_s( n, sizeof( n ), "%s FSM VALVES", side ); add( n, node, 2.0 * 26.0, 0.0, LK_SRB, b );
+			sprintf_s( n, sizeof( n ), "%s FUEL SOV", side ); add( n, node, 2.0 * 42.0, 0.0, LK_SRB, b );
+			sprintf_s( n, sizeof( n ), "%s FUEL CTL VLV", side ); add( n, node, 2.0 * 42.0 * 0.65, 0.0, LK_SRB, b );
+			sprintf_s( n, sizeof( n ), "%s RGA RUN", side ); add( n, node, 2.0 * 18.0, 0.0, LK_SRB, b );
+		}
+		// ET electrical interface loads from the main buses until ET separation: MPS ET-dependent valve solenoids (JSC-12561 20110100, 20120100, 20130100, 39 W each to MECO+7 s)
+		add( "ET MPS INTERFACE VALVES", N_MNB, 3.0 * 39.0, 0.0, LK_ET, 0 );
 		loadName.resize( MAX_LOADS );
 		for (const Consumer& c : consumers) loadName[c.index] = c.name;
+		static const char* const PL_LOAD_NAME[7] = {"PL PRI FC 3", "PL PRI MNB", "PL PRI MNC", "AFT PL B", "AFT PL C", "AUX PL", "CABIN PL"};
+		for (int k = 0; k < 7; k++) loadName[model.InterfaceLoadIndex( k )] = PL_LOAD_NAME[k];
 		for (int k = 0; k < INVERTER_COUNT; k++)
 		{
 			char n[32];
@@ -336,6 +392,9 @@ namespace eps
 		discsignals::DiscreteBundle* pFlood = BundleManager()->CreateBundle( "PLB_LIGHTS", 16 );
 		for (int l = 0; l < 10; l++) floodLine[l].Connect( pFlood, l );
 		discsignals::DiscreteBundle* pPrsd = BundleManager()->CreateBundle( "PRSD_ValvePositions", 16 );
+		pCw = BundleManager()->CreateBundle( "O17_MEC", 2 );
+		mecSwitch[0].Connect( pCw, 0 );
+		mecSwitch[1].Connect( pCw, 1 );
 		for (int k = 0; k < 3; k++)
 		{
 			reacO2[k].Connect( pPrsd, 4 + k );
@@ -375,6 +434,21 @@ namespace eps
 			((fault == FC_FAULT_COOLANT) ? "coolant pump failed: the cell overheats in 6 minutes unless it is shut down" : "cleared") );
 	}
 
+	void PowerSystem::SetPowerdownGroup( int group, bool on )
+	{
+		if ((group < 0) || (group > 2)) return;
+		if (on)
+		{
+			pdGroups |= (1 << group);
+			if (group > 0) pdGroups |= 1;// Groups B and C are only implemented after Group A (Willsey & Bailey)
+		}
+		else
+		{
+			pdGroups &= ~(1 << group);
+			if (group == 0) pdGroups = 0;// clearing A backs out its dependent powerdowns
+		}
+	}
+
 	void PowerSystem::ReadSwitches( double simt )
 	{
 		if (first)
@@ -386,27 +460,30 @@ namespace eps
 		// the EPS switches are fed by the essential buses (COM 2.8: "essential buses supply power to switches that are necessary to restore power to a failed main DC or AC bus"): with none of them alive
 		// a switch does nothing (the momentary command is lost, the contactor and its talkback stay where they were)
 		const bool control = AnyEssentialBusPowered();
+		// the power contactors and bus ties of bus k are also operated through control bus group k (AB for A, BC for B, CA for C [E]): if all three CNTL buses of the group are out, they lose control
+		bool ctrlBus[3];
+		for (int k = 0; k < 3; k++) ctrlBus[k] = control && model.ControlGroupPowered( k );
 		for (int k = 0; k < 3; k++)
 		{
 			if (Edge( SW_FCBUS_ON + k ))
 			{
-				if (control) model.br[BR_FC_MAIN + k].closed = true;
-				Event( simt, "SWITCH FC/MAIN BUS %s ON%s", CELL[k], control ? "" : ": no control power, nothing moves" );
+				if (ctrlBus[k]) model.br[BR_FC_MAIN + k].closed = true;
+				Event( simt, "SWITCH FC/MAIN BUS %s ON%s", CELL[k], ctrlBus[k] ? "" : ": no control power, nothing moves" );
 			}
 			if (Edge( SW_FCBUS_OFF + k ))
 			{
-				if (control) model.br[BR_FC_MAIN + k].closed = false;
-				Event( simt, "SWITCH FC/MAIN BUS %s OFF%s", CELL[k], control ? "" : ": no control power, nothing moves" );
+				if (ctrlBus[k]) model.br[BR_FC_MAIN + k].closed = false;
+				Event( simt, "SWITCH FC/MAIN BUS %s OFF%s", CELL[k], ctrlBus[k] ? "" : ": no control power, nothing moves" );
 			}
 			if (Edge( SW_TIE_ON + k ))
 			{
-				if (control) tieSwitch[k] = true;
-				Event( simt, "SWITCH MN BUS TIE %s ON%s", CELL[k], control ? "" : ": no control power, nothing moves" );
+				if (ctrlBus[k]) tieSwitch[k] = true;
+				Event( simt, "SWITCH MN BUS TIE %s ON%s", CELL[k], ctrlBus[k] ? "" : ": no control power, nothing moves" );
 			}
 			if (Edge( SW_TIE_OFF + k ))
 			{
-				if (control) tieSwitch[k] = false;
-				Event( simt, "SWITCH MN BUS TIE %s OFF%s", CELL[k], control ? "" : ": no control power, nothing moves" );
+				if (ctrlBus[k]) tieSwitch[k] = false;
+				Event( simt, "SWITCH MN BUS TIE %s OFF%s", CELL[k], ctrlBus[k] ? "" : ": no control power, nothing moves" );
 			}
 			// the inverters of AC bus k+1: the control power of each phase is its AC CONTR circuit breaker
 			for (int p = 0; p < 3; p++)
@@ -443,6 +520,40 @@ namespace eps
 			model.br[BR_ESS_MN + (2 * k)].closed = mn;
 			model.br[BR_ESS_MN + (2 * k) + 1].closed = mn;
 		}
+		// CONTROL BUS PWR MN A/B/C RESET (momentary): opens the RPC feeds while held and clears their trips on release
+		for (int k = 0; k < 3; k++)
+		{
+			const bool reset = Level( SW_CNTL_RESET + k ) && control;
+			if (reset && !model.cntlReset[k]) Event( simt, "CONTROL BUS PWR MN %s RESET", CELL[k] );
+			model.cntlReset[k] = reset;
+		}
+		// payload switches on R1 (switch logic fed by ESS power; contactors keep position if that control power is lost)
+		model.cntlEnabled = true;
+		model.plControl = control;
+		model.plPriMnb = Level( SW_PL_PRI_MNB );
+		model.plPriFc3 = Level( SW_PL_PRI_FC3 );
+		model.plPriMnc = Level( SW_PL_PRI_MNC );
+		model.plAftMnb = Level( SW_PL_AFT_MNB );
+		model.plAftMnc = Level( SW_PL_AFT_MNC );
+		model.plAux = Level( SW_PL_AUX );
+		model.plCabin = Level( SW_PL_CABIN_A ) ? 0 : (Level( SW_PL_CABIN_B ) ? 1 : -1);
+		const int plKey[4] = {
+			(model.plPriFc3 ? 1 : (model.plPriMnb ? 2 : (model.plPriMnc ? 3 : 0))),
+			(model.plAftMnb ? 1 : 0) + (model.plAftMnc ? 2 : 0),
+			model.plCabin + 1,
+			model.plAux ? 1 : 0
+		};
+		for (int g = 0; g < 4; g++)
+		{
+			if ((prevPlSwitchKey[g] != -99) && (plKey[g] != prevPlSwitchKey[g]) && control) model.ResetPayloadProtection( g );
+			prevPlSwitchKey[g] = plKey[g];
+		}
+		// stage and ground electrical interfaces: SRB buses disconnected at SRB SEP, ET interface at ET SEP, GSE only with T-0 umbilical connected before liftoff
+		const int status = STS()->Get_status();
+		model.srbBusConnected = (status < STATE_STAGE2);
+		model.etIfConnected = (status < STATE_ORBITER) && !STS()->HasETSepReleased();
+		T0UmbilicalReference* t0 = STS()->T0UmbRef();
+		model.gseOn = gseEnabled && (t0 != NULL) && t0->IsConnected() && (status == STATE_PRELAUNCH);
 		// a cable that burnt through stays open: no switch closes it
 		for (int k = 0; k < BRANCH_COUNT; k++)
 		{
@@ -588,7 +699,7 @@ namespace eps
 			if (c.name == name)
 			{
 				const Load& l = model.load[c.index];
-				return (l.on && !l.dropped) ? l.power : 0.0;
+				return (l.on && !l.dropped && !l.tripped) ? l.power : 0.0;
 			}
 		return 0.0;
 	}
@@ -654,10 +765,37 @@ namespace eps
 					// the pump has the bus that its switch of the panel A12 selects, and none with the switch OFF
 					WSB* w = STS()->GetWSB( c.unit + 1 );
 					const int bus = CircBus( c.unit + 1 );
-					l.on = (w != NULL) && (bus >= 0) && w->CirculationPumpRunning();
+					l.on = (w != NULL) && (bus >= 0) && w->CirculationPumpRunning() && !(pdGroups & 4);
 					if (bus >= 0) l.node = N_MNA + bus;
 					break;
 				}
+				case LK_CNTLD:
+					l.on = true;
+					l.power = model.ControlMainDrawW( c.unit );// solved CNTL feed draw from this main bus (0 when the feeds are open or tripped)
+					break;
+				case LK_MEC:
+					// MEC 1/2 electronics draw while powered by their O17 switch and their ET interface supply is present (before ET separation)
+					l.on = mecSwitch[c.unit].IsSet() && model.etIfConnected;
+					if (l.on) l.power = c.nominalW;
+					break;
+				case LK_SRB:
+					l.on = model.srbBusConnected && (epsitems::PhaseOf( ctx.mm ) == epsitems::PH_ASCENT);
+					if (l.on) l.power = c.nominalW;
+					break;
+				case LK_ET:
+					l.on = model.etIfConnected && ((epsitems::PhaseOf( ctx.mm ) == epsitems::PH_ASCENT) || (mecoSinceS < 7.0));
+					if (l.on) l.power = c.nominalW;
+					break;
+				case LK_RG:
+					l.on = true;
+					// Group B / C turn off the primary RJDF/RJDA driver logic (Willsey Fig. 2 steps 9-10, Fig. 3 steps 6-7; retained share [E])
+					l.power = c.nominalW * ((pdGroups & 6) ? 0.5 : 1.0);
+					break;
+				case LK_COMM:
+					l.on = true;
+					// Group C unpowers Ku-band systems and UHF mode (Willsey Fig. 3 steps 12-13; fraction of the aggregate communications group [E])
+					l.power = c.nominalW * ((pdGroups & 4) ? 0.5 : 1.0);
+					break;
 				case LK_MDM:
 				{
 					// the input is on when its switch is, and takes the power of the MDM from the bus that feeds it (the other one when its bus is lost); the MDM divides its power by the inputs that carry
@@ -757,7 +895,9 @@ namespace eps
 				}
 				case LK_PHASE:
 				{
-					const double w = epsitems::PHASE_AVIONICS_W[epsitems::PhaseOf( ctx.mm )];
+					double w = epsitems::PHASE_AVIONICS_W[epsitems::PhaseOf( ctx.mm )];
+					// Group A powerdown removes ascent equipment not required on orbit (post-insertion avionics list; Willsey Group A)
+					if ((pdGroups & 1) && (epsitems::PhaseOf( ctx.mm ) == epsitems::PH_POST)) w = 0.0;
 					l.on = (w > 0.0);
 					if (w > 0.0) l.power = w / 3.0;
 					break;
@@ -772,6 +912,15 @@ namespace eps
 				default:
 					l.on = true;
 			}
+			// cycling a consumer switch or breaker OFF -> ON resets its tripped RPC / fuse (JSC 3.5.3)
+			bool swPos = true;
+			if (c.kind == LK_MMU) swPos = mmuPower[c.unit].IsSet();
+			else if (c.kind == LK_IDP) swPos = idpSwitch[c.unit].IsSet();
+			else if (c.kind == LK_MDU) swPos = displaypower::IsCrtMdu( c.unit ) ? idpSwitch[c.unit - displaypower::FIRST_CRT_MDU].IsSet() : mduBreaker[c.unit].IsSet();
+			else if (c.kind == LK_MEC) swPos = mecSwitch[c.unit].IsSet();
+			else if (c.kind == LK_CIRC) swPos = (CircBus( c.unit + 1 ) >= 0);
+			if (swPos && !loadSwPrev[c.index]) model.ResetLoad( c.index );
+			loadSwPrev[c.index] = swPos;
 		}
 		// starting current of the AC motors: brief inrush (MOTOR_INRUSH_K, MOTOR_INRUSH_TAU) at a low starting power factor [E], on the AC phases of the motor
 		constexpr double AC_MOTOR_START_PF = 0.4;
@@ -801,7 +950,7 @@ namespace eps
 		}
 		// the lighting: its power follows the floodlights that are on and the knobs of the panel lights
 		CabinLighting* cl = STS()->GetCabinLighting();
-		const double lightW = (cl != NULL) ? ((loads::LIGHT_FLOOD_W * cl->GetMeanFloodLevel()) + (loads::LIGHT_PANEL_W * cl->GetMeanPanelScale())) : 0.0;
+		const double lightW = (cl != NULL) ? (((loads::LIGHT_FLOOD_W * cl->GetMeanFloodLevel()) + (loads::LIGHT_PANEL_W * cl->GetMeanPanelScale())) * PowerdownLightFactor()) : 0.0;
 		// AC loads of the phase buses: the equipment (shared by the nine phases), the lighting, the pumps of the fuel cell of the bus, and the motors of the OMS/RCS valves that move
 		const RCSFeed* rf = STS()->GetRCSFeed();
 		for (int b = 0; b < AC_BUS_COUNT; b++)
@@ -811,7 +960,7 @@ namespace eps
 			{
 				double pw = (((loads::AC_EQUIPMENT_W + lightW) / INVERTER_COUNT) * loads::AC_PHASE_WEIGHT[b][ph]) + (acItemW[b] / 3.0);// W per phase
 				double va = (pw / loads::PF_BASE) + (acItemStartVa[b] / 3.0);
-				if (model.fc[b].on && (model.fc[b].fault != FC_FAULT_COOLANT))
+				if (PumpsWork( b ))
 				{
 					const double p = loads::FCP_AC_W / 3.0;
 					pw += p;
@@ -837,7 +986,10 @@ namespace eps
 			if (w == NULL) continue;
 			const int bus = CircBus( s );
 			const double v = (bus >= 0) ? model.volt[N_MNA + bus] : 0.0;
-			w->SetCirculationPower( (bus >= 0) && (v >= loads::CIRC_MIN_V), (v >= 28.0) ? 1.0 : (v / 28.0) );
+			const int li = circLoad[s - 1];
+			const bool elecOk = (li >= 0) && model.load[li].on && !model.load[li].tripped && !model.load[li].dropped;
+			// no mechanical circulation when the electrical protection tripped or the load dropped out (at the same minimum voltage as the load)
+			w->SetCirculationPower( elecOk && !(pdGroups & 4) && (v >= loads::CIRC_MIN_V), (v >= 28.0) ? 1.0 : (v / 28.0) );
 			// the heaters of the water lines of the system (TANK/FUEL LINE/H2O SYS A or B on AUTO) have power from the main bus of the system (A) or the next one (B) [E]
 			const bool heatA = apuHeater[2 * (s - 1)].IsSet() && BusPowered( N_MNA + s - 1 );
 			const bool heatB = apuHeater[(2 * (s - 1)) + 1].IsSet() && BusPowered( N_MNA + (s % 3) );
@@ -845,10 +997,10 @@ namespace eps
 		}
 		int live = 0;
 		for (int k = 0; k < INVERTER_COUNT; k++)
-			if (model.inv[k].acOn && (model.inv[k].vOut > 100.0)) live++;
+			if (model.inv[k].acOn && (model.inv[k].vLoad > 105.0)) live++;
 		lightFactor = static_cast<double>(live) / INVERTER_COUNT;
 		CabinLighting* cl = STS()->GetCabinLighting();
-		if (cl != NULL) cl->SetPowerFactor( lightFactor );
+		if (cl != NULL) cl->SetPowerFactor( lightFactor * PowerdownLightFactor() );
 	}
 
 	void PowerSystem::UseReactants( void )
@@ -934,7 +1086,7 @@ namespace eps
 			const FuelCell& f = model.fc[k];
 			// READY FOR LOAD and COOLANT PUMP dP are sensors of the electronics unit: barberpole without the essential bus power (COM 2.8); the contactors, the inverters and the ties are latched, they keep their flags
 			put( TBL_READY + k, FcReady( f ) && EcuPowered( k ) );
-			put( TBL_COOLANT + k, f.on && PumpsWork( k ) && EcuPowered( k ) );
+			put( TBL_COOLANT + k, PumpsWork( k ) && EcuPowered( k ) );
 
 			// the C/W parameters: the limits of the PROM (0 to 5 V): the undervolt of a main bus is below 26.4 V = 3.3 V of 40 V full scale, the sensors of the AC
 			// buses and the reactant valves are discretes, the pump of the cell below 4.8 V
@@ -944,14 +1096,18 @@ namespace eps
 			cwOut[6 + k].SetLine( model.ac[k].overloadAlarm ? 5.0f : 0.0f );
 			cwOut[9 + k].SetLine( reacO2[k].IsSet() ? 5.0f : 0.0f );
 			cwOut[12 + k].SetLine( reacH2[k].IsSet() ? 5.0f : 0.0f );
-			cwPump[k].SetLine( (f.on && PumpsWork( k )) ? 5.0f : 0.0f );
+			cwPump[k].SetLine( PumpsWork( k ) ? 5.0f : 0.0f );
 			// the stack temperature of the C/W: the scale is -75 F at 0 V and 75 F per volt (the limits of the C/W, 3.3 V and 4.25 V, are the 172.5 F and 243.7 F of the COM 4.1)
 			{
 				const double sv = (epsmodel::FcStackTemp( f ) + 75.0) / 75.0;
 				cwStack[k].SetLine( static_cast<float>((sv < 0.0) ? 0.0 : ((sv > 5.0) ? 5.0 : sv)) );
 			}
 		}
-	}
+			const int priSrc = model.PriPlSource();
+		if (priSrc == 1) tb[TBL_PRI_MNB].SetLine(); else tb[TBL_PRI_MNB].ResetLine();
+		if (priSrc == 0) tb[TBL_PRI_FC3].SetLine(); else tb[TBL_PRI_FC3].ResetLine();
+		if (priSrc == 2) tb[TBL_PRI_MNC].SetLine(); else tb[TBL_PRI_MNC].ResetLine();
+}
 
 	void PowerSystem::OnPreStep( double simt, double simdt, double mjd )
 	{
@@ -969,6 +1125,12 @@ namespace eps
 		UpdateFuelCells( simt, simdt );
 		UpdateCables( simt );
 		for (int l = 0; l < SW_LINES; l++) swPrev[l] = sw[l].IsSet();// after all that read the edges of the switches (the levers of the cells too)
+		// MECO proxy for the MPS valve loads to MECO+7 s: first transition out of the ascent major modes after a phase in PH_ASCENT
+		const bool ascPhase = (epsitems::PhaseOf( static_cast<int>( STS()->GetGPCMajorMode() ) ) == epsitems::PH_ASCENT);
+		if (!mecoPhaseInit) { prevAscentPhase = ascPhase; mecoPhaseInit = true; }
+		if (!ascPhase && prevAscentPhase) mecoSinceS = 0.0;
+		if (mecoSinceS < 7.0) mecoSinceS += simdt;
+		prevAscentPhase = ascPhase;
 		UpdateConsumers( simdt );
 		if (simdt > 0.0) model.Step( simdt );
 		UpdateSupplies( simt, simdt );
@@ -987,6 +1149,13 @@ namespace eps
 				Event( simt, "POWERDOWN REQUIRED: the load is %.1f kW with %d fuel cells running, over the %.0f kW of the rule", model.LoadPower() * 1.0e-3, running, loads::TWO_CELL_LIMIT_W * 1.0e-3 );
 			}
 			if (!over) twoCellOverLogged = false;
+		}
+		if (pdGroups != prevPdGroups)
+		{
+			static const char* const PN[3] = {"A", "B", "C"};
+			for (int g = 0; g < 3; g++)
+				if (((pdGroups >> g) & 1) != ((prevPdGroups >> g) & 1)) Event( simt, "POWERDOWN GROUP %s %s", PN[g], (pdGroups >> g) & 1 ? "ON" : "OFF" );
+			prevPdGroups = pdGroups;
 		}
 		PublishTalkbacks();
 		LogStep( simt );
@@ -1102,9 +1271,11 @@ namespace eps
 			if (model.br[k].closed != prevBr[k])
 			{
 				prevBr[k] = model.br[k].closed;
-				static const char* NAME[BRANCH_COUNT] = {"FC1-MNA", "FC2-MNB", "FC3-MNC", "TIE MNA-MNB", "TIE MNB-MNC", "TIE MNC-MNA", "FC1-ESS1BC", "FC2-ESS2CA", "FC3-ESS3AB",
+				static const char* NAME[15] = {"FC1-MNA", "FC2-MNB", "FC3-MNC", "TIE MNA-MNB", "TIE MNB-MNC", "TIE MNC-MNA", "FC1-ESS1BC", "FC2-ESS2CA", "FC3-ESS3AB",
 					"MNB-ESS1BC", "MNC-ESS1BC", "MNC-ESS2CA", "MNA-ESS2CA", "MNA-ESS3AB", "MNB-ESS3AB"};
-				Event( simt, "CONNECTION %s %s", NAME[k], model.br[k].closed ? "CLOSED" : "OPEN" );
+				char other[48];
+				if (k >= 15) { sprintf_s( other, sizeof( other ), "EPS branch %d", k ); Event( simt, "CONNECTION %s %s", other, model.br[k].closed ? "CLOSED" : "OPEN" ); }
+				else Event( simt, "CONNECTION %s %s", NAME[k], model.br[k].closed ? "CLOSED" : "OPEN" );
 			}
 		}
 		// once when it happens (the network is solved every step)
@@ -1180,6 +1351,14 @@ namespace eps
 			cn += sprintf_s( cab + cn, sizeof( cab ) - cn, "%s%.1f:%d%d%d", (k > 0) ? " " : "", b.tempC, b.smoke ? 1 : 0, b.fire ? 1 : 0, b.burnt ? 1 : 0 );
 		}
 		oapiWriteScenario_string( scn, "CABLES", cab );
+		const unsigned long long auxMask = model.AuxTripMask();
+		if (auxMask != 0) { sprintf_s( buf, sizeof( buf ), "%llx", auxMask ); oapiWriteScenario_string( scn, "AUX_TRIP", buf ); }
+		sprintf_s( buf, sizeof( buf ), "%x", model.AuxPosMask() );
+		oapiWriteScenario_string( scn, "AUX_POS", buf );
+		sprintf_s( buf, sizeof( buf ), "%d", pdGroups );
+		if (pdGroups != 0) oapiWriteScenario_string( scn, "PWRDN_GRPS", buf );
+		sprintf_s( buf, sizeof( buf ), "%d", gseEnabled ? 1 : 0 );
+		if (!gseEnabled) oapiWriteScenario_string( scn, "GSE_PWR", buf );
 		if (twoCellOverTime > 0.0 || twoCellOverLogged)
 		{
 			sprintf_s( buf, sizeof( buf ), "%.17g %d", twoCellOverTime, twoCellOverLogged ? 1 : 0 );
@@ -1189,6 +1368,35 @@ namespace eps
 
 	bool PowerSystem::OnParseLine( const char* line )
 	{
+		if (!_strnicmp( line, "AUX_POS ", 8 ))
+		{
+			unsigned int m = 0;
+			if (sscanf_s( line + 8, "%x", &m ) == 1) model.SetAuxPositions( m );
+			return true;
+		}
+		if (!_strnicmp( line, "AUX_TRIP ", 9 ))
+		{
+			unsigned long long m = 0;
+			if (sscanf_s( line + 9, "%llx", &m ) == 1) model.SetAuxTripMask( m );
+			return true;
+		}
+		if (!_strnicmp( line, "PWRDN_GRPS ", 11 ))
+		{
+			int m = 0;
+			if (sscanf_s( line + 11, "%d", &m ) == 1)
+			{
+				pdGroups = m & 7;
+				if (!(pdGroups & 1)) pdGroups &= ~6;// B and C only exist after A
+				prevPdGroups = pdGroups;
+			}
+			return true;
+		}
+		if (!_strnicmp( line, "GSE_PWR ", 8 ))
+		{
+			int on = 1;
+			if (sscanf_s( line + 8, "%d", &on ) == 1) gseEnabled = (on != 0);
+			return true;
+		}
 		if (!_strnicmp( line, "POWERDOWN ", 10 ))
 		{
 			double elapsed = 0.0;

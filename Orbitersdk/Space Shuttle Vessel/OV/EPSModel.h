@@ -141,7 +141,7 @@ namespace epsmodel
 	inline constexpr double J_REG = 1.0e-2;// [S] added to the diagonal of the Jacobian: a bus with no conductance does not jump in one step
 	inline constexpr double DIODE_SOFT = 0.003;// [V] the diode turns on smoothly (softplus): the iteration needs a slope; the leakage of a bus that only diodes feed shows as an offset of about 15 mV
 
-	inline constexpr int MAX_LOADS = 192;
+	inline constexpr int MAX_LOADS = 224;
 	inline constexpr double PTC_SHIFT_START = 10.0;// [S] shift of the diagonal at the start of the pseudo-transient iteration (the capacitance of the buses over the time step)
 	inline constexpr double PTC_SHIFT_MIN = 1.0e-9;// [S] smallest shift: the iteration ends as Newton's
 	inline constexpr int PTC_ITERATIONS = 400;// steps of the pseudo-transient iteration at most
@@ -156,6 +156,21 @@ namespace epsmodel
 	inline constexpr double BUS_UNDERVOLT_CW = 26.4;
 	inline constexpr double BUS_SM_ALERT = 27.0;
 	inline constexpr double ESS_SM_ALERT = 25.0;
+	inline constexpr double CNTL_SM_ALERT = 24.5;// [V] SM ALERT below 24.5 V on a control bus (JSC-12770 Vol. 2 3.3.1.3)
+	inline constexpr double CNTL_AMPS = 5.0;// [A] control bus current rating (JSC 3.5.1)
+	inline constexpr double CNTL_R = 0.02, CNTL_VF = 0.7;// [ohm], [V] [E] control bus RPC / diode feed resistance and diode drop
+	inline constexpr double CNTL_DEFAULT_W = 15.0;// [W] [E] D&C switch/relay logic per control bus (control buses supply no operational system loads, JSC 3.3.1.3)
+	// payload interface protection and feeders (JSC-12770 Vol. 2 3.3.4: PRI PL 7 kW cont / 12 kW peak from FC 3, 5/8 kW from MN B or C;
+	// AFT PL 1.5 kW / 2 kW peak and >= 24 V; peak trip times are estimates [E] because the text gives no peak duration)
+	inline constexpr double PRI_FC3_I = 260.0, PRI_FC3_TAU = 25.0;// [A], [s] 7 kW does not trip; sustained 12 kW (~428 A) trips in ~14 s [E]
+	inline constexpr double PRI_MN_I = 185.0, PRI_MN_TAU = 20.0;// [A], [s] 5 kW does not trip; sustained 8 kW (~285 A) trips in ~15 s [E]
+	inline constexpr double AFT_PL_I = 58.0, AFT_PL_TAU = 5.0;// [A], [s] pickup 63.8 A: 1.5 kW at 24 V (62.5 A) never trips; 2 kW at 28 V (~71 A) trips in ~20 s [E]
+	inline constexpr double R_PAYLOAD_PRI_FC3 = 0.004, R_PAYLOAD_PRI_MN = 0.004, R_PAYLOAD_AFT = 0.01, R_PAYLOAD_CABIN = 0.01;// [ohm] [E] contactor and feeder resistance
+	// GSE ground power through the T-0 umbilical (JSC-12770 Vol. 2 3.3.5): Thevenin ground converter with diode isolation to each main bus
+	inline constexpr double GSE_VOLT = 32.5;// [V] [E] ground converter open-circuit voltage behind the umbilical contactor/diode
+	inline constexpr double GSE_R = 0.004, GSE_VF = 0.6;// [ohm], [V] [E] combined converter/feeder resistance and isolation diode drop
+
+	enum PlBus {PL_PRI = 0, PL_AFT_B, PL_AFT_C, PL_AUX, PL_CABIN, PL_BUS_COUNT};
 
 	// protection: above the pick-up the heat of the device grows with (I / rated)^2 - PICKUP^2 and the device trips at 1; the RPC trips in 2.5 s at 150%
 	inline constexpr double PICKUP = 1.1;// [E] a device never trips below 110% of its rating
@@ -525,7 +540,24 @@ namespace epsmodel
 		bool voltageAlarm, overloadAlarm;
 	};
 
-	class Eps
+		/** Passive branch feed of an auxiliary interface outside the main 9-node Newton matrix (computed algebraically from the main bus voltages). */
+	struct AuxFeed
+	{
+		double r, vf;
+		bool diode, closed, tripped;
+		double current, heat, iLimit, iTau;
+	};
+
+	inline double AuxCurrent( const AuxFeed& b, double va, double vb )
+	{
+		if (!b.closed || b.tripped) return 0.0;
+		if (!b.diode) return (va - vb) / b.r;
+		const double d = va - vb - b.vf;
+		const double x = d / DIODE_SOFT;
+		return (x > 30.0) ? (d / b.r) : (DIODE_SOFT / b.r * log1p( exp( x ) ));
+	}
+
+class Eps
 	{
 	public:
 		FuelCell fc[3];
@@ -535,6 +567,21 @@ namespace epsmodel
 		AcBus ac[AC_BUS_COUNT];
 		double volt[NODE_COUNT];// [V] result of the last step
 		bool converged;
+
+		// inputs and state of the auxiliary interfaces (modelled outside the 9-node Newton matrix or by interface loads on the main buses)
+		bool gseOn = false;// ground support power on and connected through the T-0 umbilical
+		double gseV = GSE_VOLT;
+		bool cntlEnabled = true;
+		bool r15ControlCb[3] = {true, true, true};// R15 breakers CONTROL BUS AB / BC / CA
+		bool cntlReset[3] = {false, false, false};// CONTROL BUS PWR MN A, B, C held at RESET
+		double cntlLoadW[9];// [W] load of each control bus (15 W default [E]); tests can raise one to overload its RPC feeds
+		bool plControl = true;
+		bool plPriMnb = false, plPriFc3 = false, plPriMnc = false;
+		bool plAftMnb = false, plAftMnc = false;
+		bool plAux = false;
+		int plCabin = -1;// PAYLOAD CABIN: -1 OFF, 0 MN A, 1 MN B
+		double plLoadW[PL_BUS_COUNT];// [W] consumer demand on PRI PL, AFT B, AFT C, AUX, CABIN PL (0 by default: no payload profile invented)
+		bool srbBusConnected = false, etIfConnected = false;
 
 		Eps()
 		{
@@ -581,6 +628,15 @@ namespace epsmodel
 				for (int s = 0; s < 2; s++)
 					SetBranch( BR_ESS_MN + (2 * e) + s, SRC[e][s], N_ESS1BC + e, R_ESS_MN, true, VF_ESS_MN );
 			for (int k = 0; k < MAX_LOADS; k++) load[k].used = false;
+			for (int k = 0; k < 3; k++) InitAuxFeed( gseBr[k], GSE_R, GSE_VF, true, 0.0 );
+			for (int k = 0; k < 27; k++)
+			{
+				InitAuxFeed( cntlBr[k], CNTL_R, CNTL_VF, true, CNTL_AMPS );// 5 A control bus rating on each feed (JSC 3.5.1); third feed also behind the R15 breaker
+				cntlBr[k].iTau = RPC_TAU;
+			}
+			for (int k = 0; k < 9; k++) { cntlVolt[k] = 0.0; cntlLoadW[k] = CNTL_DEFAULT_W; }
+			cntlMainW[0] = cntlMainW[1] = cntlMainW[2] = 0.0;
+			for (int k = 0; k < PL_BUS_COUNT; k++) plLoadW[k] = 0.0;
 			loadCount = 0;
 			for (int k = 0; k < INVERTER_COUNT; k++)
 			{
@@ -600,6 +656,23 @@ namespace epsmodel
 				iv.load = AddLoad( N_MNA + iv.bus, 0.0, 0.0, INV_DROP_V );
 				load[iv.load].on = false;
 			}
+			// payload interface contactors/feeds represented as loads on their source bus: Newton solves the feeder drop, the I^2t trip and the brownout
+			plPriLi[0] = AddLoad( N_FC3, 0.0, PRI_FC3_I, BUS_MIN_V, PRI_FC3_TAU );
+			plPriLi[1] = AddLoad( N_MNB, 0.0, PRI_MN_I, BUS_MIN_V, PRI_MN_TAU );
+			plPriLi[2] = AddLoad( N_MNC, 0.0, PRI_MN_I, BUS_MIN_V, PRI_MN_TAU );
+			for (int k = 0; k < 3; k++) { load[plPriLi[k]].rFeed = (k == 0) ? R_PAYLOAD_PRI_FC3 : R_PAYLOAD_PRI_MN; load[plPriLi[k]].on = false; }
+			plAftLi[0] = AddLoad( N_MNB, 0.0, AFT_PL_I, BUS_MIN_V, AFT_PL_TAU );
+			plAftLi[1] = AddLoad( N_MNC, 0.0, AFT_PL_I, BUS_MIN_V, AFT_PL_TAU );
+			plAuxLi = AddLoad( N_MNA, 0.0, AFT_PL_I, BUS_MIN_V, AFT_PL_TAU );
+			plCabLi = AddLoad( N_MNA, 0.0, AFT_PL_I, BUS_MIN_V, AFT_PL_TAU );
+			for (int k = 0; k < 2; k++) load[plAftLi[k]].rFeed = R_PAYLOAD_AFT;
+			load[plAuxLi].rFeed = R_PAYLOAD_AFT;
+			load[plCabLi].rFeed = R_PAYLOAD_CABIN;
+			load[plAftLi[0]].on = load[plAftLi[1]].on = load[plAuxLi].on = load[plCabLi].on = false;
+			priSel = -1;
+			cabSel = -1;
+			auxClosed = false;
+			for (int k = 0; k < 2; k++) aftClosed[k] = false;
 			for (int b = 0; b < AC_BUS_COUNT; b++) SetAcDefaults( ac[b] );
 			for (int n = 0; n < NODE_COUNT; n++) volt[n] = 0.0;
 			converged = true;
@@ -732,6 +805,137 @@ namespace epsmodel
 			load[k].heat = 0.0;
 		}
 
+		double ControlBusVoltage( int index ) const {return (index >= 0 && index < 9) ? cntlVolt[index] : 0.0;}
+		bool ControlBusPowered( int index ) const {return ControlBusVoltage( index ) >= BUS_MIN_V;}
+		bool ControlGroupPowered( int group ) const
+		{
+			if ((group < 0) || (group > 2)) return false;
+			for (int j = 0; j < 3; j++) if (ControlBusPowered( (3 * group) + j )) return true;
+			return false;
+		}
+		bool ControlBusSmAlert( void ) const
+		{
+			for (int j = 0; j < 9; j++) if (cntlVolt[j] < CNTL_SM_ALERT) return true;
+			return false;
+		}
+		bool CntlFeedTripped( int bus, int feed ) const {return cntlBr[(9 * (bus / 3)) + (3 * (bus % 3)) + feed].tripped;}
+		bool CntlFeedClosed( int bus, int feed ) const
+		{
+			const AuxFeed& b = cntlBr[(9 * (bus / 3)) + (3 * (bus % 3)) + feed];
+			return b.closed && !b.tripped;
+		}
+		/** Resets the RPC trips of the control-bus feeds supplied from main bus mainBus (0, 1, 2); R15 breaker feed is not an RPC. */
+		void ResetControlBusFromMain( int mainBus )
+		{
+			static const int SRC[3][3] = {{0, 1, 2}, {1, 2, 0}, {2, 0, 1}};
+			for (int c = 0; c < 3; c++)
+				for (int j = 0; j < 3; j++)
+					for (int f = 0; f < 2; f++)
+						if (SRC[c][f] == mainBus)
+						{
+							AuxFeed& b = cntlBr[(9 * c) + (3 * j) + f];
+							b.tripped = false;
+							b.heat = 0.0;
+						}
+		}
+		void ResetPayloadProtection( int group )
+		{
+			if (group == 0) for (int k = 0; k < 3; k++) ResetLoad( plPriLi[k] );
+			else if (group == 1) for (int k = 0; k < 2; k++) ResetLoad( plAftLi[k] );
+			else if (group == 2) ResetLoad( plCabLi );
+			else if (group == 3) ResetLoad( plAuxLi );
+		}
+		/** Source contactor connecting a source to PRI PL: 0 FC 3, 1 MN B, 2 MN C, -1 none (open when its protection tripped). */
+		int PriPlSource( void ) const
+		{
+			return (priSel >= 0 && !load[plPriLi[priSel]].tripped) ? priSel : -1;
+		}
+		double PayloadVoltage( int which ) const
+		{
+			if (which == PL_PRI) { const int s = PriPlSource(); return (s < 0 || load[plPriLi[s]].dropped) ? 0.0 : LoadTerminal( load[plPriLi[s]], volt[load[plPriLi[s]].node] ); }
+			if (which == PL_AFT_B || which == PL_AFT_C) { const int k = (which == PL_AFT_B) ? 0 : 1; return (!aftClosed[k] || load[plAftLi[k]].tripped || load[plAftLi[k]].dropped) ? 0.0 : LoadTerminal( load[plAftLi[k]], volt[N_MNB + k] ); }
+			if (which == PL_AUX) return (!auxClosed || load[plAuxLi].tripped || load[plAuxLi].dropped) ? 0.0 : fmax( 0.0, LoadTerminal( load[plAuxLi], volt[load[plAuxLi].node] ) - 0.7 );
+			if (which == PL_CABIN) return ((cabSel < 0) || load[plCabLi].tripped || load[plCabLi].dropped) ? 0.0 : LoadTerminal( load[plCabLi], volt[load[plCabLi].node] );
+			return 0.0;
+		}
+		double ControlMainDrawW( int mainBus ) const {return (mainBus >= 0 && mainBus < 3) ? cntlMainW[mainBus] : 0.0;}
+		/** Internal Load index of the 7 payload interface contactor entries (for naming in the log). */
+		int InterfaceLoadIndex( int k ) const
+		{
+			if (k >= 0 && k < 3) return plPriLi[k];
+			if (k >= 3 && k < 5) return plAftLi[k - 3];
+			if (k == 5) return plAuxLi;
+			return plCabLi;
+		}
+		unsigned int AuxPosMask( void ) const
+		{
+			return static_cast<unsigned int>( (priSel + 1) | ((cabSel + 1) << 2) | (aftClosed[0] ? (1 << 4) : 0) | (aftClosed[1] ? (1 << 5) : 0) | (auxClosed ? (1 << 6) : 0) );
+		}
+		/** Restores contactor selections latched in a saved scenario (used on first sync if ESS switch control power is absent). */
+		void SetAuxPositions( unsigned int m )
+		{
+			priSel = static_cast<int>( m & 3u ) - 1;
+			if (priSel > 2) priSel = -1;
+			cabSel = static_cast<int>( (m >> 2) & 3u ) - 1;
+			if (cabSel > 1) cabSel = -1;
+			auxPosJustLoaded = true;
+			aftClosed[0] = ((m >> 4) & 1u) != 0;
+			aftClosed[1] = ((m >> 5) & 1u) != 0;
+			auxClosed = ((m >> 6) & 1u) != 0;
+			// reflect immediately in the backing Loads for callers before the first step
+			for (int k = 0; k < 3; k++) load[plPriLi[k]].on = (priSel == k);
+			for (int k = 0; k < 2; k++) load[plAftLi[k]].on = aftClosed[k];
+			load[plCabLi].on = (cabSel >= 0);
+			if (cabSel >= 0) load[plCabLi].node = N_MNA + cabSel;
+			load[plAuxLi].on = auxClosed;
+		}
+		double PrfltVoltage( int k ) const {return (gseOn && (k == 0 || k == 1)) ? fmax( 0.0, gseV - GSE_VF - (0.0001 * k) ) : 0.0;}
+		double SrbBusVoltage( int which ) const
+		{
+			if (!srbBusConnected || (which < 0) || (which > 1)) return 0.0;
+			return fmax( 0.0, fmax( volt[N_MNA + which], volt[N_MNC] ) - 0.7 - 0.002 * 20.0 );// diode and feeder drop [E]
+		}
+		double EtIfVoltage( void ) const
+		{
+			if (!etIfConnected) return 0.0;
+			return fmax( 0.0, fmax( volt[N_MNA], fmax( volt[N_MNB], volt[N_MNC] ) ) - 0.7 - 0.002 * 20.0 );
+		}
+		/** Ground power delivered by GSE [W]. */
+		double GsePower( void ) const
+		{
+			if (!gseOn) return 0.0;
+			double i = 0.0;
+			for (int k = 0; k < 3; k++) i += fmax( 0.0, AuxCurrent( gseBr[k], gseV, volt[N_MNA + k] ) );
+			return gseV * i;
+		}
+		/** Losses in the GSE feeders [W] (power delivered by GSE already includes it in the source-to-bus balance via the diode branch current). */
+		double GseFeederLoss( void ) const
+		{
+			double p = 0.0;
+			for (int k = 0; k < 3; k++) { const double i = fmax( 0.0, AuxCurrent( gseBr[k], gseV, volt[N_MNA + k] ) ); p += i * i * GSE_R; }
+			return p;
+		}
+		/** Packed latch state of CNTL RPC trips (27 bits) and interface Load trips (7 bits) for scenario persistence. */
+		unsigned long long AuxTripMask( void ) const
+		{
+			unsigned long long m = 0;
+			for (int k = 0; k < 27; k++) if (cntlBr[k].tripped) m |= (1ULL << k);
+			int li[7] = {plPriLi[0], plPriLi[1], plPriLi[2], plAftLi[0], plAftLi[1], plAuxLi, plCabLi};
+			for (int k = 0; k < 7; k++) if (load[li[k]].tripped) m |= (1ULL << (27 + k));
+			return m;
+		}
+		void SetAuxTripMask( unsigned long long m )
+		{
+			for (int k = 0; k < 27; k++) { cntlBr[k].tripped = ((m >> k) & 1ULL) != 0; cntlBr[k].heat = 0.0; }
+			int li[7] = {plPriLi[0], plPriLi[1], plPriLi[2], plAftLi[0], plAftLi[1], plAuxLi, plCabLi};
+			for (int k = 0; k < 7; k++)
+			{
+				const bool tr = ((m >> (27 + k)) & 1ULL) != 0;
+				load[li[k]].tripped = tr;
+				load[li[k]].heat = 0.0;
+			}
+		}
+
 		/**
 		 * One step of any length (the time acceleration makes it long): the network is quasi static, so the cost does not depend on dt, but the events
 		 * (a device that trips, the electronics that drop out, the timers of the AC sensors) are found and the step is cut at each of them,
@@ -739,11 +943,13 @@ namespace epsmodel
 		 */
 		void Step( double dt )
 		{
+			SyncAuxInputs();
 			double left = dt;
 			for (int n = 0; (n < MAX_SUBSTEPS) && (left > 1.0e-9); n++)
 			{
 				UpdateInverters();
 				converged = Solve();
+				SolveAuxVoltages();
 				const double h = NextEvent( left );
 				Update( h );
 				left -= h;
@@ -752,8 +958,10 @@ namespace epsmodel
 			{
 				UpdateInverters();
 				converged = Solve();
+				SolveAuxVoltages();
 				Update( left );
 			}
+			SolveAuxVoltages();
 		}
 
 		/** Runs steps of 0.1 s with nothing changing (to settle the dynamics of the electronics after a change). */
@@ -821,10 +1029,114 @@ namespace epsmodel
 		bool SmAlertVoltage( void ) const
 		{
 			return (volt[N_MNA] <= BUS_SM_ALERT) || (volt[N_MNB] <= BUS_SM_ALERT) || (volt[N_MNC] <= BUS_SM_ALERT)
-				|| (volt[N_ESS1BC] < ESS_SM_ALERT) || (volt[N_ESS2CA] < ESS_SM_ALERT) || (volt[N_ESS3AB] < ESS_SM_ALERT);
+				|| (volt[N_ESS1BC] < ESS_SM_ALERT) || (volt[N_ESS2CA] < ESS_SM_ALERT) || (volt[N_ESS3AB] < ESS_SM_ALERT)
+				|| ControlBusSmAlert();// control buses below 24.5 V are an SM ALERT (JSC-12770 Vol. 2 3.3.1.3)
 		}
 
 	private:
+		AuxFeed gseBr[3];
+		AuxFeed cntlBr[27];
+		double cntlVolt[9];
+		double cntlMainW[3];
+		int plPriLi[3], plAftLi[2], plAuxLi, plCabLi;
+		int priSel, cabSel;
+		bool aftClosed[2], auxClosed;
+		bool prevCntlReset[3] = {false, false, false};
+		bool auxPosJustLoaded = false;
+
+		static void InitAuxFeed( AuxFeed& b, double r, double vf, bool diode, double iLim )
+		{
+			b.r = r; b.vf = vf; b.diode = diode; b.closed = false; b.tripped = false;
+			b.current = 0.0; b.heat = 0.0; b.iLimit = iLim; b.iTau = RPC_TAU;
+		}
+
+		/** Updates closed/on flags of the auxiliary branches and interface loads before the network step (keeps contactors latched when plControl is false). */
+		void SyncAuxInputs( void )
+		{
+			for (int k = 0; k < 3; k++)
+			{
+				gseBr[k].closed = gseOn;
+				if (prevCntlReset[k] && !cntlReset[k]) ResetControlBusFromMain( k );
+				prevCntlReset[k] = cntlReset[k];
+			}
+			static const int SRC[3][3] = {{0, 1, 2}, {1, 2, 0}, {2, 0, 1}};
+			for (int c = 0; c < 3; c++)
+			{
+				for (int j = 0; j < 3; j++)
+				{
+					for (int f = 0; f < 3; f++)
+					{
+						AuxFeed& b = cntlBr[(9 * c) + (3 * j) + f];
+						if ((f == 2) && !r15ControlCb[c]) { b.tripped = false; b.heat = 0.0; }// cycling the R15 breaker resets its trip
+						b.closed = cntlEnabled && ((f < 2) ? (!cntlReset[SRC[c][f]]) : r15ControlCb[c]);
+					}
+				}
+			}
+
+			if (plControl && !auxPosJustLoaded)
+			{
+				priSel = plPriFc3 ? 0 : (plPriMnb ? 1 : (plPriMnc ? 2 : -1));
+				aftClosed[0] = plAftMnb;
+				aftClosed[1] = plAftMnc;
+				cabSel = plCabin;
+				auxClosed = plAux;
+			}
+			auxPosJustLoaded = false;
+			for (int k = 0; k < 3; k++) { load[plPriLi[k]].power = plLoadW[PL_PRI]; load[plPriLi[k]].on = (priSel == k); }
+			for (int k = 0; k < 2; k++) { load[plAftLi[k]].power = plLoadW[PL_AFT_B + k]; load[plAftLi[k]].on = aftClosed[k]; }
+			load[plCabLi].power = plLoadW[PL_CABIN];
+			load[plCabLi].on = (cabSel >= 0);
+			if (cabSel >= 0) load[plCabLi].node = N_MNA + cabSel;
+			load[plAuxLi].power = plLoadW[PL_AUX];
+			load[plAuxLi].on = auxClosed;
+			load[plAuxLi].node = (volt[N_MNB] > volt[N_MNA]) ? N_MNB : N_MNA;
+		}
+
+		/** Algebraic solution of the nine control bus voltages from the main bus voltages and their feed currents (independent of the main Newton matrix). */
+		void SolveAuxVoltages( void )
+		{
+			static const int SRC[3][3] = {{0, 1, 2}, {1, 2, 0}, {2, 0, 1}};
+			cntlMainW[0] = cntlMainW[1] = cntlMainW[2] = 0.0;
+			for (int c = 0; c < 3; c++)
+				for (int j = 0; j < 3; j++)
+				{
+					const int u = (3 * c) + j;
+					double hi = 0.0;
+					for (int f = 0; f < 3; f++)
+					{
+						AuxFeed& b = cntlBr[(9 * c) + (3 * j) + f];
+						if (b.closed && !b.tripped) hi = fmax( hi, volt[N_MNA + SRC[c][f]] );
+					}
+					double vc = 0.0;
+					if (hi > 1.0)
+					{
+						auto F = [this, u, c, j]( double x ) -> double
+						{
+							static const int S[3][3] = {{0, 1, 2}, {1, 2, 0}, {2, 0, 1}};
+							double isum = 0.0;
+							for (int ff = 0; ff < 3; ff++) isum += AuxCurrent( cntlBr[(9 * c) + (3 * j) + ff], volt[N_MNA + S[c][ff]], x );
+							const double il = (x >= BUS_MIN_V) ? (cntlLoadW[u] / x) : (cntlLoadW[u] * x / (BUS_MIN_V * BUS_MIN_V));
+							return isum - il;
+						};
+						double lo = 0.45 * hi;
+						if (F( lo ) < 0.0) lo = 0.0;
+						for (int it = 0; it < 16; it++)
+						{
+							const double mid = 0.5 * (lo + hi);
+							if (F( mid ) > 0.0) lo = mid; else hi = mid;
+						}
+						vc = 0.5 * (lo + hi);
+					}
+					cntlVolt[u] = vc;
+					for (int ff = 0; ff < 3; ff++)
+					{
+						AuxFeed& b = cntlBr[(9 * c) + (3 * j) + ff];
+						b.current = AuxCurrent( b, volt[N_MNA + SRC[c][ff]], vc );
+						cntlMainW[SRC[c][ff]] += b.current * volt[N_MNA + SRC[c][ff]];
+					}
+				}
+		}
+
 		int loadCount;
 
 		/** Length of the cable of a branch [m] (0: a device of a given resistance, no heating of a conductor). */
@@ -941,6 +1253,7 @@ namespace epsmodel
 			}
 			if (!withDevices) return;
 			for (int k = 0; k < 3; k++) f[N_FC1 + k] -= FcCurrent( fc[k], v[N_FC1 + k] );
+			if (gseOn) for (int k = 0; k < 3; k++) f[N_MNA + k] -= AuxCurrent( gseBr[k], gseV, v[N_MNA + k] );
 			for (int k = 0; k < loadCount; k++) f[load[k].node] += LoadCurrent( load[k], v[load[k].node] );
 		}
 
@@ -1004,6 +1317,7 @@ namespace epsmodel
 				for (int i = 0; i < NODE_COUNT; i++) J[i][j] = (f2[i] - f0[i]) / h;
 			}
 			for (int k = 0; k < 3; k++) J[N_FC1 + k][N_FC1 + k] += FcSlope( fc[k], v[N_FC1 + k] );
+			if (gseOn) for (int k = 0; k < 3; k++) { const double vb = v[N_MNA + k]; const double s = -(AuxCurrent( gseBr[k], gseV, vb + 1.0e-5 ) - AuxCurrent( gseBr[k], gseV, vb )) / 1.0e-5; if (s > 0.0) J[N_MNA + k][N_MNA + k] += s; }
 			for (int k = 0; k < loadCount; k++) J[load[k].node][load[k].node] += LoadSlope( load[k], v[load[k].node] );
 			for (int n = 0; n < NODE_COUNT; n++) J[n][n] += J_REG;
 		}
@@ -1173,6 +1487,17 @@ namespace epsmodel
 					if (te < t) t = te;
 				}
 			}
+			for (int k = 0; k < 27; k++)
+			{
+				const AuxFeed& b = cntlBr[k];
+				if (!b.closed || b.tripped || (b.iLimit <= 0.0)) continue;
+				const double r = fabs( b.current ) / b.iLimit;
+				if (r > PICKUP)
+				{
+					const double te = (1.0 - b.heat) * b.iTau / ((r * r) - (PICKUP * PICKUP));
+					if (te < t) t = te;
+				}
+			}
 			for (int k = 0; k < INVERTER_COUNT; k++)
 			{
 				const Inverter& iv = inv[k];
@@ -1319,6 +1644,16 @@ namespace epsmodel
 			}
 			for (int k = 0; k < BRANCH_COUNT; k++) br[k].current = BranchCurrent( br[k], volt[br[k].a], volt[br[k].b] );
 			for (int k = 0; k < BRANCH_COUNT; k++) CableStep( br[k], dt );
+			for (int k = 0; k < 27; k++)
+			{
+				AuxFeed& b = cntlBr[k];
+				if (!b.closed || b.tripped || (b.iLimit <= 0.0)) continue;
+				const double r = fabs( b.current ) / b.iLimit;
+				if (r > PICKUP) b.heat += dt * ((r * r) - (PICKUP * PICKUP)) / b.iTau;
+				else b.heat -= dt * PROTECTOR_COOL;
+				if (b.heat < 0.0) b.heat = 0.0;
+				if (b.heat >= 1.0) b.tripped = true;
+			}
 			// loads: current, protection device, brownout of the electronics
 			for (int k = 0; k < loadCount; k++)
 			{

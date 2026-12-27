@@ -13,18 +13,27 @@ Date         Developer
 #include <Orbitersdk.h>
 #include "Atlantis.h"
 #include "../T0UmbilicalReference.h"
+#include "eps/PowerSystem.h"
+#include "ParameterValues.h"
 #include <cassert>
+#include <map>
+#include <cstdio>
 
 
-bool MasterEventsController::PIC_SRM_IGNITION = false;
-bool MasterEventsController::PIC_T0_UMB = false;
-bool MasterEventsController::PIC_SRB_SEP = false;
+namespace
+{
+	// PIC latches shared by the redundant MECs of ONE vessel (not process-wide across vessels, and saved in the scenario)
+	struct MecPicLatches {bool srm = false, t0 = false, srb = false; int refs = 0;};
+	std::map<const Atlantis*, MecPicLatches> g_mecPicLatches;
+}
 
 
 MasterEventsController::MasterEventsController( AtlantisSubsystemDirector* _director, const string& _ident, short nID ):AtlantisSubsystem( _director, _ident )
 {
 	assert( (nID >= 1) && (nID <= 2) && "MasterEventsController::MasterEventsController.nID" );
 	ID = nID;
+	PIC_ET_SEP = false;
+	g_mecPicLatches[STS()].refs++;
 
 	for (int i = 0; i < CRsize; i++) CR[i] = false;
 	return;
@@ -32,16 +41,42 @@ MasterEventsController::MasterEventsController( AtlantisSubsystemDirector* _dire
 
 MasterEventsController::~MasterEventsController( void )
 {
+	auto it = g_mecPicLatches.find( STS() );
+	if (it != g_mecPicLatches.end())
+	{
+		it->second.refs--;
+		if (it->second.refs <= 0) g_mecPicLatches.erase( it );
+	}
+}
+
+bool MasterEventsController::IsMecPowered( void ) const
+{
+	if (!power.IsSet()) return false;
+	const eps::PowerSystem* ps = STS()->GetPowerSystem();
+	return (ps == NULL) || ps->MecPowerOk( ID - 1 );
 }
 
 bool MasterEventsController::OnParseLine( const char* line )
 {
-	return false;
+	if (_strnicmp( line, "MEC_PIC ", 8 )) return false;
+	int srm = 0, t0 = 0, srb = 0, et = 0;
+	if (sscanf_s( line + 8, "%d %d %d %d", &srm, &t0, &srb, &et ) == 4)
+	{
+		MecPicLatches& l = g_mecPicLatches[STS()];
+		l.srm = (srm != 0);
+		l.t0 = (t0 != 0);
+		l.srb = (srb != 0);
+		PIC_ET_SEP = (et != 0);
+	}
+	return true;
 }
 
 void MasterEventsController::OnSaveState( FILEHANDLE scn ) const
 {
-	return;
+	const MecPicLatches& l = g_mecPicLatches[STS()];
+	char buf[64];
+	sprintf_s( buf, sizeof( buf ), "%d %d %d %d", l.srm ? 1 : 0, l.t0 ? 1 : 0, l.srb ? 1 : 0, PIC_ET_SEP ? 1 : 0 );
+	oapiWriteScenario_string( scn, "MEC_PIC", buf );
 }
 
 void MasterEventsController::Realize( void )
@@ -53,37 +88,38 @@ void MasterEventsController::Realize( void )
 
 void MasterEventsController::OnPreStep( double simt, double simdt, double mjd )
 {
-	if (!power.IsSet()) return;
+	if (!IsMecPowered()) return;
 
+	MecPicLatches& pic = g_mecPicLatches[STS()];
 	// issue sep commands from PreStep so vessel states are set correctly
 
 	if (CR[SRB_IGNITION_ARM] && CR[SRB_IGNITION_FIRE_1] && CR[SRB_IGNITION_FIRE_2])
 	{
-		if (!PIC_SRM_IGNITION)
+		if (!pic.srm)
 		{
+			pic.srm = true;
 			STS()->IgniteSRBs();
-			STS()->T0UmbRef()->FireHDPPICs();
-			PIC_SRM_IGNITION = true;
+			if (STS()->T0UmbRef() != NULL) STS()->T0UmbRef()->FireHDPPICs();
 			oapiWriteLog( "MEC: SRM IGNITION, HDP, ETVAS, ETVAS lanyard PICs fired" );
 		}
 	}
 
 	if (CR[T0_UMB_RELEASE_ARM] && CR[T0_UMB_RELEASE_FIRE_1] && CR[T0_UMB_RELEASE_FIRE_2])
 	{
-		if (!PIC_T0_UMB)
+		if (!pic.t0)
 		{
-			STS()->T0UmbRef()->FireT0UmbilicalPICs();
-			PIC_T0_UMB = true;
+			pic.t0 = true;
+			if (STS()->T0UmbRef() != NULL) STS()->T0UmbRef()->FireT0UmbilicalPICs();
 			oapiWriteLog( "MEC: T0 UMB PICs fired" );
 		}
 	}
 
 	if (CR[SRB_SEP_ARM] && CR[SRB_SEP_FIRE_1] && CR[SRB_SEP_FIRE_2])
 	{
-		if (!PIC_SRB_SEP)
+		if (!pic.srb && (STS()->Get_status() < STATE_STAGE2))
 		{
+			pic.srb = true;
 			STS()->SeparateBoosters( STS()->GetMET() );
-			PIC_SRB_SEP = true;
 			oapiWriteLog( "MEC: SRB SEP PICs fired" );
 		}
 	}
@@ -116,7 +152,7 @@ void MasterEventsController::ResetNonCriticalCmd( unsigned int cmd )
 
 void MasterEventsController::SetCriticalCmd( unsigned short cmd )
 {
-	if (!power.IsSet()) return;
+	if (!IsMecPowered()) return;
 
 	switch (cmd)
 	{
@@ -162,7 +198,7 @@ void MasterEventsController::SetCriticalCmd( unsigned short cmd )
 
 void MasterEventsController::MasterResetCmd( void )
 {
-	if (!power.IsSet()) return;
+	if (!IsMecPowered()) return;
 
 	for (int i = 0; i < CRsize; i++) CR[i] = false;
 	//oapiWriteLog( "MEC: MASTER RESET" );

@@ -996,6 +996,22 @@ namespace vc
 		}
 		for (int k = 0; k < 9; k++) acContr[k]->Connect( swb[BundleOf( CB_AC_CONTR + k )], LineOf( CB_AC_CONTR + k ) );
 
+		// the remaining 14 controls of R1: control bus RESET, payload cabin, primary payload power with its flags, auxiliary and aft payload buses
+		StdSwitch2* cntlReset[3] = {pControlBusPwrMNA, pControlBusPwrMNB, pControlBusPwrMNC};
+		for (int k = 0; k < 3; k++) cntlReset[k]->ConnectPort( 1, swb[BundleOf( SW_CNTL_RESET + k )], LineOf( SW_CNTL_RESET + k ) );
+		pPayloadCabin->ConnectPort( 0, swb[BundleOf( SW_PL_CABIN_B )], LineOf( SW_PL_CABIN_B ) );
+		pPayloadCabin->ConnectPort( 2, swb[BundleOf( SW_PL_CABIN_A )], LineOf( SW_PL_CABIN_A ) );
+		pPayloadPriMNB->ConnectPort( 2, swb[BundleOf( SW_PL_PRI_MNB )], LineOf( SW_PL_PRI_MNB ) );
+		pPayloadPriFC3->ConnectPort( 2, swb[BundleOf( SW_PL_PRI_FC3 )], LineOf( SW_PL_PRI_FC3 ) );
+		pPayloadPriMNC->ConnectPort( 2, swb[BundleOf( SW_PL_PRI_MNC )], LineOf( SW_PL_PRI_MNC ) );
+		pPayloadAux->ConnectPort( 1, swb[BundleOf( SW_PL_AUX )], LineOf( SW_PL_AUX ) );
+		pPayloadAftMNB->ConnectPort( 1, swb[BundleOf( SW_PL_AFT_MNB )], LineOf( SW_PL_AFT_MNB ) );
+		pPayloadAftMNC->ConnectPort( 1, swb[BundleOf( SW_PL_AFT_MNC )], LineOf( SW_PL_AFT_MNC ) );
+
+		pPayloadPriMNBTB->SetInput( tbb[BundleOf( TBL_PRI_MNB )], LineOf( TBL_PRI_MNB ), TB_GRAY );
+		pPayloadPriFC3TB->SetInput( tbb[BundleOf( TBL_PRI_FC3 )], LineOf( TBL_PRI_FC3 ), TB_GRAY );
+		pPayloadPriMNCTB->SetInput( tbb[BundleOf( TBL_PRI_MNC )], LineOf( TBL_PRI_MNC ), TB_GRAY );
+
 		AtlantisPanel::Realize();
 		return;
 	}

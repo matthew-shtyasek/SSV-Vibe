@@ -57,6 +57,7 @@ namespace eps
 		bool OnParseLine( const char* line ) override;
 
 		const epsmodel::Eps& Model( void ) const {return model;}
+						epsmodel::Eps& Model( void ) {return model;}
 		/** The power [W] that the consumer of that name takes now from its bus (0 when it is off or dropped out); for the tests. */
 		double ConsumerPower( const std::string& name ) const;
 	void SetCCTVMonitorDemand( unsigned int monitor, bool switchedOn, double brightness );
@@ -87,8 +88,25 @@ namespace eps
 		/** A fuel cell (0-2) fails: epsmodel::FC_FAULT_H2PUMP (flooded in about 7 minutes) or epsmodel::FC_FAULT_COOLANT (overheated in 6 minutes). For the scenarios and the training. */
 		void FailFuelCell( int cell, int fault );
 
+		/** Control buses of group (0 AB, 1 BC, 2 CA): any of the three above 24 V; SM ALERT of control buses below 24.5 V. */
+		bool ControlGroupPowered( int group ) const {return model.ControlGroupPowered( group );}
+		bool ControlBusPowered( int index ) const {return model.ControlBusPowered( index );}
+		bool ControlBusSmAlert( void ) const {return model.ControlBusSmAlert();}
+		/** MEC 1 (0) / MEC 2 (1) supply from main bus A / B [E] above 24 V (the O17 switch is checked by the MEC itself). */
+		bool MecPowerOk( int mec ) const {return (mec >= 0) && (mec < 2) && (model.volt[epsmodel::N_MNA + mec] >= epsmodel::BUS_MIN_V);}
+		/** Ground power enabled by the ground power control (JSC 3.3.5); current flows only with the T-0 umbilical connected before liftoff. */
+		bool GseEnabled( void ) const {return gseEnabled;}
+		void SetGseEnabled( bool on ) {gseEnabled = on;}
+		double GsePower( void ) const {return model.GsePower();}
+		/** Source contactor to PRI PL: 0 FC 3, 1 MN B, 2 MN C, -1 none. */
+		int PriPlSource( void ) const {return model.PriPlSource();}
+		/** Switchable NASA powerdown groups A (0), B (1), C (2) (Willsey & Bailey NTRS 20110000783: B and C only after A, C independent of B). */
+		bool PowerdownGroup( int group ) const {return (group >= 0) && (group < 3) && (((pdGroups >> group) & 1) != 0);}
+		void SetPowerdownGroup( int group, bool on );
+
 	private:
-		enum LoadKind {LK_FIXED = 0, LK_APU, LK_MDM, LK_CIRC, LK_GPC, LK_ITEM, LK_PHASE, LK_FC_HEATER, LK_CCTV, LK_MMU, LK_IDP, LK_MDU, LK_GPS};
+		enum LoadKind {LK_FIXED = 0, LK_APU, LK_MDM, LK_CIRC, LK_GPC, LK_ITEM, LK_PHASE, LK_FC_HEATER, LK_CCTV, LK_MMU, LK_IDP, LK_MDU, LK_GPS,
+			LK_MEC, LK_SRB, LK_ET, LK_RG, LK_COMM, LK_CNTLD};
 
 		struct Consumer
 		{
@@ -96,6 +114,7 @@ namespace eps
 			int kind;
 			int unit;// APU, bus, hydraulic system; item of epsitems::ITEMS
 			std::string name;
+			double nominalW = 0.0;
 		};
 
 		epsmodel::Eps model;
@@ -144,6 +163,15 @@ namespace eps
 		discsignals::DiscInPort apuHeater[6];// APU HEATER TANK/FUEL LINE/H2O SYS 1A, 1B, 2A, 2B, 3A, 3B of the panel A12 on AUTO (bundle A12_APU_HEATERS)
 		discsignals::DiscInPort gpcSleep[5];// the GPC is in sleep mode (HALT for 4.5 minutes; set by the computer hardware on the bundle of the GPC)
 		bool first;
+		double mecoSinceS = 1.0e9;// seconds since leaving the ascent MM group (MECO proxy for the MECO+7 s valve loads [E]); huge when not applicable
+		bool mecoPhaseInit = false, prevAscentPhase = false;
+		int pdGroups = 0, prevPdGroups = 0;// bitmask of active powerdown groups A, B, C
+		bool gseEnabled = true;
+		int prevPlSwitchKey[4];// last switch combination of PRI, AFT, CABIN, AUX for resetting tripped interface contactors on a switch cycle
+		bool loadSwPrev[epsmodel::MAX_LOADS];// previous switch position of switch-fed consumers for RPC reset on cycling
+		int circLoad[3];// model load index of each hydraulic circulation pump
+		discsignals::DiscInPort mecSwitch[2];// O17 MEC 1 and MEC 2 switches
+		double PowerdownLightFactor( void ) const {return (pdGroups & 4) ? 0.10 : ((pdGroups & 2) ? 0.15 : 1.0);}
 		double twoCellOverTime = 0.0;// [s] that the load has been over the limit of two cells with a cell lost
 		bool twoCellOverLogged = false;
 		bool tieSwitch[3];// MN BUS TIE A, B, C

@@ -4958,6 +4958,213 @@ static void test_eps_ac_cable_loss( void )
 	CHECK( iv.iOut == 0.0 && iv.pCableLoss == 0.0 && iv.vLoad == 0.0 );
 }
 
+
+static void test_eps_control_buses_and_reset( void )
+{
+	using namespace epsmodel;
+	Eps e;
+	e.cntlEnabled = true;
+	e.StartNominal();
+	e.Settle( 20 );
+	for (int j = 0; j < 9; j++) CHECK( e.ControlBusPowered( j ) );
+	CHECK( !e.ControlBusSmAlert() );
+
+	// opening the R15 third-feed breaker of group AB leaves CNTL AB1 powered by its two RPC feeds from MNA and MNB
+	e.r15ControlCb[0] = false;
+	e.Settle( 5 );
+	CHECK( e.ControlBusPowered( 0 ) );
+	e.r15ControlCb[0] = true;
+
+	// overload of one CNTL bus trips its three 5 A feed RPCs after the I^2t delay
+	e.cntlLoadW[0] = 1500.0;
+	e.Settle( 60 );
+	CHECK( !e.ControlBusPowered( 0 ) );
+	CHECK( e.ControlBusSmAlert() );
+	CHECK( e.ControlGroupPowered( 0 ) );// AB2 and AB3 still fed: group retains control power
+	CHECK( e.CntlFeedTripped( 0, 0 ) );
+	CHECK( e.ControlMainDrawW( 0 ) < 100.0 );// MNA feed of AB1 tripped: no longer supplies CNTL AB1
+
+	// trip is latched: removing the overload does not restore the bus until RESET
+	e.cntlLoadW[0] = 15.0;
+	e.Settle( 20 );
+	CHECK( !e.ControlBusPowered( 0 ) );
+	e.ResetControlBusFromMain( 0 );
+	e.Settle( 10 );
+	CHECK( e.ControlBusPowered( 0 ) );
+	CHECK( !e.ControlBusSmAlert() );
+
+	// spring-loaded RESET holds MNA RPC feeds open while held and resets their trips on release
+	e.cntlLoadW[0] = 1500.0;
+	e.Settle( 60 );
+	CHECK( !e.ControlBusPowered( 0 ) );
+	e.cntlReset[0] = true;
+	e.Step( 0.1 );
+	CHECK( !e.CntlFeedClosed( 0, 0 ) );
+	e.cntlLoadW[0] = 15.0;
+	e.cntlReset[0] = false;
+	e.Settle( 10 );
+	CHECK( e.CntlFeedClosed( 0, 0 ) && !e.CntlFeedTripped( 0, 0 ) );
+	CHECK( e.ControlBusPowered( 0 ) );
+}
+
+static void test_eps_payload_interfaces( void )
+{
+	using namespace epsmodel;
+	{
+		Eps e;
+		e.StartNominal();
+		e.Settle( 10 );
+		CHECK( e.PriPlSource() == -1 );
+		CHECK( e.PayloadVoltage( PL_PRI ) < 1.0 );
+		CHECK( e.PayloadVoltage( PL_AFT_B ) < 1.0 );
+		CHECK( e.PayloadVoltage( PL_CABIN ) < 1.0 );
+		const double load0 = e.LoadPower();
+		e.plAux = true;
+		e.Settle( 10 );
+		CHECK( e.PayloadVoltage( PL_AUX ) > 27.0 );
+		CHECK( std::fabs( e.LoadPower() - load0 ) < 5.0 );// AUX ON with no consumer draws no invented load
+	}
+
+	// AUX PL A/B diode redundancy: with MNB dead and MNA alive an AUX consumer is supplied only by MNA and MNB is never backfed from AUX
+	{
+		Eps e;
+		e.AddLoad( N_MNB, 500.0, 0.0 );// load on the weaker main bus pulls it down once FC 2 main contactor opens
+		e.StartNominal();
+		e.br[BR_FC_MAIN + 1].closed = false;
+		e.plAux = true;
+		e.plLoadW[PL_AUX] = 200.0;
+		e.Settle( 30 );
+		CHECK( e.volt[N_MNB] < 10.0 );// MNB stays down: no current flows back from AUX PL into MNB
+		CHECK( e.PayloadVoltage( PL_AUX ) > 27.0 );// AUX bus alive from MNA
+	}
+
+	{
+		Eps e;
+		e.StartNominal();
+		e.plPriMnb = e.plPriFc3 = e.plPriMnc = true;
+		e.Settle( 10 );
+		CHECK( e.PriPlSource() == 0 );
+		e.plPriFc3 = false;
+		e.Settle( 5 );
+		CHECK( e.PriPlSource() == 1 );
+		e.plPriMnb = false;
+		e.Settle( 5 );
+		CHECK( e.PriPlSource() == 2 );
+		e.plPriMnc = false;
+		e.Settle( 5 );
+		CHECK( e.PriPlSource() == -1 );
+
+		// FC 3 interface: 7 kW continuous fine, sustained overload above 12 kW trips contactor
+		e.plLoadW[PL_PRI] = 7000.0;
+		e.plPriFc3 = e.plPriMnb = true;
+		e.Settle( 60 );
+		CHECK( e.PriPlSource() == 0 );
+		CHECK( e.PayloadVoltage( PL_PRI ) > 26.0 );
+		e.plLoadW[PL_PRI] = 13000.0;
+		e.Settle( 300 );
+		CHECK( e.PriPlSource() == -1 );// tripped and interlock does not parallel another source
+		CHECK( e.PayloadVoltage( PL_PRI ) < 2.0 );
+		e.plLoadW[PL_PRI] = 6000.0;
+		e.ResetPayloadProtection( 0 );
+		e.Settle( 20 );
+		CHECK( e.PriPlSource() == 0 );
+
+		// MN B backup: 5 kW continuous fine, > 8 kW sustained trips
+		e.plPriFc3 = false;
+		e.plLoadW[PL_PRI] = 5000.0;
+		e.Settle( 30 );
+		CHECK( e.PriPlSource() == 1 );
+		e.plLoadW[PL_PRI] = 9000.0;
+		e.Settle( 300 );
+		CHECK( e.PriPlSource() == -1 );
+	}
+
+	{
+		Eps e;
+		// background load on MNB gives a loaded main bus rather than the open-circuit cell voltage
+		e.AddLoad( N_MNB, 9000.0, 0.0 );
+		e.StartNominal();
+		e.plLoadW[PL_AFT_B] = 1500.0;
+		e.plAftMnb = true;
+		e.Settle( 600 );// 60 s at 1.5 kW continuous: never trips
+		CHECK( e.PayloadVoltage( PL_AFT_B ) >= 24.0 );
+		e.plLoadW[PL_AFT_B] = 2000.0;// 2.0 kW peak sustained beyond its peak window trips the interface
+		e.Settle( 1500 );// 150 s
+		CHECK( e.PayloadVoltage( PL_AFT_B ) < 2.0 );
+		e.plLoadW[PL_AFT_B] = 1500.0;
+		e.ResetPayloadProtection( 1 );
+		e.Settle( 20 );
+		CHECK( e.PayloadVoltage( PL_AFT_B ) >= 24.0 );
+
+		e.plCabin = 0;
+		e.Settle( 5 );
+		CHECK( e.PayloadVoltage( PL_CABIN ) > 27.0 );
+		e.plCabin = 1;
+		e.Settle( 5 );
+		CHECK( e.PayloadVoltage( PL_CABIN ) > 27.0 );
+		e.plCabin = -1;
+		e.Settle( 5 );
+		CHECK( e.PayloadVoltage( PL_CABIN ) < 1.0 );
+
+		// loss of ESS switch control power freezes contactor selection
+		e.plCabin = 0;
+		e.Settle( 5 );
+		e.plControl = false;
+		e.plCabin = 1;
+		e.Settle( 5 );
+		// CABIN PL stays on MNA (plCabin latched at 0): open FC1-MNA with ties open and MNA collapses under the CABIN load instead of switching to healthy MNB
+		e.plLoadW[PL_CABIN] = 500.0;
+		e.br[BR_FC_MAIN].closed = false;
+		e.Settle( 10 );
+		CHECK( e.PayloadVoltage( PL_CABIN ) < e.volt[N_MNB] - 5.0 );
+		e.plControl = true;
+		e.Settle( 60 );
+		CHECK( e.PayloadVoltage( PL_CABIN ) > 27.0 );// now MNB command is accepted (plCabin was 1) and healthy MNB feeds CABIN PL
+
+	}
+}
+
+static void test_eps_gse_and_stage_buses( void )
+{
+	using namespace epsmodel;
+	Eps e;
+	for (int b = 0; b < 3; b++) e.AddLoad( N_MNA + b, 5000.0, 0.0 );
+	e.StartNominal();
+	e.Settle( 20 );
+	CHECK( e.GsePower() == 0.0 );
+	CHECK( e.PrfltVoltage( 0 ) < 2.0 && e.PrfltVoltage( 1 ) < 2.0 );
+
+	// on GSE through T-0: main buses held in range, PRFLT powered, ground supplies substantial power and unloads the fuel cells
+	e.gseOn = true;
+	e.Settle( 30 );
+	CHECK( e.GsePower() > 2000.0 );
+	for (int b = 0; b < 3; b++) CHECK( e.volt[N_MNA + b] > 27.0 && e.volt[N_MNA + b] < 32.5 );
+	CHECK( e.PrfltVoltage( 0 ) > 27.0 && e.PrfltVoltage( 1 ) > 27.0 );
+	const double fcIOnGse = e.fc[0].current + e.fc[1].current + e.fc[2].current;
+
+	// ground turns GSE off: fuel cells automatically pick up the load, main buses stay above 28 V
+	e.gseOn = false;
+	e.Settle( 30 );
+	CHECK( e.GsePower() == 0.0 );
+	for (int b = 0; b < 3; b++) CHECK( e.volt[N_MNA + b] > 27.0 );
+	const double fcIOffGse = e.fc[0].current + e.fc[1].current + e.fc[2].current;
+	CHECK( fcIOffGse > (fcIOnGse + 50.0) );
+	CHECK( e.PrfltVoltage( 0 ) < 2.0 );
+
+	// SRB buses and ET interface drop to 0 on stage separation
+	e.srbBusConnected = true;
+	e.etIfConnected = true;
+	e.Settle( 10 );
+	CHECK( e.SrbBusVoltage( 0 ) > 27.0 && e.SrbBusVoltage( 1 ) > 27.0 && e.EtIfVoltage() > 27.0 );
+	e.srbBusConnected = false;
+	e.Settle( 10 );
+	CHECK( e.SrbBusVoltage( 0 ) < 2.0 && e.SrbBusVoltage( 1 ) < 2.0 );
+	CHECK( e.EtIfVoltage() > 27.0 );
+	e.etIfConnected = false;
+	e.Settle( 10 );
+	CHECK( e.EtIfVoltage() < 2.0 );
+}
+
 static void test_eps_long_steps( void )
 {
 	using namespace epsmodel;
@@ -6208,6 +6415,9 @@ static const TestCase TESTS[] = {
 		{"eps_protection", test_eps_protection},
 		{"eps_inverters", test_eps_inverters},
 		{"eps_ac_cable_loss", test_eps_ac_cable_loss},
+		{"eps_control_buses_and_reset", test_eps_control_buses_and_reset},
+		{"eps_payload_interfaces", test_eps_payload_interfaces},
+		{"eps_gse_and_stage_buses", test_eps_gse_and_stage_buses},
 		{"eps_long_steps", test_eps_long_steps},
 		{"eps_overload_settles", test_eps_overload_settles},
 		{"eps_stack_heats_without_the_coolant_pump", test_eps_stack_heats_without_the_coolant_pump},

@@ -23,6 +23,8 @@
 #include "../../OV/ETSepTelemetry.h"
 #include "../../ET/ETVentModel.h"
 #include <StepProfiler.h>
+#include "../../OV/MasterEventsController.h"
+#include "../../OV/ParameterValues.h"
 #include "../../OV/oms/OMSTVCLoop.h"
 #include "../../OV/LaunchRecord.h"
 #include "../../OV/SSVOptions.h"
@@ -638,6 +640,324 @@ namespace
 
 // the vessel starts with the three fuel cells on their buses: the cells burn reactants from the tanks of the PRSD; FC/MAIN BUS OFF of one cell kills its bus only,
 // and the cell that is stopped and started again (the lever up for the time of the start) comes back
+namespace
+{
+	bool EpsTalkback( const Shuttle& s, int line )
+	{
+		char name[32];
+		sprintf_s( name, sizeof( name ), "%s%d", epslines::TB_BUNDLE_NAME, epslines::BundleOf( line ) );
+		return s.Get( name, static_cast<unsigned short>( epslines::LineOf( line ) ) ) > 0.5f;
+	}
+
+	void EpsPulse( Shuttle& s, int line )
+	{
+		EpsSwitch( s, line, true );
+		s.Run( 0.2 );
+		EpsSwitch( s, line, false );
+		s.Run( 0.2 );
+	}
+}
+
+// all 14 remaining R1 controls drive the EPS network and its protection; PAYLOAD PRI flags show the actual contactor state
+static void test_eps_r1_payload_and_control_buses( void )
+{
+	Shuttle s;
+	s.AddSystems();
+	eps::PowerSystem* e = s.AddEPS();
+	s.Realize();
+	for (int k = 0; k < 3; k++) { EpsSwitch( s, epslines::SW_ESS_FC + k, true ); EpsSwitch( s, epslines::SW_ESS_MN + k, true ); }
+	s.Run( 5.0 );
+	CHECK( e->ControlGroupPowered( 0 ) && e->ControlGroupPowered( 1 ) && e->ControlGroupPowered( 2 ) );
+	CHECK( !e->ControlBusSmAlert() );
+	CHECK( e->PriPlSource() == -1 );
+	CHECK( !EpsTalkback( s, epslines::TBL_PRI_MNB ) && !EpsTalkback( s, epslines::TBL_PRI_FC3 ) && !EpsTalkback( s, epslines::TBL_PRI_MNC ) );
+
+	// backdoor bus tie prevention on PRI PL: FC 3 preferred over MN B over MN C, only its flag live
+	EpsSwitch( s, epslines::SW_PL_PRI_MNB, true );
+	EpsSwitch( s, epslines::SW_PL_PRI_MNC, true );
+	EpsSwitch( s, epslines::SW_PL_PRI_FC3, true );
+	s.Run( 1.0 );
+	CHECK( e->PriPlSource() == 0 );
+	CHECK( EpsTalkback( s, epslines::TBL_PRI_FC3 ) && !EpsTalkback( s, epslines::TBL_PRI_MNB ) && !EpsTalkback( s, epslines::TBL_PRI_MNC ) );
+	EpsSwitch( s, epslines::SW_PL_PRI_FC3, false );
+	s.Run( 1.0 );
+	CHECK( e->PriPlSource() == 1 && EpsTalkback( s, epslines::TBL_PRI_MNB ) && !EpsTalkback( s, epslines::TBL_PRI_FC3 ) );
+	EpsSwitch( s, epslines::SW_PL_PRI_MNB, false );
+	EpsSwitch( s, epslines::SW_PL_PRI_MNC, false );
+	s.Run( 1.0 );
+	CHECK( e->PriPlSource() == -1 && !EpsTalkback( s, epslines::TBL_PRI_MNC ) );
+
+	// PRI interface protection trips on overload and recovers after cycling the source switch OFF -> ON
+	e->Model().plLoadW[epsmodel::PL_PRI] = 9500.0;// above 5 kW / 8 kW MN B rating, FC 3 off so MN B selected
+	EpsSwitch( s, epslines::SW_PL_PRI_MNB, true );
+	s.Run( 30.0 );
+	CHECK( e->PriPlSource() == -1 );// interface protection tripped
+	CHECK( !EpsTalkback( s, epslines::TBL_PRI_MNB ) );
+	e->Model().plLoadW[epsmodel::PL_PRI] = 0.0;
+	EpsSwitch( s, epslines::SW_PL_PRI_MNB, false );
+	s.Run( 0.5 );
+	EpsSwitch( s, epslines::SW_PL_PRI_MNB, true );
+	s.Run( 2.0 );
+	CHECK( e->PriPlSource() == 1 && EpsTalkback( s, epslines::TBL_PRI_MNB ) );
+	EpsSwitch( s, epslines::SW_PL_PRI_MNB, false );
+	s.Run( 0.5 );
+
+	// AFT, CABIN and AUX payload buses switch on their R1 controls
+	CHECK( e->Model().PayloadVoltage( epsmodel::PL_AFT_B ) < 1.0 );
+	EpsSwitch( s, epslines::SW_PL_AFT_MNB, true );
+	EpsSwitch( s, epslines::SW_PL_AFT_MNC, true );
+	EpsSwitch( s, epslines::SW_PL_AUX, true );
+	EpsSwitch( s, epslines::SW_PL_CABIN_A, true );
+	s.Run( 1.0 );
+	CHECK( e->Model().PayloadVoltage( epsmodel::PL_AFT_B ) > 27.0 && e->Model().PayloadVoltage( epsmodel::PL_AFT_C ) > 27.0 );
+	CHECK( e->Model().PayloadVoltage( epsmodel::PL_AUX ) > 27.0 );
+	CHECK( e->Model().PayloadVoltage( epsmodel::PL_CABIN ) > 27.0 );
+	EpsSwitch( s, epslines::SW_PL_CABIN_A, false );
+	EpsSwitch( s, epslines::SW_PL_CABIN_B, true );
+	s.Run( 1.0 );
+	CHECK( e->Model().plCabin == 1 && e->Model().PayloadVoltage( epsmodel::PL_CABIN ) > 27.0 );
+	EpsSwitch( s, epslines::SW_PL_CABIN_B, false );
+	s.Run( 1.0 );
+	CHECK( e->Model().plCabin == -1 && e->Model().PayloadVoltage( epsmodel::PL_CABIN ) < 1.0 );
+
+	// CONTROL BUS PWR MN A RESET: CNTL AB1 overload trips its feeds, trip stays latched after the overload clears, RESET restores it
+	e->Model().cntlLoadW[0] = 1500.0;
+	s.Run( 15.0 );
+	CHECK( !e->ControlBusPowered( 0 ) );
+	CHECK( e->Model().ControlBusSmAlert() );
+	e->Model().cntlLoadW[0] = 15.0;
+	s.Run( 5.0 );
+	CHECK( !e->ControlBusPowered( 0 ) );
+	EpsSwitch( s, epslines::SW_CNTL_RESET, true );// CONTROL BUS PWR MN A at RESET
+	s.Run( 0.3 );
+	EpsSwitch( s, epslines::SW_CNTL_RESET, false );
+	s.Run( 3.0 );
+	CHECK( e->ControlBusPowered( 0 ) );
+	CHECK( !e->Model().ControlBusSmAlert() );
+
+	// loss of all three control buses of group AB removes control power of the A contactors even with ESS buses alive
+	const double mnaCntlDrawBefore = e->ConsumerPower( "CNTL FEEDS MNA" ) + e->ConsumerPower( "CNTL FEEDS MNB" ) + e->ConsumerPower( "CNTL FEEDS MNC" );
+	for (int j = 0; j < 3; j++) e->Model().cntlLoadW[j] = 1500.0;
+	s.Run( 20.0 );
+	CHECK( !e->ControlGroupPowered( 0 ) );
+	const double mnaCntlDrawOff = e->ConsumerPower( "CNTL FEEDS MNA" ) + e->ConsumerPower( "CNTL FEEDS MNB" ) + e->ConsumerPower( "CNTL FEEDS MNC" );
+	const bool wasClosed = e->Model().br[epsmodel::BR_FC_MAIN].closed;
+	EpsPulse( s, epslines::SW_FCBUS_OFF );// FC/MAIN BUS A OFF does nothing while its CNTL group has no control power
+	CHECK( e->Model().br[epsmodel::BR_FC_MAIN].closed == wasClosed );
+	for (int j = 0; j < 3; j++) e->Model().cntlLoadW[j] = 15.0;
+	EpsPulse( s, epslines::SW_CNTL_RESET );
+	EpsSwitch( s, epslines::SW_CNTL_RESET + 1, true ); s.Run( 0.3 ); EpsSwitch( s, epslines::SW_CNTL_RESET + 1, false );
+	EpsSwitch( s, epslines::SW_CNTL_RESET + 2, true ); s.Run( 0.3 ); EpsSwitch( s, epslines::SW_CNTL_RESET + 2, false );
+	s.Run( 3.0 );
+	CHECK( e->ControlGroupPowered( 0 ) );
+	CHECK( mnaCntlDrawOff < mnaCntlDrawBefore );
+	EpsPulse( s, epslines::SW_FCBUS_OFF );
+	CHECK( e->Model().br[epsmodel::BR_FC_MAIN].closed != wasClosed );// contactor responds again after RESET restored CNTL power
+	CHECK( (e->ConsumerPower( "CNTL FEEDS MNA" ) + e->ConsumerPower( "CNTL FEEDS MNB" ) + e->ConsumerPower( "CNTL FEEDS MNC" )) > mnaCntlDrawOff );
+}
+
+// scenario persistence: powerdown groups A/B/C, GSE switch, payload switch positions and interface trip latches
+static void test_eps_r1_and_powerdown_roundtrip( void )
+{
+	std::string saved;
+	{
+		Shuttle a;
+		a.AddSystems();
+		eps::PowerSystem* ea = a.AddEPS();
+		a.Realize();
+		for (int k = 0; k < 3; k++) { EpsSwitch( a, epslines::SW_ESS_FC + k, true ); EpsSwitch( a, epslines::SW_ESS_MN + k, true ); }
+		EpsSwitch( a, epslines::SW_PL_PRI_FC3, true );
+		EpsSwitch( a, epslines::SW_PL_AFT_MNC, true );
+		EpsSwitch( a, epslines::SW_PL_CABIN_A, true );
+		ea->SetPowerdownGroup( 0, true );
+		ea->SetPowerdownGroup( 2, true );// C on, B left off (independent)
+		ea->SetGseEnabled( false );
+		a.Run( 3.0 );
+		// leave a latched interface trip: overload PRI on FC 3? Keep non-zero AUX_TRIP via CNTL AB1 overload then clear load before save
+		ea->Model().cntlLoadW[0] = 1500.0;
+		a.Run( 15.0 );
+		ea->Model().cntlLoadW[0] = 15.0;
+		a.Run( 1.0 );
+		CHECK( !ea->ControlBusPowered( 0 ) );// still tripped before save
+		saved = SaveScenario( a );
+	}
+	Shuttle b;
+	b.AddSystems();
+	eps::PowerSystem* eb = b.AddEPS();
+	LoadScenario( b, saved );
+	CHECK( eb->PowerdownGroup( 0 ) && !eb->PowerdownGroup( 1 ) && eb->PowerdownGroup( 2 ) );
+	CHECK( !eb->GseEnabled() );
+	b.Realize();
+	// restore the panel switch positions (PanelR1 restores BasicSwitch positions and their lines on scenario load)
+	for (int k = 0; k < 3; k++) { EpsSwitch( b, epslines::SW_ESS_FC + k, true ); EpsSwitch( b, epslines::SW_ESS_MN + k, true ); }
+	EpsSwitch( b, epslines::SW_PL_PRI_FC3, true );
+	EpsSwitch( b, epslines::SW_PL_AFT_MNC, true );
+	EpsSwitch( b, epslines::SW_PL_CABIN_A, true );
+	b.Run( 3.0 );
+	CHECK( eb->PriPlSource() == 0 && EpsTalkback( b, epslines::TBL_PRI_FC3 ) );
+	CHECK( eb->Model().PayloadVoltage( epsmodel::PL_AFT_C ) > 27.0 && eb->Model().PayloadVoltage( epsmodel::PL_CABIN ) > 27.0 );
+	CHECK( !eb->ControlBusPowered( 0 ) );// CNTL RPC trip latch survived the scenario roundtrip
+	// RESET clears it on the reloaded vessel
+	EpsSwitch( b, epslines::SW_CNTL_RESET, true ); b.Run( 0.3 ); EpsSwitch( b, epslines::SW_CNTL_RESET, false );
+	b.Run( 3.0 );
+	CHECK( eb->ControlBusPowered( 0 ) );
+
+	// latched contactor positions survive a reload with ESS switch control power OFF and raw switch lines OFF (AUX_POS)
+	Shuttle c;
+	c.AddSystems();
+	eps::PowerSystem* ec = c.AddEPS();
+	LoadScenario( c, saved );
+	c.Realize();
+	for (int k = 0; k < 3; k++) { EpsSwitch( c, epslines::SW_ESS_FC + k, false ); EpsSwitch( c, epslines::SW_ESS_MN + k, false ); }
+	c.Run( 3.0 );
+	CHECK( !ec->AnyEssentialBusPowered() );// ESS switch control power genuinely absent after settling
+	CHECK( ec->PriPlSource() == 0 );
+}
+
+// switchable NASA powerdown groups A, B, C (Willsey & Bailey NTRS 20110000783) with real load effects on modelled consumers
+static void test_eps_powerdown_groups_switchable( void )
+{
+	eps::PowerSystem* pDummy = NULL; (void)pDummy;
+	Shuttle s;
+	s.AddSystems();
+	eps::PowerSystem* e = s.AddEPS();
+	s.Realize();
+	for (int k = 0; k < 3; k++) { EpsSwitch( s, epslines::SW_ESS_FC + k, true ); EpsSwitch( s, epslines::SW_ESS_MN + k, true ); }
+
+	// Group B and C are only implemented after Group A; C is independent of B; clearing A backs out B and C
+	e->SetPowerdownGroup( 1, true );
+	CHECK( e->PowerdownGroup( 0 ) && e->PowerdownGroup( 1 ) );
+	e->SetPowerdownGroup( 2, true );
+	e->SetPowerdownGroup( 1, false );
+	CHECK( e->PowerdownGroup( 0 ) && !e->PowerdownGroup( 1 ) && e->PowerdownGroup( 2 ) );
+	e->SetPowerdownGroup( 0, false );
+	CHECK( !e->PowerdownGroup( 0 ) && !e->PowerdownGroup( 1 ) && !e->PowerdownGroup( 2 ) );
+
+	// Group A sheds post-insertion ascent avionics on the modelled phase loads
+	fake::SetMajorMode( 105 );
+	s.Run( 10.0 );
+	const double base = e->Model().LoadPower();
+	const double phaseBase = e->ConsumerPower( "ASCENT AND ENTRY AVIONICS MNA" );
+	CHECK( phaseBase > 0.0 );
+	e->SetPowerdownGroup( 0, true );
+	s.Run( 3.0 );
+	CHECK( e->ConsumerPower( "ASCENT AND ENTRY AVIONICS MNA" ) == 0.0 );
+	CHECK( e->Model().LoadPower() < (base - 3000.0) );
+	e->SetPowerdownGroup( 0, false );
+	s.Run( 3.0 );
+	CHECK( e->ConsumerPower( "ASCENT AND ENTRY AVIONICS MNA" ) > 0.0 );
+
+	// Group C sheds primary jet-driver logic and communications loads and dims nonessential lighting
+	fake::SetMajorMode( 201 );
+	s.Run( 10.0 );
+	const double rj0 = e->ConsumerPower( "REACTION JET DRIVERS MNA" ), com0 = e->ConsumerPower( "COMMUNICATIONS MNA" );
+	CHECK( rj0 > 0.0 && com0 > 0.0 );
+	e->SetPowerdownGroup( 0, true );
+	e->SetPowerdownGroup( 2, true );
+	s.Run( 20.0 );
+	CHECK_NEAR( e->ConsumerPower( "REACTION JET DRIVERS MNA" ), 0.5 * rj0, 1e-6 );
+	CHECK_NEAR( e->ConsumerPower( "COMMUNICATIONS MNA" ), 0.5 * com0, 1e-6 );
+	const double loadC = e->Model().LoadPower();
+	e->SetPowerdownGroup( 0, false );
+	s.Run( 20.0 );
+	CHECK( e->Model().LoadPower() > (loadC + 100.0) );// backing out C restores shed loads
+	fake::SetMajorMode( 201 );
+}
+
+// MEC electrical power from EPS buses, O17 switch loads, SRB/ET bus separation cutoffs and PIC latch persistence
+static void test_eps_srb_et_mec_stage_power( void )
+{
+	{
+		Shuttle s;
+		s.AddSystems();
+		eps::PowerSystem* e = s.AddEPS();
+		s.Realize();
+		s.Set( "O17_MEC", 0, true );
+		s.Set( "O17_MEC", 1, true );
+		fake::SetFlightState( s.sts, STATE_PRELAUNCH );// pad / ascent configuration (SRBs and ET interface connected; default stand vessel is post-ET orbit)
+		fake::SetMajorMode( 102 );
+		s.Run( 5.0 );
+		CHECK( e->ConsumerPower( "MEC 1" ) == 84.0 && e->ConsumerPower( "MEC 2" ) == 84.0 );
+		CHECK( e->ConsumerPower( "SRB MDM LL1" ) == 52.0 && e->ConsumerPower( "SRB A HPU CNTLR 1" ) == 12.0 );
+		CHECK( e->Model().SrbBusVoltage( 0 ) > 27.0 && e->Model().EtIfVoltage() > 27.0 );
+
+		s.Set( "O17_MEC", 0, false );
+		s.Run( 2.0 );
+		CHECK( e->ConsumerPower( "MEC 1" ) == 0.0 && e->ConsumerPower( "MEC 2" ) == 84.0 );
+
+		// SRB separation: SRB bus feeders disconnect and SRB electrical loads drop, ET interface stays powered until ET separation
+		fake::SetFlightState( s.sts, STATE_STAGE2 );
+		s.Run( 3.0 );
+		CHECK( e->ConsumerPower( "SRB MDM LL1" ) == 0.0 && e->ConsumerPower( "SRB A FUEL SOV" ) == 0.0 && e->ConsumerPower( "SRB B FUEL SOV" ) == 0.0 );
+		CHECK( e->Model().SrbBusVoltage( 0 ) < 2.0 );
+		CHECK( e->ConsumerPower( "ET MPS INTERFACE VALVES" ) > 0.0 && e->Model().EtIfVoltage() > 27.0 );
+		// MM104 (post-MECO) before ET separation: MEC electronics stay powered by their O17 switch; ET valve loads run to MECO+7 s
+		s.Set( "O17_MEC", 0, true );
+		fake::SetMajorMode( 104 );
+		s.Run( 2.0 );
+		CHECK( e->ConsumerPower( "MEC 1" ) == 84.0 );
+		CHECK( e->ConsumerPower( "ET MPS INTERFACE VALVES" ) > 0.0 );
+		s.Run( 10.0 );
+		CHECK( e->ConsumerPower( "ET MPS INTERFACE VALVES" ) == 0.0 );
+		// ET separation: ET electrical interface and its loads are disconnected from the orbiter mains
+		fake::SetFlightState( s.sts, STATE_ORBITER );
+		s.Run( 3.0 );
+		CHECK( e->ConsumerPower( "ET MPS INTERFACE VALVES" ) == 0.0 && e->Model().EtIfVoltage() < 2.0 );
+		fake::SetMajorMode( 201 );
+	}
+	{
+		// MEC PIC firing requires main bus electrical power (MEC 1 on MNA, MEC 2 on MNB [E]); latched PIC state is saved and loaded
+		Shuttle s;
+		s.AddVessel();
+		s.Realize();
+		for (int k = 0; k < 3; k++) { EpsSwitch( s, epslines::SW_ESS_FC + k, true ); EpsSwitch( s, epslines::SW_ESS_MN + k, true ); }
+		s.Set( "O17_MEC", 0, true );
+		s.Set( "O17_MEC", 1, true );
+		s.Run( 5.0 );
+		eps::PowerSystem* e = s.sts->GetPowerSystem();
+		auto* mec1 = static_cast<MasterEventsController*>( s.director->GetSubsystemByName( "MEC1" ) );
+		CHECK( e != NULL && mec1 != NULL );
+		if (e == NULL || mec1 == NULL) return;
+
+		// cut MNA from its fuel cell and leave ties open: MNA falls below 24 V -> MEC 1 has no electrical power despite O17 switch ON
+		EpsPulse( s, epslines::SW_FCBUS_OFF );
+		CHECK( !e->MecPowerOk( 0 ) );
+		const int ign0 = fake::Outputs().srbIgnitions;
+		mec1->SetCriticalCmd( MEC_CR_SRB_IGNITION_ARM );
+		mec1->SetCriticalCmd( MEC_CR_SRB_IGNITION_FIRE_1 );
+		mec1->SetCriticalCmd( MEC_CR_SRB_IGNITION_FIRE_2 );
+		s.Run( 2.0 );
+		CHECK( fake::Outputs().srbIgnitions == ign0 );// unpowered MEC 1 did not fire SRM ignition / HDP PICs
+
+		// restore MNA: PIC commands are accepted and fire once, null T0UmbilicalReference on the stand is safe
+		EpsPulse( s, epslines::SW_FCBUS_ON );
+		s.Run( 5.0 );
+		CHECK( e->MecPowerOk( 0 ) );
+		mec1->SetCriticalCmd( MEC_CR_SRB_IGNITION_ARM );
+		mec1->SetCriticalCmd( MEC_CR_SRB_IGNITION_FIRE_1 );
+		mec1->SetCriticalCmd( MEC_CR_SRB_IGNITION_FIRE_2 );
+		s.Run( 2.0 );
+		CHECK( fake::Outputs().srbIgnitions == (ign0 + 1) );
+		const std::string saved = SaveScenario( s );
+		CHECK( saved.find( "MEC_PIC" ) != std::string::npos );
+
+		// load the saved latch into a second vessel fixture: its MECs do not re-fire SRM ignition from a stale command
+		Shuttle b;
+		b.AddVessel();
+		LoadScenario( b, saved );
+		b.Realize();
+		auto* mecB = static_cast<MasterEventsController*>( b.director->GetSubsystemByName( "MEC1" ) );
+		CHECK( mecB != NULL );
+		if (mecB == NULL) return;
+		const int ignB = fake::Outputs().srbIgnitions;
+		mecB->SetCriticalCmd( MEC_CR_SRB_IGNITION_ARM );
+		mecB->SetCriticalCmd( MEC_CR_SRB_IGNITION_FIRE_1 );
+		mecB->SetCriticalCmd( MEC_CR_SRB_IGNITION_FIRE_2 );
+		b.Run( 2.0 );
+		CHECK( fake::Outputs().srbIgnitions == ignB );
+	}
+}
+
 static void test_eps_fuel_cells_feed_the_buses_and_use_reactants( void )
 {
 	Shuttle s;
@@ -3022,6 +3342,8 @@ static void test_loads_follow_the_phase_of_the_flight( void )
 		s.Set( n, 5, true );
 	}
 	for (int k = 0; k < 3; k++) EpsSwitch( s, epslines::SW_ESS_FC + k, true );
+	fake::SetFlightState( s.sts, STATE_STAGE1 );// ascent with SRBs and ET interface attached so itemized MEC/SRB/ET ascent loads are powered
+	s.Set( "O17_MEC", 0, true ); s.Set( "O17_MEC", 1, true );
 	const unsigned int mms[epsitems::PH_COUNT] = {102, 105, 201, 302, 304};
 	double total[epsitems::PH_COUNT];
 	for (int p = 0; p < epsitems::PH_COUNT; p++)
@@ -6928,6 +7250,10 @@ static const TestCase TESTS[] = {
 		{"et_vent_pressure_and_mass", test_et_vent_pressure_and_mass},
 		{"transition_dap_et_sep_drift_iload", test_transition_dap_et_sep_drift_iload},
 		{"eps_survives_random_switching", test_eps_survives_random_switching},
+		{"eps_r1_payload_and_control_buses", test_eps_r1_payload_and_control_buses},
+		{"eps_r1_and_powerdown_roundtrip", test_eps_r1_and_powerdown_roundtrip},
+		{"eps_powerdown_groups_switchable", test_eps_powerdown_groups_switchable},
+		{"eps_srb_et_mec_stage_power", test_eps_srb_et_mec_stage_power},
 		{"orbit_dap_nulls_rates_and_holds_attitude", test_orbit_dap_nulls_rates_and_holds_attitude},
 		// The independent cases formerly ran inside one test. Keep their inputs and assertions and let the workers schedule them separately.
 		{"orbit_dap_sts1_mm105_lvlh", []() { test_orbit_dap_sts1_mm105_lvlh(); }},

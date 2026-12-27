@@ -50,7 +50,16 @@ namespace epslines
 		SW_FC_STOP = 39,// FUEL CELL 1, 2, 3 (down)
 		SW_FC_START = 42,// (up)
 		CB_AC_CONTR = 45,// AC CONTR AC1 A, B, C, AC2 A, B, C, AC3 A, B, C (closed)
-		SW_LINES = 54
+		SW_CNTL_RESET = 54,// CONTROL BUS PWR MN A, B, C (momentary RESET, position 1)
+		SW_PL_CABIN_B = 57,// PAYLOAD CABIN position 0 (MN B)
+		SW_PL_CABIN_A = 58,// PAYLOAD CABIN position 2 (MN A)
+		SW_PL_PRI_MNB = 59,// PAYLOAD PRI MN B ON (position 2)
+		SW_PL_PRI_FC3 = 60,// PAYLOAD PRI FC 3 ON (position 2)
+		SW_PL_PRI_MNC = 61,// PAYLOAD PRI MN C ON (position 2)
+		SW_PL_AUX = 62,// PAYLOAD AUX ON (position 1)
+		SW_PL_AFT_MNB = 63,// PAYLOAD AFT MN B ON (position 1)
+		SW_PL_AFT_MNC = 64,// PAYLOAD AFT MN C ON (position 1)
+		SW_LINES = 65
 	};
 
 	// talkbacks: the line of the first unit of each group
@@ -62,7 +71,10 @@ namespace epslines
 		TBL_INVAC = 9,// INV/AC BUS 1, 2, 3: set = ON
 		TBL_READY = 12,// FUEL CELL READY FOR LOAD 1, 2, 3: set = gray (ready)
 		TBL_COOLANT = 15,// FUEL CELL COOLANT PUMP dP 1, 2, 3: set = gray (the pump works)
-		TBL_LINES = 18
+		TBL_PRI_MNB = 18,// PAYLOAD PRI MN B: set = gray (MNB contactor closed to PRI PL)
+		TBL_PRI_FC3 = 19,// PAYLOAD PRI FC 3: set = gray (FC 3 contactor closed to PRI PL)
+		TBL_PRI_MNC = 20,// PAYLOAD PRI MN C: set = gray (MNC contactor closed to PRI PL)
+		TBL_LINES = 21
 	};
 
 	inline constexpr int BundleCount( int lines ) { return (lines + LINES_PER_BUNDLE - 1) / LINES_PER_BUNDLE; }

@@ -76,6 +76,8 @@ class T0UmbilicalReference
 
 		void Connect( void );
 		void Connect( T0UmbilicalMLPInterface* ref );
+		/** T-0 umbilical is physically connected to the pad (cleared by FireT0UmbilicalPICs). */
+		bool IsConnected( void ) const {return T0UmbilicalConnected;}
 
 		// from MLP to OV
 		virtual void SetGMTLO( double GMTLO );

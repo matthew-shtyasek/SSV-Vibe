@@ -54,7 +54,7 @@ namespace epsitems
 	 * controllers, the air data and the landing aids), [W] by phase. The ascent is calibrated to the 26.7 kW of the whole vehicle at the liftoff (PLAN 16.1; 5 GPCs in RUN and all the MDMs on give
 	 * 17.7 kW without it); the entry to 1.5 times the power of the orbit (2 GPCs, 15.8 kW), the lower end of the "1.5 to 2 times" [E]; the other two phases are in between [E].
 	 */
-	inline constexpr double PHASE_AVIONICS_W[PH_COUNT] = {8950.0, 4000.0, 0.0, 3000.0, 6000.0};
+	inline constexpr double PHASE_AVIONICS_W[PH_COUNT] = {6665.6, 4000.0, 0.0, 3000.0, 6000.0};// ascent lumped remainder after itemizing MEC/SRB/CNTL/ET loads below (calibrated to the 26.7 kW liftoff total with itemized loads on)
 
 	enum Rule
 	{
