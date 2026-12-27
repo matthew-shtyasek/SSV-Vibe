@@ -1043,8 +1043,8 @@ class Eps
 		bool SmAlertVoltage( void ) const
 		{
 			return (volt[N_MNA] <= BUS_SM_ALERT) || (volt[N_MNB] <= BUS_SM_ALERT) || (volt[N_MNC] <= BUS_SM_ALERT)
-				|| (volt[N_ESS1BC] < ESS_SM_ALERT) || (volt[N_ESS2CA] < ESS_SM_ALERT) || (volt[N_ESS3AB] < ESS_SM_ALERT)
-				|| ControlBusSmAlert();// control buses below 24.5 V are an SM ALERT (JSC-12770 Vol. 2 3.3.1.3)
+				|| (volt[N_ESS1BC] < ESS_SM_ALERT) || (volt[N_ESS2CA] < ESS_SM_ALERT) || (volt[N_ESS3AB] < ESS_SM_ALERT);
+			// control-bus SM ALERT (< 24.5 V, JSC 3.3.1.3) is reported separately by ControlBusSmAlert() and ORed by PowerSystem
 		}
 
 	private:
