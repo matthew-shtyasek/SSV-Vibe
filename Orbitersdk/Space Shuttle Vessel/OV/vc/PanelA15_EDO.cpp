@@ -745,6 +745,38 @@ namespace vc
 		return;
 	}
 
+	bool PanelA15_EDO::OnParseLine( char* line )
+	{
+		while (*line == ' ' || *line == '\t') line++;
+		if (!_strnicmp( line, "PPCA_LATCHED ", 13 ))
+		{
+			int p0 = 0, p1 = 0;
+			if (sscanf_s( line + 13, "%d %d", &p0, &p1 ) == 2)
+			{
+				ppcaLatchedOn[0] = (p0 != 0);
+				ppcaLatchedOn[1] = (p1 != 0);
+				for (int k = 0; k < 2; k++)
+				{
+					if (ppcaLatchedOn[k]) ppcaStateOn[k].SetLine();
+					else ppcaStateOn[k].ResetLine();
+				}
+				return true;
+			}
+		}
+		return false;
+	}
+
+	void PanelA15_EDO::OnSavePanelState( FILEHANDLE scn ) const
+	{
+		if (ppcaLatchedOn[0] || ppcaLatchedOn[1])
+		{
+			char buf[16];
+			sprintf_s( buf, sizeof( buf ), "%d %d", ppcaLatchedOn[0] ? 1 : 0, ppcaLatchedOn[1] ? 1 : 0 );
+			oapiWriteScenario_string( scn, "PPCA_LATCHED", buf );
+		}
+		return;
+	}
+
 	void PanelA15_EDO::VisualCreated( void )
 	{
 		// hide unneeded controls and load correct texture

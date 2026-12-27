@@ -135,6 +135,8 @@ namespace vc
 			virtual ~PanelA15_EDO( void );
 
 			void OnPreStep( double simt, double simdt, double mjd ) override;
+			bool OnParseLine( char* line ) override;
+			void OnSavePanelState( FILEHANDLE scn ) const override;
 			void DefineVC( void ) override;
 			void RegisterVC( void ) override;
 			void Realize( void ) override;

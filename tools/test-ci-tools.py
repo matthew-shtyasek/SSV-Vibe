@@ -99,8 +99,15 @@ class Tools(unittest.TestCase):
             self.assertEqual(scope.verified_run(sha), '')
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            (root / 'Modules').mkdir()
-            for name in artifacts.required_modules(root):
+            (root / 'Modules/Plugin').mkdir(parents=True)
+            (root / 'Orbitersdk/Space Shuttle Vessel/Keyboard').mkdir(parents=True)
+            (root / 'Orbitersdk/Space Shuttle Vessel/Keyboard/SSV_Keyboard_2017.vcxproj').write_text('<Project/>')
+            (root / 'Orbitersdk/Space Shuttle Vessel/ExternalMDU').mkdir(parents=True)
+            (root / 'Orbitersdk/Space Shuttle Vessel/ExternalMDU/SSV_MDU_2017.vcxproj').write_text('<Project/>')
+            names = artifacts.required_modules(root)
+            self.assertIn('Plugin/SSV_Keyboard.dll', names)
+            self.assertIn('Plugin/SSV_MDU.dll', names)
+            for name in names:
                 (root / 'Modules' / name).write_bytes(name.encode())
             artifact = root / 'artifact'
             artifacts.create(root, artifact, sha)

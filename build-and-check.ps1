@@ -54,7 +54,7 @@ $run = Join-Path $PSScriptRoot "build\install-$runId"
 $stage = Join-Path $run 'stage'
 $backup = Join-Path $run 'backup'
 & (Join-Path $tools 'assemble.ps1') -Orbiter $stage -Fdo $Fdo -Stage
-foreach ($required in 'Modules\SSV_OV.dll', 'Modules\Plugin\ShuttleFDOMFD.dll', 'Utils\SSV_FlightReport\flight-report.exe') {
+foreach ($required in 'Modules\SSV_OV.dll', 'Modules\Plugin\SSV_Keyboard.dll', 'Modules\Plugin\SSV_MDU.dll', 'Modules\Plugin\ShuttleFDOMFD.dll', 'Utils\SSV_FlightReport\flight-report.exe') {
 	if (-not (Test-Path -LiteralPath (Join-Path $stage $required) -PathType Leaf)) {
 		throw "Staged installation is missing $required"
 	}

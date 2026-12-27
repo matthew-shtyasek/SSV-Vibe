@@ -9,11 +9,18 @@ import shutil
 CONFIGURATION = 'windows-2022;x86;Release;v143;WindowsSDK=10.0;normal+asan;clean;v1'
 MODULES = ('OV', 'ET', 'SRB', 'LCC', 'LC39', 'MLP', 'CT', 'DragChute', 'XenonLights',
            'Centaur', 'IUS_SRM1', 'IUS_SRM2', 'OBSS', 'SLC6', 'HST')
+PLUGINS = ('Keyboard', 'MDU')
 
 
 def required_modules(root):
-    return [f'SSV_{name}.dll' for name in MODULES
-            if name != 'HST' or (root / 'Orbitersdk/Space Shuttle Vessel/HST/SSV_HST_2017.vcxproj').is_file()]
+    modules = [f'SSV_{name}.dll' for name in MODULES
+               if name != 'HST' or (root / 'Orbitersdk/Space Shuttle Vessel/HST/SSV_HST_2017.vcxproj').is_file()]
+    for name in PLUGINS:
+        if ((root / f'Orbitersdk/Space Shuttle Vessel/{name}/SSV_{name}_2017.vcxproj').is_file() or
+                (root / f'Orbitersdk/Space Shuttle Vessel/External{name}/SSV_{name}_2017.vcxproj').is_file() or
+                (root / f'Modules/Plugin/SSV_{name}.dll').is_file()):
+            modules.append(f'Plugin/SSV_{name}.dll')
+    return modules
 
 
 def digest(path):
@@ -25,6 +32,7 @@ def create(root, artifact, sha):
     files = {}
     for name in required_modules(root):
         target = artifact / name
+        target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(root / 'Modules' / name, target)
         files[name] = digest(target)
     (artifact / 'manifest.json').write_text(json.dumps(dict(sha=sha, configuration=CONFIGURATION,
@@ -40,9 +48,10 @@ def restore(root, artifact, sha):
         raise RuntimeError('verified module list differs')
     if any(digest(artifact / name) != manifest['modules'][name] for name in names):
         raise RuntimeError('verified module checksum differs')
-    (root / 'Modules').mkdir(exist_ok=True)
     for name in names:
-        shutil.copyfile(artifact / name, root / 'Modules' / name)
+        dest = root / 'Modules' / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(artifact / name, dest)
 
 
 if __name__ == '__main__':

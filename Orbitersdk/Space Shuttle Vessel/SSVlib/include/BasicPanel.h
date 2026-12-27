@@ -146,6 +146,7 @@ public:
 	virtual void OnPropagate(double simt, double simdt, double mjd);
 	virtual bool OnParseLine (char *line);
 	virtual bool OnReadState (FILEHANDLE scn);
+	virtual void OnSavePanelState (FILEHANDLE scn) const {};
 	virtual void OnSaveState (FILEHANDLE scn);
 
 	virtual const string& GetIdentifier() const;
@@ -410,6 +411,7 @@ bool BasicPanel<TVessel>::OnReadState (FILEHANDLE scn) {
 			oapiWriteLog("\t\tLeave Multiline switch block...");
 #endif// _DEBUG
 		} else {
+			char* rawLine = line;
 			//single line object block
 			//oapiWriteLog("\t\tEnter single line switch block...");
 			unsigned long i = 0;
@@ -425,7 +427,7 @@ bool BasicPanel<TVessel>::OnReadState (FILEHANDLE scn) {
 			}
 
 			pszBuffer[i] = '\0';
-			line++;
+			if (*line != '\0') line++;
 
 			//Look up object
 #if _DEBUG
@@ -446,7 +448,8 @@ bool BasicPanel<TVessel>::OnReadState (FILEHANDLE scn) {
 					}
 				}
 			}
-			else oapiWriteLogV( "(SSVlib) [ERROR] Switch \"%s\" not found", pszBuffer );
+			else if (!OnParseLine( rawLine ))
+				oapiWriteLogV( "(SSVlib) [ERROR] Switch \"%s\" not found", pszBuffer );
 
 			//oapiWriteLog("\t\tLeave single line switch block...");
 		}
@@ -489,6 +492,7 @@ void BasicPanel<TVessel>::OnSaveState(FILEHANDLE scn)
 		}
 		++iter;
 	}
+	OnSavePanelState( scn );
 
 	oapiWriteLine( scn, "@ENDPANEL" );
 }

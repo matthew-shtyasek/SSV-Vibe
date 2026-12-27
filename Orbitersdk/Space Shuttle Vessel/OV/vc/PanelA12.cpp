@@ -442,6 +442,25 @@ namespace vc
 		return;
 	}
 
+	bool PanelA12::OnParseLine( char* line )
+	{
+		while (*line == ' ' || *line == '\t') line++;
+		if (!_strnicmp( line, "FC3_STRUCT_RTN ", 15 ))
+		{
+			fc3StructRtnOn = atoi( line + 15 ) != 0;
+			if (fc3StructRtnOn) fc3StateOn.SetLine();
+			else fc3StateOn.ResetLine();
+			return true;
+		}
+		return false;
+	}
+
+	void PanelA12::OnSavePanelState( FILEHANDLE scn ) const
+	{
+		if (!fc3StructRtnOn) oapiWriteScenario_int( scn, "FC3_STRUCT_RTN", 0 );
+		return;
+	}
+
 	void PanelA12::VisualCreated( void )
 	{
 		DEVMESHHANDLE hDevMesh = STS()->GetDevMesh( STS()->Get_vis(), GetVCMeshIndex() );

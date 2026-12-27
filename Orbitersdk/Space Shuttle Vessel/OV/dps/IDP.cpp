@@ -1343,11 +1343,11 @@ namespace dps {
 		return pAscentDAP->GetDeltaInclination();
 	}
 
-    int IDP::GetChecklistMajorMode() const
-    {
-        const auto* gpc = GetGPC();
-        return gpc ? gpc->GetMajorMode() : -1;
-    }
+	int IDP::GetChecklistMajorMode() const
+	{
+		const auto* gpc = GetGPC();
+		return (gpc && gpc->Alive()) ? gpc->GetMajorMode() : -1;
+	}
 
 	SimpleGPCSystem* IDP::GetGPC( void ) const
 	{

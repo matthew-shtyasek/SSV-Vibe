@@ -45,6 +45,12 @@ foreach ($d in 'Config', 'Meshes', 'Missions', 'Scenarios', 'Sound', 'Textures',
 $modules = Join-Path $stage 'Modules'
 New-Item -ItemType Directory -Force $modules | Out-Null
 Copy-Item (Join-Path $repo 'Modules\SSV_*.dll') $modules -Force
+if (Test-Path (Join-Path $repo 'Modules\Plugin\SSV_*.dll'))
+{
+	$pluginModules = Join-Path $modules 'Plugin'
+	New-Item -ItemType Directory -Force $pluginModules | Out-Null
+	Copy-Item (Join-Path $repo 'Modules\Plugin\SSV_*.dll') $pluginModules -Force
+}
 # the program that makes the debrief of a run when the scenario is left (build-report-exe.ps1 builds it)
 $reportExe = Join-Path $repo 'build\flight-report\flight-report.exe'
 if (Test-Path $reportExe)
