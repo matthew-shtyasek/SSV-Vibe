@@ -381,15 +381,24 @@ namespace kbui
 		const int kb = s.keyboard;
 		const int idp = s.vessel ? kbcore::ReceivingIdp( s.api, kb ) : 0;
 		const bool powered = s.vessel && (idp > 0) && (s.api.idp[idp - 1].powered != 0);
-		Fonts f;
-		f.title = Font( 17, FW_BOLD, "Segoe UI" );
-		f.label = Font( 11, FW_SEMIBOLD, "Segoe UI" );
-		f.big = pal.shuttle ? Font( 28, FW_NORMAL, "Bahnschrift SemiCondensed" ) : Font( 22, FW_BOLD, "Segoe UI" );
-		f.word = pal.shuttle ? Font( 16, FW_NORMAL, "Bahnschrift SemiCondensed" ) : Font( 15, FW_BOLD, "Segoe UI" );
-		f.twoLine = pal.shuttle ? Font( 13, FW_NORMAL, "Bahnschrift SemiCondensed" ) : Font( 11, FW_BOLD, "Segoe UI" );
-		f.hint = Font( 11, FW_BOLD, "Segoe UI" );
-		f.mono = Font( 22, FW_BOLD, "Consolas" );
-		f.monoSmall = Font( 13, FW_NORMAL, "Consolas" );
+		// fonts are cached per skin (created once, not 8 CreateFont/DeleteObject calls on every 20 Hz window paint)
+		static Fonts cache[2] = {};
+		static bool cached[2] = {false, false};
+		const int ci = pal.shuttle ? 1 : 0;
+		if (!cached[ci])
+		{
+			Fonts& c = cache[ci];
+			c.title = Font( 17, FW_BOLD, "Segoe UI" );
+			c.label = Font( 11, FW_SEMIBOLD, "Segoe UI" );
+			c.big = pal.shuttle ? Font( 28, FW_NORMAL, "Bahnschrift SemiCondensed" ) : Font( 22, FW_BOLD, "Segoe UI" );
+			c.word = pal.shuttle ? Font( 16, FW_NORMAL, "Bahnschrift SemiCondensed" ) : Font( 15, FW_BOLD, "Segoe UI" );
+			c.twoLine = pal.shuttle ? Font( 13, FW_NORMAL, "Bahnschrift SemiCondensed" ) : Font( 11, FW_BOLD, "Segoe UI" );
+			c.hint = Font( 11, FW_BOLD, "Segoe UI" );
+			c.mono = Font( 22, FW_BOLD, "Consolas" );
+			c.monoSmall = Font( 13, FW_NORMAL, "Consolas" );
+			cached[ci] = true;
+		}
+		const Fonts& f = cache[ci];
 
 		// ---- the plate of the panel ----
 		RECT plate = {6, 6, DESIGN_WIDTH - 6, DESIGN_HEIGHT - 6};
@@ -481,14 +490,6 @@ namespace kbui
 		DrawToggle( hdc, TOGGLE_HINTS, "PC KEY HINTS", s.showHints, pal, f );
 		DrawToggle( hdc, TOGGLE_CAPTURE, s.capture ? "SIM KEYS: ON" : "SIM KEYS: OFF", s.capture, pal, f );
 
-		DeleteObject( f.title );
-		DeleteObject( f.label );
-		DeleteObject( f.big );
-		DeleteObject( f.word );
-		DeleteObject( f.twoLine );
-		DeleteObject( f.hint );
-		DeleteObject( f.mono );
-		DeleteObject( f.monoSmall );
 		RestoreDC( hdc, saved );
 	}
 }

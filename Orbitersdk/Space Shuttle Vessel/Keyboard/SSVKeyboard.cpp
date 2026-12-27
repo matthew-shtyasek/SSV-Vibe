@@ -61,6 +61,16 @@ namespace
 	HWND g_dialog = NULL;
 	Config g_config;
 	kbui::UiState g_ui;
+	HDC g_backDc = NULL;
+	HBITMAP g_backBmp = NULL;
+	HGDIOBJ g_backOld = NULL;
+	int g_backW = 0, g_backH = 0;
+	// cached comparable snapshot of the visible state (excluding frame, which only drives the blink phase)
+	bool g_drawnValid = false;
+	ssvapi::KeyboardState g_drawnApi = {};
+	std::string g_drawnLine;
+	int g_drawnKb = -1, g_drawnPressed = -1, g_drawnRejected = -1, g_drawnHover = -1, g_drawnPort = -1, g_drawnAct = -1, g_drawnSkin = -1;
+	bool g_drawnVessel = false, g_drawnTyping = false, g_drawnListen = false, g_drawnHints = false, g_drawnCapture = false;
 	kbinput::UdpInput g_udp;
 	OBJHANDLE g_vessel = NULL;
 	ULONGLONG g_lastState = 0;
@@ -266,6 +276,54 @@ namespace
 		else if ((ch >= 32) && (ch < 127) && (g_ui.line.size() < MAX_LINE)) g_ui.line += static_cast<char>(ch);
 	}
 
+	bool VisualStateChanged( void )
+	{
+		const bool blink = ((g_ui.frame / 12) % 2) != 0;
+		static int g_lastBlink = -1;
+		if (g_drawnValid &&
+			(memcmp( &g_drawnApi, &g_ui.api, sizeof( g_ui.api ) ) == 0) &&
+			(g_drawnLine == g_ui.line) &&
+			(g_drawnKb == g_ui.keyboard) && (g_drawnPressed == g_ui.pressedKey) &&
+			(g_drawnRejected == g_ui.rejectedKey) && (g_drawnHover == g_ui.hoverKey) &&
+			(g_drawnPort == g_ui.udpPort) && (g_drawnAct == g_ui.udpActivity) &&
+			(g_drawnSkin == g_ui.skin) &&
+			(g_drawnVessel == g_ui.vessel) && (g_drawnTyping == g_ui.typing) &&
+			(g_drawnListen == g_ui.udpListening) && (g_drawnHints == g_ui.showHints) &&
+			(g_drawnCapture == g_ui.capture) && (g_lastBlink == (blink ? 1 : 0)))
+			return false;
+		g_drawnApi = g_ui.api;
+		g_drawnLine = g_ui.line;
+		g_drawnKb = g_ui.keyboard;
+		g_drawnPressed = g_ui.pressedKey;
+		g_drawnRejected = g_ui.rejectedKey;
+		g_drawnHover = g_ui.hoverKey;
+		g_drawnPort = g_ui.udpPort;
+		g_drawnAct = g_ui.udpActivity;
+		g_drawnSkin = g_ui.skin;
+		g_drawnVessel = g_ui.vessel;
+		g_drawnTyping = g_ui.typing;
+		g_drawnListen = g_ui.udpListening;
+		g_drawnHints = g_ui.showHints;
+		g_drawnCapture = g_ui.capture;
+		g_lastBlink = blink ? 1 : 0;
+		g_drawnValid = true;
+		return true;
+	}
+
+	void FreeBackbuffer( void )
+	{
+		if (g_backDc != NULL)
+		{
+			SelectObject( g_backDc, g_backOld );
+			DeleteObject( g_backBmp );
+			DeleteDC( g_backDc );
+			g_backDc = NULL;
+			g_backBmp = NULL;
+			g_backOld = NULL;
+			g_backW = g_backH = 0;
+		}
+	}
+
 	void PaintWindow( HWND dlg )
 	{
 		PAINTSTRUCT ps;
@@ -275,14 +333,25 @@ namespace
 		const int w = rc.right - rc.left, h = rc.bottom - rc.top;
 		if ((w > 0) && (h > 0))
 		{
-			HDC mem = CreateCompatibleDC( dc );
-			HBITMAP bmp = CreateCompatibleBitmap( dc, w, h );
-			HGDIOBJ old = SelectObject( mem, bmp );
-			kbui::Paint( mem, w, h, g_ui );
-			BitBlt( dc, 0, 0, w, h, mem, 0, 0, SRCCOPY );
-			SelectObject( mem, old );
-			DeleteObject( bmp );
-			DeleteDC( mem );
+			if ((g_backDc == NULL) || (g_backW != w) || (g_backH != h))
+			{
+				FreeBackbuffer();
+				BITMAPINFO bi = {};
+				bi.bmiHeader.biSize = sizeof( BITMAPINFOHEADER );
+				bi.bmiHeader.biWidth = w;
+				bi.bmiHeader.biHeight = -h;
+				bi.bmiHeader.biPlanes = 1;
+				bi.bmiHeader.biBitCount = 32;
+				bi.bmiHeader.biCompression = BI_RGB;
+				void* bits = NULL;
+				g_backBmp = CreateDIBSection( dc, &bi, DIB_RGB_COLORS, &bits, NULL, 0 );
+				g_backDc = CreateCompatibleDC( dc );
+				g_backOld = SelectObject( g_backDc, g_backBmp );
+				g_backW = w;
+				g_backH = h;
+			}
+			kbui::Paint( g_backDc, w, h, g_ui );
+			BitBlt( dc, 0, 0, w, h, g_backDc, 0, 0, SRCCOPY );
 		}
 		EndPaint( dlg, &ps );
 	}
@@ -300,6 +369,7 @@ namespace
 				return TRUE;
 			case WM_DESTROY:
 				KillTimer( dlg, TIMER_ID );
+				FreeBackbuffer();
 				g_dialog = NULL;
 				g_ui.typing = false;
 				g_ui.line.clear();
@@ -319,7 +389,8 @@ namespace
 				if ((g_pressTicks > 0) && (--g_pressTicks == 0)) g_ui.pressedKey = 0;
 				if ((g_rejectTicks > 0) && (--g_rejectTicks == 0)) g_ui.rejectedKey = 0;
 				if (g_ui.udpActivity > 0) g_ui.udpActivity--;
-				InvalidateRect( dlg, NULL, FALSE );
+				if (IsIconic( dlg )) return TRUE;
+				if (VisualStateChanged()) InvalidateRect( dlg, NULL, FALSE );
 				return TRUE;
 			case WM_LBUTTONDOWN:
 			{
@@ -337,8 +408,11 @@ namespace
 				return TRUE;
 			}
 			case WM_MOUSEMOVE:
+			{
 				GetClientRect( dlg, &rc );
-				g_ui.hoverKey = kbui::HitKey( rc.right, rc.bottom, static_cast<short>(LOWORD( lParam )), static_cast<short>(HIWORD( lParam )) );
+				const int hk = kbui::HitKey( rc.right, rc.bottom, static_cast<short>(LOWORD( lParam )), static_cast<short>(HIWORD( lParam )) );
+				if (hk != g_ui.hoverKey) { g_ui.hoverKey = hk; InvalidateRect( dlg, NULL, FALSE ); }
+			}
 				return TRUE;
 			case WM_MOUSELEAVE:
 				g_ui.hoverKey = 0;

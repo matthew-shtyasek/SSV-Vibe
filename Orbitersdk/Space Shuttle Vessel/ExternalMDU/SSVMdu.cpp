@@ -29,6 +29,8 @@
 #include "MduCore.h"
 #include "resource.h"
 #include <cstdio>
+#include <map>
+#include <utility>
 #include <vector>
 
 
@@ -54,7 +56,8 @@ namespace
 	struct Config
 	{
 		int period = DEFAULT_PERIOD_MS;
-		bool gdi = false;// Picture = Gdi: the pages of GDI (without the Sketchpad of the cockpit)
+		bool gdi = true;// default direct GDI into the window picture: no GPU render-target readback (oapiGetDC) stalling the flight frames; Picture = Surface selects Sketchpad/surface
+		bool perfLog = false;// PerfLog = 1: periodic timings of picture refresh and window paint into Orbiter.log for physical-PC checks
 		std::vector<int> displays = {ssvapi::MDU_CDR1, ssvapi::MDU_CDR2, ssvapi::MDU_PLT1, ssvapi::MDU_PLT2, ssvapi::MDU_MFD1, ssvapi::MDU_MFD2, ssvapi::MDU_CRT1, ssvapi::MDU_CRT2, ssvapi::MDU_CRT3, ssvapi::MDU_CRT4, ssvapi::MDU_AFD1};// the displays that new windows take, one after another
 	};
 
@@ -65,6 +68,7 @@ namespace
 		int mdu = 0;
 		HDC memDc = NULL;// the picture of the display, 512 x 512
 		HBITMAP bitmap = NULL;
+		void* dibBits = NULL;// pixel buffer of the DIB (for change hash)
 		HGDIOBJ oldBitmap = NULL;
 		OBJHANDLE vessel = NULL;
 		bool haveVessel = false;
@@ -73,6 +77,15 @@ namespace
 		int pressedKey = -1;
 		int pressTicks = 0;
 		unsigned frame = 0;
+		HDC backDc = NULL;// persistent window backbuffer (allocated once per size, not on every WM_PAINT)
+		HBITMAP backBmp = NULL;
+		HGDIOBJ backOld = NULL;
+		int backW = 0, backH = 0;
+		mducore::RepaintTracker tracker;
+		// PerfLog accumulators [ms]
+		double refreshSum = 0.0, refreshMax = 0.0, paintSum = 0.0, paintMax = 0.0;
+		int perfPaints = 0, timerTicks = 0, repaintsSent = 0;
+		ULONGLONG perfSince = 0;
 	};
 
 	HINSTANCE g_inst = NULL;
@@ -88,7 +101,8 @@ namespace
 				g_config.period = atoi( value.c_str() );
 				if (g_config.period < MIN_PERIOD_MS) g_config.period = MIN_PERIOD_MS;
 			}
-			else if (!_stricmp( key.c_str(), "Picture" )) g_config.gdi = !_stricmp( value.c_str(), "Gdi" );
+			else if (!_stricmp( key.c_str(), "Picture" )) g_config.gdi = _stricmp( value.c_str(), "Surface" ) != 0;// Gdi or Auto = direct GDI (no GPU readback); Surface = Sketchpad on a surface
+			else if (!_stricmp( key.c_str(), "PerfLog" )) g_config.perfLog = (atoi( value.c_str() ) != 0) || !_stricmp( value.c_str(), "true" );
 			else if (!_stricmp( key.c_str(), "Displays" ))
 			{
 				// "Displays = CDR1, PLT1, MFD1": the displays that the windows take when they are opened, one after another
@@ -114,6 +128,7 @@ namespace
 		bi.bmiHeader.biCompression = BI_RGB;
 		void* bits = NULL;
 		s.bitmap = CreateDIBSection( screen, &bi, DIB_RGB_COLORS, &bits, NULL, 0 );
+		s.dibBits = bits;
 		::ReleaseDC( NULL, screen );
 		if ((s.memDc == NULL) || (s.bitmap == NULL))
 		{
@@ -133,6 +148,17 @@ namespace
 		DeleteDC( s.memDc );
 		s.memDc = NULL;
 		s.bitmap = NULL;
+		s.dibBits = NULL;
+		if (s.backDc != NULL)
+		{
+			SelectObject( s.backDc, s.backOld );
+			DeleteObject( s.backBmp );
+			DeleteDC( s.backDc );
+			s.backDc = NULL;
+			s.backBmp = NULL;
+			s.backOld = NULL;
+			s.backW = s.backH = 0;
+		}
 	}
 
 	/** Asks the orbiter for the picture of the display of the window. */
@@ -159,6 +185,8 @@ namespace
 	{
 		s.mdu = mdu;
 		s.hoverKey = -1;
+		s.tracker.valid = false;// force a repaint even when switching between two identical (e.g. dark) screens
+		if (s.dlg != NULL) InvalidateRect( s.dlg, NULL, FALSE );
 		char title[64];
 		sprintf_s( title, "SSV MDU - %s", ssvapi::MduName( mdu ) );
 		if (s.dlg != NULL) SetWindowTextA( s.dlg, title );
@@ -176,32 +204,62 @@ namespace
 	}
 
 	// ---------------------------------------------------------------- drawing
-	HFONT MakeFont( int height, int weight, const char* face )
+	HFONT g_fName = NULL, g_fSmall = NULL;
+	std::map<COLORREF, HBRUSH> g_brushes;
+	std::map<std::pair<COLORREF, int>, HPEN> g_pens;
+
+	double NowMs( void )
 	{
-		return CreateFontA( -height, 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, face );
+		LARGE_INTEGER f, c;
+		QueryPerformanceFrequency( &f );
+		QueryPerformanceCounter( &c );
+		return (1000.0 * static_cast<double>( c.QuadPart )) / static_cast<double>( f.QuadPart );
+	}
+
+	HBRUSH BrushFor( COLORREF c )
+	{
+		auto it = g_brushes.find( c );
+		if (it != g_brushes.end()) return it->second;
+		HBRUSH b = CreateSolidBrush( c );
+		g_brushes[c] = b;
+		return b;
+	}
+
+	HPEN PenFor( COLORREF c, int width )
+	{
+		const auto key = std::make_pair( c, width );
+		auto it = g_pens.find( key );
+		if (it != g_pens.end()) return it->second;
+		HPEN p = CreatePen( PS_SOLID, width, c );
+		g_pens[key] = p;
+		return p;
+	}
+
+	void DestroyCachedGdi( void )
+	{
+		if (g_fName != NULL) { DeleteObject( g_fName ); g_fName = NULL; }
+		if (g_fSmall != NULL) { DeleteObject( g_fSmall ); g_fSmall = NULL; }
+		for (auto& kv : g_brushes) if (kv.second != NULL) DeleteObject( kv.second );
+		g_brushes.clear();
+		for (auto& kv : g_pens) if (kv.second != NULL) DeleteObject( kv.second );
+		g_pens.clear();
 	}
 
 	void FillBox( HDC dc, const RECT& r, COLORREF colour, int radius )
 	{
-		HBRUSH brush = CreateSolidBrush( colour );
-		HPEN pen = CreatePen( PS_SOLID, 1, colour );
-		HGDIOBJ ob = SelectObject( dc, brush ), op = SelectObject( dc, pen );
+		HGDIOBJ ob = SelectObject( dc, BrushFor( colour ) ), op = SelectObject( dc, PenFor( colour, 1 ) );
 		if (radius > 0) RoundRect( dc, r.left, r.top, r.right, r.bottom, radius, radius );
 		else Rectangle( dc, r.left, r.top, r.right, r.bottom );
 		SelectObject( dc, ob );
 		SelectObject( dc, op );
-		DeleteObject( brush );
-		DeleteObject( pen );
 	}
 
 	void FrameBox( HDC dc, const RECT& r, COLORREF colour, int width )
 	{
-		HPEN pen = CreatePen( PS_SOLID, width, colour );
-		HGDIOBJ op = SelectObject( dc, pen ), ob = SelectObject( dc, GetStockObject( NULL_BRUSH ) );
+		HGDIOBJ op = SelectObject( dc, PenFor( colour, width ) ), ob = SelectObject( dc, GetStockObject( NULL_BRUSH ) );
 		Rectangle( dc, r.left, r.top, r.right, r.bottom );
 		SelectObject( dc, op );
 		SelectObject( dc, ob );
-		DeleteObject( pen );
 	}
 
 	RECT ToRect( const mducore::Box& b )
@@ -225,14 +283,10 @@ namespace
 		FrameBox( dc, r, PANEL_EDGE, 1 );
 		const int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2, d = right ? 5 : -5;
 		POINT tri[3] = {{cx - d, cy - 7}, {cx + d, cy}, {cx - d, cy + 7}};
-		HBRUSH brush = CreateSolidBrush( AMBER );
-		HPEN pen = CreatePen( PS_SOLID, 1, AMBER );
-		HGDIOBJ ob = SelectObject( dc, brush ), op = SelectObject( dc, pen );
+		HGDIOBJ ob = SelectObject( dc, BrushFor( AMBER ) ), op = SelectObject( dc, PenFor( AMBER, 1 ) );
 		Polygon( dc, tri, 3 );
 		SelectObject( dc, ob );
 		SelectObject( dc, op );
-		DeleteObject( brush );
-		DeleteObject( pen );
 	}
 
 	void DrawLamp( HDC dc, const RECT& r, const char* text, bool on, COLORREF colour, HFONT font )
@@ -245,10 +299,12 @@ namespace
 
 	void Paint( HDC dc, int w, int h, const Slot& s )
 	{
+		if (g_fName == NULL) g_fName = CreateFontA( -19, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, "Consolas" );
+		if (g_fSmall == NULL) g_fSmall = CreateFontA( -11, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, "Segoe UI" );
+
 		const RECT all = {0, 0, w, h};
 		FillBox( dc, all, BEZEL, 0 );
-		HFONT fName = MakeFont( 19, FW_BOLD, "Consolas" );
-		HFONT fSmall = MakeFont( 11, FW_SEMIBOLD, "Segoe UI" );
+		HFONT fName = g_fName, fSmall = g_fSmall;
 
 		// ---- the bar: the arrows with the name of the display, the lamps ----
 		const mducore::Box bar = mducore::BarBox( w, h );
@@ -284,7 +340,7 @@ namespace
 			FillBox( dc, frame, PANEL_EDGE, 8 );
 			if (s.haveVessel && s.info.available)
 			{
-				SetStretchBltMode( dc, HALFTONE );
+				SetStretchBltMode( dc, COLORONCOLOR );// 1:1-ish copy does not need the expensive per-pixel HALFTONE filter
 				SetBrushOrgEx( dc, 0, 0, NULL );
 				StretchBlt( dc, pic.x, pic.y, pic.w, pic.h, s.memDc, 0, 0, ssvapi::MDU_SIZE, ssvapi::MDU_SIZE, SRCCOPY );
 				// the keys of the edge menu: the one under the mouse and the one that was pressed
@@ -302,8 +358,7 @@ namespace
 				PutText( dc, black, message, fSmall, TEXT_DIM, DT_CENTER );
 			}
 		}
-		DeleteObject( fName );
-		DeleteObject( fSmall );
+
 	}
 
 	// ---------------------------------------------------------------- the window
@@ -312,8 +367,9 @@ namespace
 		return reinterpret_cast<Slot*>(GetWindowLongPtr( dlg, GWLP_USERDATA ));
 	}
 
-	void PaintWindow( HWND dlg, const Slot& s )
+	void PaintWindow( HWND dlg, Slot& s )
 	{
+		const double t0 = g_config.perfLog ? NowMs() : 0.0;
 		PAINTSTRUCT ps;
 		HDC dc = BeginPaint( dlg, &ps );
 		RECT rc;
@@ -321,16 +377,36 @@ namespace
 		const int w = rc.right - rc.left, h = rc.bottom - rc.top;
 		if ((w > 0) && (h > 0))
 		{
-			HDC mem = CreateCompatibleDC( dc );
-			HBITMAP bmp = CreateCompatibleBitmap( dc, w, h );
-			HGDIOBJ old = SelectObject( mem, bmp );
-			Paint( mem, w, h, s );
-			BitBlt( dc, 0, 0, w, h, mem, 0, 0, SRCCOPY );
-			SelectObject( mem, old );
-			DeleteObject( bmp );
-			DeleteDC( mem );
+			if ((s.backDc == NULL) || (s.backW != w) || (s.backH != h))
+			{
+				if (s.backDc != NULL) { SelectObject( s.backDc, s.backOld ); DeleteObject( s.backBmp ); DeleteDC( s.backDc ); }
+				HDC screen = ::GetDC( NULL );
+				s.backDc = CreateCompatibleDC( screen );
+				::ReleaseDC( NULL, screen );
+				BITMAPINFO bi = {};
+				bi.bmiHeader.biSize = sizeof( BITMAPINFOHEADER );
+				bi.bmiHeader.biWidth = w;
+				bi.bmiHeader.biHeight = -h;
+				bi.bmiHeader.biPlanes = 1;
+				bi.bmiHeader.biBitCount = 32;
+				bi.bmiHeader.biCompression = BI_RGB;
+				void* bb = NULL;
+				s.backBmp = CreateDIBSection( dc, &bi, DIB_RGB_COLORS, &bb, NULL, 0 );
+				s.backOld = SelectObject( s.backDc, s.backBmp );
+				s.backW = w;
+				s.backH = h;
+			}
+			Paint( s.backDc, w, h, s );
+			BitBlt( dc, 0, 0, w, h, s.backDc, 0, 0, SRCCOPY );
 		}
 		EndPaint( dlg, &ps );
+		if (g_config.perfLog)
+		{
+			const double dt = NowMs() - t0;
+			s.paintSum += dt;
+			s.paintMax = (s.paintMax > dt) ? s.paintMax : dt;
+			s.perfPaints++;
+		}
 	}
 
 	void OnKeyDown( Slot& s, WPARAM vk )
@@ -351,6 +427,8 @@ namespace
 			s->dlg = dlg;
 			s->hoverKey = -1;
 			s->pressedKey = -1;
+			if (g_fName == NULL) g_fName = CreateFontA( -19, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, "Consolas" );
+			if (g_fSmall == NULL) g_fSmall = CreateFontA( -11, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, "Segoe UI" );
 			if (!CreatePicture( *s )) oapiWriteLog( "(SSV_MDU) [ERROR] the picture of the display could not be created" );
 			SetMdu( *s, s->mdu );
 			SetTimer( dlg, TIMER_ID, static_cast<UINT>(g_config.period), NULL );
@@ -383,11 +461,42 @@ namespace
 				InvalidateRect( dlg, NULL, FALSE );
 				return TRUE;
 			case WM_TIMER:
+			{
+				s->timerTicks++;
+				if (IsIconic( dlg )) return TRUE;// a minimized window needs neither a picture nor a repaint
+				const double t0 = g_config.perfLog ? NowMs() : 0.0;
 				Refresh( *s );
+				if (g_config.perfLog)
+				{
+					const double dt = NowMs() - t0;
+					s->refreshSum += dt;
+					s->refreshMax = (s->refreshMax > dt) ? s->refreshMax : dt;
+					if (s->perfSince == 0) s->perfSince = GetTickCount64();
+				}
 				s->frame++;
 				if ((s->pressTicks > 0) && (--s->pressTicks == 0)) s->pressedKey = -1;
-				InvalidateRect( dlg, NULL, FALSE );
+				RECT crc;
+				GetClientRect( dlg, &crc );
+				const unsigned hash = s->haveVessel && s->dibBits ? mducore::HashPicture( s->dibBits, ssvapi::MDU_SIZE * ssvapi::MDU_SIZE * 4 ) : 0u;
+				// repaint only when the picture, geometry or key highlights actually changed (static DPS pages do not burn CPU/GDI every tick)
+				if (s->tracker.ShouldRepaint( hash, crc.right - crc.left, crc.bottom - crc.top, s->hoverKey, s->pressedKey ))
+				{
+					s->repaintsSent++;
+					InvalidateRect( dlg, NULL, FALSE );
+				}
+				if (g_config.perfLog && (GetTickCount64() - s->perfSince >= 10000ULL) && (s->timerTicks >= 20))
+				{
+					const int samples = s->timerTicks;
+					oapiWriteLogV( "(SSV_MDU perf) mdu=%s picture=%s over %.1fs: timer=%d sent=%d refresh avg=%.2f max=%.2f ms, paint avg=%.2f max=%.2f ms (%d paints)",
+						ssvapi::MduName( s->mdu ), g_config.gdi ? "Gdi(direct)" : "Surface(Sketchpad)", (GetTickCount64() - s->perfSince) / 1000.0,
+						s->timerTicks, s->repaintsSent, s->refreshSum / samples, s->refreshMax, (s->perfPaints > 0) ? s->paintSum / s->perfPaints : 0.0, s->paintMax, s->perfPaints );
+					s->refreshSum = s->refreshMax = s->paintSum = s->paintMax = 0.0;
+					s->perfPaints = 0;
+					s->timerTicks = s->repaintsSent = 0;
+					s->perfSince = GetTickCount64();
+				}
 				return TRUE;
+			}
 			case WM_LBUTTONDOWN:
 			{
 				GetClientRect( dlg, &rc );
@@ -401,7 +510,10 @@ namespace
 			}
 			case WM_MOUSEMOVE:
 				GetClientRect( dlg, &rc );
-				s->hoverKey = mducore::HitEdgeKey( rc.right, rc.bottom, static_cast<short>(LOWORD( lParam )), static_cast<short>(HIWORD( lParam )) );
+			{
+				const int hk = mducore::HitEdgeKey( rc.right, rc.bottom, static_cast<short>(LOWORD( lParam )), static_cast<short>(HIWORD( lParam )) );
+				if (hk != s->hoverKey) { s->hoverKey = hk; InvalidateRect( dlg, NULL, FALSE ); }
+			}
 				return TRUE;
 			case WM_MOUSEWHEEL:
 				SetMdu( *s, mducore::NextMdu( s->mdu, (GET_WHEEL_DELTA_WPARAM( wParam ) > 0) ? -1 : 1 ) );
@@ -455,4 +567,5 @@ DLLCLBK void ExitModule( HINSTANCE hDLL )
 	{
 		if (s.dlg != NULL) oapiCloseDialog( s.dlg );
 	}
+	DestroyCachedGdi();
 }

@@ -28,6 +28,16 @@
 
 namespace mducore
 {
+	unsigned HashPicture( const void* bits, int bytes )
+	{
+		// 32-bit word loop (DIB sections are 4-byte aligned); FNV-1a style mixing on words is much faster than per-byte
+		const unsigned* w = static_cast<const unsigned*>( bits );
+		const int n = bytes / static_cast<int>( sizeof( unsigned ) );
+		unsigned h = 2166136261u;
+		for (int k = 0; k < n; k++) { h ^= w[k]; h *= 16777619u; }
+		return h;
+	}
+
 	namespace
 	{
 		// where the display draws the keys of its edge menu in its picture (MDU::PaintEdgeMenu): the first one is centered at x = 66, the next ones are 76 pixels on; the frame is 72 wide, from y = 484 to 510

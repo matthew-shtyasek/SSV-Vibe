@@ -32,6 +32,29 @@
 
 namespace mducore
 {
+	/** Fast 32-bit hash of the 32-bit pixels of an offscreen MDU picture (for skipping redraws of unchanged screens). */
+	unsigned HashPicture( const void* bits, int bytes );
+
+	/** Decides whether a timer-driven repaint is needed; explicit WM_PAINT events paint unconditionally without asking. */
+	struct RepaintTracker
+	{
+		unsigned hash = 0;
+		int w = 0, h = 0, hover = -1, pressed = -1;
+		bool valid = false;
+
+		bool ShouldRepaint( unsigned pictureHash, int width, int height, int hoverKey, int pressedKey )
+		{
+			const bool changed = !valid || (hash != pictureHash) || (w != width) || (h != height) || (hover != hoverKey) || (pressed != pressedKey);
+			hash = pictureHash;
+			w = width;
+			h = height;
+			hover = hoverKey;
+			pressed = pressedKey;
+			valid = true;
+			return changed;
+		}
+	};
+
 	struct Box
 	{
 		int x, y, w, h;

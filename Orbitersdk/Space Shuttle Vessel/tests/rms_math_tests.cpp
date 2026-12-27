@@ -6311,6 +6311,24 @@ static void test_mdu_core( void )
 	CHECK( EdgeKeyFromChar( '5' ) == 4 );
 	CHECK( EdgeKeyFromChar( '6' ) == -1 );
 	CHECK( EdgeKeyFromChar( 'a' ) == -1 );
+	// offscreen repaint skipping (plugin timer does not repaint unchanged pages; content, size or highlight changes repaint once)
+	{
+		RepaintTracker rt;
+		unsigned char px[64] = {0};
+		const unsigned h0 = HashPicture( px, sizeof( px ) );
+		CHECK( rt.ShouldRepaint( h0, 400, 500, -1, -1 ) );
+		CHECK( !rt.ShouldRepaint( h0, 400, 500, -1, -1 ) );
+		px[10] = 1;
+		const unsigned h1 = HashPicture( px, sizeof( px ) );
+		CHECK( h1 != h0 );
+		CHECK( rt.ShouldRepaint( h1, 400, 500, -1, -1 ) );
+		CHECK( !rt.ShouldRepaint( h1, 400, 500, -1, -1 ) );
+		CHECK( rt.ShouldRepaint( h1, 400, 500, 2, -1 ) );// hover highlight change
+		CHECK( !rt.ShouldRepaint( h1, 400, 500, 2, -1 ) );
+		CHECK( rt.ShouldRepaint( h1, 400, 500, 2, 2 ) );// pressed highlight change
+		CHECK( rt.ShouldRepaint( h1, 410, 500, 2, 2 ) );// size change
+	}
+
 }
 
 
