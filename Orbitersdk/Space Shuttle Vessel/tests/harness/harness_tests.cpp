@@ -659,6 +659,90 @@ namespace
 }
 
 // all 14 remaining R1 controls drive the EPS network and its protection; PAYLOAD PRI flags show the actual contactor state
+// OMS/RCS valve motors are three-phase AC loads in EPS: they freeze on loss of their AC bus phases and resume when AC power returns
+static void test_eps_ac_valves_need_ac_power_and_resume( void )
+{
+	Shuttle s;
+	s.AddSystems();
+	eps::PowerSystem* e = s.AddEPS();
+	s.Realize();
+	s.Run( 1.0 );
+	RCSFeed* rf = s.rcsFeed();
+	int sw = -1;
+	for (int i = 0; i < rcsvalves::SW_COUNT; i++) if ((i % 3 == 0) && rcsvalves::HasValve( i )) { sw = i; break; }
+	CHECK( sw >= 0 );
+	if (sw < 0) return;
+	char bundle[32];
+	sprintf_s( bundle, sizeof( bundle ), "RCSFEED_SW_%d", rcsvalves::BundleOf( sw ) );
+	const unsigned short lOp = static_cast<unsigned short>( rcsvalves::LineOpen( sw ) ), lCl = static_cast<unsigned short>( rcsvalves::LineClose( sw ) );
+
+	// open the valve on live AC 1 first
+	s.Set( bundle, lCl, false );
+	s.Set( bundle, lOp, true );
+	s.Run( 3.0 );
+	CHECK( rf->GetValve( sw ) > 0.99 );
+	CHECK( e->Model().LivePhases( 0 ) == 3 );
+
+	// mid-travel cutoff takes effect immediately on the very first step after loss of AC (no one-step lag)
+	s.Set( bundle, lOp, false );
+	s.Set( bundle, lCl, true );
+	s.Run( 0.3 );
+	const double midPos = rf->GetValve( sw );
+	CHECK( midPos > 0.05 && midPos < 0.95 );// valve is mid-travel
+	for (int k = 0; k < 3; k++) e->Model().inv[k].pwrOn = false;
+	s.Step( 0.05 );
+	CHECK_NEAR( rf->GetValve( sw ), midPos, 1e-9 );// stopped on the cutoff frame itself
+	s.Set( bundle, lCl, false );
+	s.Set( bundle, lOp, true );
+	for (int k = 0; k < 3; k++) e->Model().inv[k].pwrOn = true;
+	s.Run( 3.0 );
+	CHECK( rf->GetValve( sw ) > 0.99 );
+
+	// lose all three inverters of AC bus 0: valve motor has no 3-phase supply -> position and OP talkback stay, no phantom motor load
+	for (int k = 0; k < 3; k++) e->Model().inv[k].pwrOn = false;
+	s.Run( 0.5 );
+	CHECK( e->Model().LivePhases( 0 ) < 2 );
+	s.Set( bundle, lOp, false );
+	s.Set( bundle, lCl, true );
+	s.Run( 3.0 );
+	CHECK( rf->GetValve( sw ) > 0.99 );
+	CHECK( rf->GetTalkback( sw ) == 1 );
+	CHECK( rf->MovingValves( 0 ) == 0 );
+
+	// restore AC 1 power: valve resumes travel to its commanded CLOSE position and draws motor power only while moving
+	for (int k = 0; k < 3; k++) e->Model().inv[k].pwrOn = true;
+	s.Run( 4.0 );
+	CHECK( rf->GetValve( sw ) < 0.01 );
+	CHECK( rf->MovingValves( 0 ) == 0 );// travel finished -> no in-transit VA load left
+}
+
+// lighting electrical demand follows switches and knobs, not the brightness already dimmed by AC loss
+static void test_eps_lighting_demand_independent_of_dimming( void )
+{
+	Shuttle s;
+	s.AddSystems();
+	eps::PowerSystem* e = s.AddEPS();
+	s.Realize();
+	s.Run( FC_SETTLE_S );
+	s.Set( "CABIN_LTG_SW", CabinLighting::SW_MS_ON, true );
+	s.Set( "CABIN_LTG_SW", CabinLighting::SW_PS_ON, true );
+	s.Bundle( "CABIN_LTG_KNOB" )->SetDiscrete( CabinLighting::KNOB_MS, 5.0f );
+	s.Bundle( "CABIN_LTG_KNOB" )->SetDiscrete( CabinLighting::KNOB_PS, 5.0f );
+	s.Run( FC_SETTLE_S );
+	CabinLighting* cl = s.cabinLighting();
+	const double demand0 = cl->GetDemandFloodLevel(), shown0 = cl->GetMeanFloodLevel();
+	CHECK( demand0 > 0.05 && shown0 > 0.05 );
+
+	// drop AC bus 1 (3 of 9 phases): visible lamps dim, but the knob demand does not drop (no false load relief on surviving phases)
+	for (int k = 0; k < 3; k++) e->Model().inv[k].pwrOn = false;
+	s.Run( FC_SETTLE_S );
+	CHECK( cl->GetMeanFloodLevel() < (shown0 * 0.9) );
+	CHECK_NEAR( cl->GetDemandFloodLevel(), demand0, 1e-6 );
+	for (int k = 0; k < 3; k++) e->Model().inv[k].pwrOn = true;
+	s.Run( FC_SETTLE_S );
+	CHECK_NEAR( cl->GetMeanFloodLevel(), shown0, 0.05 );
+}
+
 static void test_eps_r1_payload_and_control_buses( void )
 {
 	Shuttle s;
@@ -7250,6 +7334,8 @@ static const TestCase TESTS[] = {
 		{"et_vent_pressure_and_mass", test_et_vent_pressure_and_mass},
 		{"transition_dap_et_sep_drift_iload", test_transition_dap_et_sep_drift_iload},
 		{"eps_survives_random_switching", test_eps_survives_random_switching},
+		{"eps_ac_valves_need_ac_power_and_resume", test_eps_ac_valves_need_ac_power_and_resume},
+		{"eps_lighting_demand_independent_of_dimming", test_eps_lighting_demand_independent_of_dimming},
 		{"eps_r1_payload_and_control_buses", test_eps_r1_payload_and_control_buses},
 		{"eps_r1_and_powerdown_roundtrip", test_eps_r1_and_powerdown_roundtrip},
 		{"eps_powerdown_groups_switchable", test_eps_powerdown_groups_switchable},

@@ -726,7 +726,7 @@ void PrimaryCautionWarning::MasterAlarmToneLogic( unsigned int side, bool Power_
 static bool BusLive( Atlantis* sts, int node )
 {
 	const eps::PowerSystem* ps = sts->GetPowerSystem();
-	return (ps == NULL) || ps->BusPowered( node );
+	return (ps == NULL) || ps->BusElectronicsPowered( node );
 }
 
 void PrimaryCautionWarning::OnPreStep( double simt, double simdt, double mjd )
@@ -1253,7 +1253,8 @@ void PrimaryCautionWarning::OnPreStep( double simt, double simdt, double mjd )
 
 
 	//// external wiring
-	if (SM_LIGHT_A_CMD_1 || SM_LIGHT_A_CMD_2 || SM_LIGHT_A_CMD_3 || SM_LIGHT_A_CMD_4 || SM_LIGHT_B_CMD_1 || SM_LIGHT_B_CMD_2)
+	// SM light forwarding, like the SM tones above, needs at least one live C&W string (A or B): dead C&W electronics cannot light it
+	if ((PS_A || PS_B) && (SM_LIGHT_A_CMD_1 || SM_LIGHT_A_CMD_2 || SM_LIGHT_A_CMD_3 || SM_LIGHT_A_CMD_4 || SM_LIGHT_B_CMD_1 || SM_LIGHT_B_CMD_2))
 	{
 		// set SM light
 		SMAlert_ACA2.SetLine();

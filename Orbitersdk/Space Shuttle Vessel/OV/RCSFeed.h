@@ -48,8 +48,10 @@ public:
 	double GetValve( int sw ) const {return ((sw >= 0) && (sw < rcsvalves::SW_COUNT)) ? valve[sw] : 0.0;}
 	/** Talkback of the switch: 1 = OP, 0 = CL, -1 = in transit. */
 	int GetTalkback( int sw ) const {return rcsvalves::Talkback( GetValve( sw ) );}
-	/** Valves in transit (their three-phase motors draw power) of the group of AC bus 0-2 (the switches are shared out by their number: the real distribution is not known). */
+	/** Valves actually moving now (their three-phase motors draw power) of AC bus 0-2 [E: mapping of switches to buses is sw % 3, same as MovingValves]. */
 	int MovingValves( int bus ) const;
+	/** Sum of moving-time fractions (0..1 each) on AC bus 0-2 over the last step: scales valve motor VA for partial-step travel. */
+	double MovingValveShare( int bus ) const;
 	/** Position of the switch of the panel (rcsvalves::POS_CLOSE, POS_GPC or POS_OPEN). */
 	int GetSwitchPosition( int sw ) const;
 	/** Source of the propellant of a jet (rcsvalves::Source). */
@@ -60,6 +62,7 @@ public:
 
 private:
 	double valve[rcsvalves::SW_COUNT];
+	double moveFrac[rcsvalves::SW_COUNT];// fraction of the last step in which the motor actually drove the valve (0 when off AC or already at target)
 	double gpcCommand[rcsvalves::SW_COUNT];// negative: no command of the software
 	discsignals::DiscInPort swClose[rcsvalves::SW_COUNT], swOpen[rcsvalves::SW_COUNT];
 	discsignals::DiscOutPort tbClose[rcsvalves::SW_COUNT], tbOpen[rcsvalves::SW_COUNT];// talkbacks: CL, OP (both off: in transit)

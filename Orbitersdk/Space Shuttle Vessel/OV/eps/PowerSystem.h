@@ -69,6 +69,14 @@ namespace eps
 		bool CoolantPumpOk( int cell ) const {return PumpsWork( cell );}
 		/** The bus has power (its voltage is above the minimum of the equipment). */
 		bool BusPowered( int node ) const {return model.volt[node] >= epsmodel::BUS_MIN_V;}
+		/** Electronic equipment supply on a main or ESS bus: same SupplyStep hysteresis (hold, restart delay and margin) as GPCs/IDPs and EPS loads. */
+		bool BusElectronicsPowered( int node ) const
+		{
+			if (!suppliesValid) return BusPowered( node );
+			if (node >= epsmodel::N_MNA && node <= epsmodel::N_MNC) return !supply[node - epsmodel::N_MNA].lost;
+			if (node >= epsmodel::N_ESS1BC && node <= epsmodel::N_ESS3AB) return !essSupply[node - epsmodel::N_ESS1BC].lost;
+			return BusPowered( node );
+		}
 		/** Any of the three main buses and the three essential buses has power: the control buses of the switches, the lamps, the cameras and the displays are fed from them (a vessel with none is dark and its switches do nothing). */
 		bool AnyDcBusPowered( void ) const
 		{
@@ -139,6 +147,7 @@ namespace eps
 		epsmodel::SupplyState supply[3];
 		discsignals::DiscOutPort essLost[3];// the same for the essential buses 1BC, 2CA, 3AB (lines 3 to 5 of EPS_MAIN_LOST: the GPCs read them, they control the RPCs of the GPCs)
 		epsmodel::SupplyState essSupply[3];
+		bool suppliesValid = false;
 		void UpdateSupplies( double simt, double simdt );
 		/** The main bus (0 to 2) of the circulation pump 1 to 3 by the switch of the panel A12; -1 = OFF. */
 		int CircBus( int pump ) const;

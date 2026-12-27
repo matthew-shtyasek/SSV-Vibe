@@ -400,7 +400,7 @@ namespace vc
 			const discsignals::DiscreteBundle* pBreakers = STS()->BundleManager()->FindBundle( MDU_BREAKER_BUNDLE );
 			if (pBreakers != NULL) breakerIn = (pBreakers->GetVoltage( static_cast<unsigned short>(usMDUID) ) > 2.5f);
 		}
-		return bPowerKnob && breakerIn && ((ps == NULL) || ps->BusPowered( epsmodel::N_MNA + MDU_MAIN_BUS[usMDUID] )) && ((driver == NULL) || driver->IsPowered());
+		return bPowerKnob && breakerIn && ((ps == NULL) || ps->BusElectronicsPowered( epsmodel::N_MNA + MDU_MAIN_BUS[usMDUID] )) && ((driver == NULL) || driver->IsPowered());
 	}
 
 	bool MDU::UseSketchpad( void ) const

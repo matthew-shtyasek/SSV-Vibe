@@ -1016,6 +1016,20 @@ class Eps
 			for (int k = 0; k < 3; k++) p += fc[k].current * fc[k].voltage;
 			return p;
 		}
+		/** Live phases computed from the current inverter flags and bus voltages (not the cached vOut of the previous model step). */
+		int LiveAcPhasesNow( int bus ) const
+		{
+			int n = 0;
+			for (int p = 0; p < 3; p++)
+			{
+				const Inverter& iv = inv[(3 * bus) + p];
+				const double vdc = volt[N_MNA + iv.bus];
+				double vout = 0.0;
+				if (iv.pwrOn && (vdc > INV_DROP_V)) vout = iv.vSet * ((vdc >= INV_REG_MIN) ? 1.0 : (vdc / INV_REG_MIN));
+				if (iv.acOn && (vout > 100.0)) n++;
+			}
+			return n;
+		}
 		/** Number of phases of an AC bus that have power (3: all, 2: the three-phase loads work on two phases (JSC 3.3.2.1), less: they do not). */
 		int LivePhases( int bus ) const
 		{

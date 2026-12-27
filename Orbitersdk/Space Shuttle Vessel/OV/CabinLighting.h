@@ -78,8 +78,12 @@ public:
 
 	/** @return the level of a floodlight [0, 1] */
 	double GetFloodLevel( int flood ) const;
-	/** Mean level of the floodlights [0, 1] (for the power that they draw). */
+	/** Mean level of the floodlights [0, 1] as actually displayed (already scaled by AC availability). */
 	double GetMeanFloodLevel( void ) const;
+	/** Unscaled floodlight demand from switches and knobs [0, 1] (for electrical load: AC loss dims the lamps but does not switch them off). */
+	double GetDemandFloodLevel( void ) const {return demandFlood;}
+	/** Unscaled mean of the panel light knob scales [0, 1] (for electrical load). */
+	double GetDemandPanelScale( void ) const {return demandPanel;}
 	/** Mean of the scales of the panel lights [0, 1] (their knobs). */
 	double GetMeanPanelScale( void ) const {return meanPanel;}
 	/** Share [0, 1] of the lighting that has AC power (the emergency lighting does not depend on it); set by the electrical power system. */
@@ -93,6 +97,7 @@ private:
 	double level[FLOOD_COUNT];
 	double powerFactor = 1.0;
 	double meanPanel = 1.0;
+	double demandFlood = 0.0, demandPanel = 1.0;// initial matches meanPanel before the first lighting step
 	int seatMode[2];// 0 = off, 1 = seat, 2 = console (CDR, PLT)
 	bool lightsCreated;
 	double panelGlow;// glow that was given to the panels (to give it only when it changes)

@@ -152,6 +152,12 @@ void CabinLighting::OnPostStep( double simt, double simdt, double mjd )
 		target[FLOOD_MID_FWD] = middeck;
 		target[FLOOD_MID_AFT] = middeck;
 
+		// unscaled electrical demand before applying AC availability to the visible brightness (the EPS load model uses it)
+		double sumF = 0.0, sumP = 0.0;
+		for (int i = 0; i < FLOOD_COUNT; i++) sumF += target[i];
+		demandFlood = sumF / FLOOD_COUNT;
+		for (int i = 1; i < cabinlight::PNL_COUNT; i++) sumP += panelScale[i];
+		demandPanel = sumP / (cabinlight::PNL_COUNT - 1);
 		// no AC power, no light: the lamps and the panel lights are AC loads shared by the three AC buses (the emergency lighting below does not use them)
 		for (int i = 0; i < FLOOD_COUNT; i++) target[i] *= powerFactor;
 		for (int i = 1; i < cabinlight::PNL_COUNT; i++) panelScale[i] *= powerFactor;
@@ -167,6 +173,8 @@ void CabinLighting::OnPostStep( double simt, double simdt, double mjd )
 		target[FLOOD_OS] = lightmath::EmergencyLevel( target[FLOOD_OS], emergency );
 		target[FLOOD_MID_FWD] = lightmath::EmergencyLevel( target[FLOOD_MID_FWD], emergency );
 	}
+
+	if (!enabled) { demandFlood = 0.0; demandPanel = 0.0; }
 
 	// the lamps
 	bool moved = false;

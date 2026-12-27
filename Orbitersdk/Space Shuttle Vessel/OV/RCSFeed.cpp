@@ -1,7 +1,9 @@
 // Propellant valves of the OMS and RCS: valve motors and talkbacks of the panels O7 and O8, and the source of the propellant of every jet (see RCSValves.h).
 #include "RCSFeed.h"
 #include "Atlantis.h"
+#include "eps/PowerSystem.h"
 #include <cstdio>
+#include <cmath>
 #include <cstdlib>
 
 
@@ -13,6 +15,7 @@ RCSFeed::RCSFeed( AtlantisSubsystemDirector* _director ):AtlantisSubsystem( _dir
 	for (int sw = 0; sw < SW_COUNT; sw++)
 	{
 		valve[sw] = NominalValve( sw );
+		moveFrac[sw] = 0.0;
 		gpcCommand[sw] = -1.0;
 	}
 	const rcsjets::Def* jets = rcsjets::Jets();
@@ -48,8 +51,16 @@ int RCSFeed::MovingValves( int bus ) const
 {
 	int n = 0;
 	for (int sw = bus; sw < SW_COUNT; sw += 3)
-		if (HasValve( sw ) && (valve[sw] > 0.001) && (valve[sw] < 0.999)) n++;
+		if (HasValve( sw ) && (moveFrac[sw] > 0.0)) n++;
 	return n;
+}
+
+double RCSFeed::MovingValveShare( int bus ) const
+{
+	double s = 0.0;
+	for (int sw = bus; sw < SW_COUNT; sw += 3)
+		if (HasValve( sw ) && (moveFrac[sw] > 0.0)) s += moveFrac[sw];
+	return s;
 }
 
 int RCSFeed::GetSwitchPosition( int sw ) const
@@ -62,12 +73,24 @@ int RCSFeed::GetSwitchPosition( int sw ) const
 
 void RCSFeed::OnPreStep( double simt, double simdt, double mjd )
 {
-	// the valves go to the position that the switches (or the software) ask for, in 1.5 s
+	// the valves go to the position that the switches (or the software) ask for, in 1.5 s, only while their three-phase AC bus can drive the motor
+	const eps::PowerSystem* ps = STS()->GetPowerSystem();
 	for (int sw = 0; sw < SW_COUNT; sw++)
 	{
+		moveFrac[sw] = 0.0;
 		if (!HasValve( sw )) continue;
-		const double target = ValveTarget( GetSwitchPosition( sw ), gpcCommand[sw], valve[sw] );
-		valve[sw] = StepValve( valve[sw], target, simdt );
+		const int acBus = sw % 3;// [E] same AC bus grouping as MovingValves (real MCA bus distribution not in the documents)
+		const bool acPowered = (ps == NULL) || (ps->Model().LiveAcPhasesNow( acBus ) >= 2);
+		if (acPowered && (simdt > 0.0))
+		{
+			const double before = valve[sw];
+			const double target = ValveTarget( GetSwitchPosition( sw ), gpcCommand[sw], valve[sw] );
+			valve[sw] = StepValve( valve[sw], target, simdt );
+			// exact motor-on time inside the step when travel finishes before the step end (StepValve moves linearly at 1/TRAVEL_TIME)
+			const double fullTravel = simdt / rcsvalves::TRAVEL_TIME;
+			const double moved = fabs( valve[sw] - before );
+			moveFrac[sw] = (fullTravel > 0.0) ? fmin( 1.0, moved / fullTravel ) : 0.0;
+		}
 
 		// the talkback of the valve: OP, CL, or both off in transit (the barber pole)
 		const int tb = Talkback( valve[sw] );

@@ -948,9 +948,9 @@ namespace eps
 				acMotorWasOn[k] = true;
 			}
 		}
-		// the lighting: its power follows the floodlights that are on and the knobs of the panel lights
+		// the lighting: electrical demand follows the switches and knobs (not the brightness already dimmed by AC loss, which would give false load relief)
 		CabinLighting* cl = STS()->GetCabinLighting();
-		const double lightW = (cl != NULL) ? (((loads::LIGHT_FLOOD_W * cl->GetMeanFloodLevel()) + (loads::LIGHT_PANEL_W * cl->GetMeanPanelScale())) * PowerdownLightFactor()) : 0.0;
+		const double lightW = (cl != NULL) ? (((loads::LIGHT_FLOOD_W * cl->GetDemandFloodLevel()) + (loads::LIGHT_PANEL_W * cl->GetDemandPanelScale())) * PowerdownLightFactor()) : 0.0;
 		// AC loads of the phase buses: the equipment (shared by the nine phases), the lighting, the pumps of the fuel cell of the bus, and the motors of the OMS/RCS valves that move
 		const RCSFeed* rf = STS()->GetRCSFeed();
 		for (int b = 0; b < AC_BUS_COUNT; b++)
@@ -968,7 +968,7 @@ namespace eps
 				}
 				if (rf != NULL)
 				{
-					const double v = loads::VALVE_VA * rf->MovingValves( b );
+					const double v = loads::VALVE_VA * rf->MovingValveShare( b );
 					va += v;
 					pw += v * loads::PF_BASE;
 				}
@@ -1163,6 +1163,18 @@ namespace eps
 
 	void PowerSystem::UpdateSupplies( double simt, double simdt )
 	{
+		if (!suppliesValid)
+		{
+			// first update after construction / scenario load: start from the actual bus voltages, not from optimistic 'not lost' defaults
+			suppliesValid = true;
+			for (int k = 0; k < 3; k++)
+			{
+				supply[k].lost = (model.volt[epsmodel::N_MNA + k] < epsmodel::BUS_MIN_V);
+				supply[k].underTime = supply[k].restartTime = 0.0;
+				essSupply[k].lost = (model.volt[epsmodel::N_ESS1BC + k] < epsmodel::BUS_MIN_V);
+				essSupply[k].underTime = essSupply[k].restartTime = 0.0;
+			}
+		}
 		static const char* const NAMES[3] = {"A", "B", "C"};
 		for (int k = 0; k < 3; k++)
 		{
@@ -1484,6 +1496,7 @@ namespace eps
 			}
 			return true;
 		}
+		suppliesValid = false;
 		return false;
 	}
 }

@@ -27,6 +27,7 @@ Date         Developer
 #include "../Atlantis.h"
 #include "../meshres_vc.h"
 #include "../ParameterValues.h"
+#include "../eps/PowerSystem.h"
 #include "vc_defs.h"
 #include "../meshres_vc_f7.h"
 
@@ -346,7 +347,11 @@ namespace vc {
 	{
 		AtlantisPanel::OnPostStep( simt, simdt, mjd );
 
-		bool power = (mar[0] || mar[1] || modenorm || modeascent) && cw_a;
+		// F7 C&W lamps are fed by C&W A (ESS 1BC through the C&W A breaker on O13). The C3 CAUTION/WARNING MODE (NORM/ASCENT/ACK)
+		// selects the logic mode handled by PrimaryCautionWarning; ACK must not extinguish active lamps, and lamp test needs the C&W A supply.
+		const eps::PowerSystem* ps = STS()->GetPowerSystem();
+		const bool cwASupply = (ps == NULL) || ps->BusElectronicsPowered( epsmodel::N_ESS1BC );
+		bool power = cw_a && cwASupply;
 		bool testleft = lighttestleft[0].IsSet() || lighttestleft[1].IsSet();
 		bool testright = lighttestright[0].IsSet() || lighttestright[1].IsSet();
 
