@@ -222,6 +222,14 @@ namespace vc
 			knobOffOut.Connect( pBundle, usMDUID );
 			knobPortBound = true;
 		}
+		// an IDP that has no power: the MDU goes to its other IDP by itself (port moding), unless the port was chosen by hand
+		// (DPS Workbook 2.5.4). Done in the simulation step, before IsDisplayPowered() gates painting and on every page, so a
+		// screen whose primary IDP lost power still lights up on its powered secondary IDP (and the switch is not driven by external paint).
+		if ( !bPortConfigMan && (GetIDP() != NULL) && !GetIDP()->IsPowered() )
+		{
+			const dps::IDP* other = bUseSecondaryPort ? prim_idp : sec_idp;
+			if ( (other != NULL) && other->IsPowered() ) TogglePort();
+		}
 		if ( bPowerKnob ) knobOffOut.ResetLine();
 		else knobOffOut.SetLine();
 	}
@@ -1483,13 +1491,6 @@ namespace vc
 		lines.clear();
 		ellipses.clear();
 		pixels.clear();
-
-		// an IDP that has no power: the MDU goes to its other IDP by itself (port moding), unless the port was chosen by hand (the MDUs do it when their IDP stops answering, DPS Workbook 2.5.4)
-		if (!bPortConfigMan && (GetIDP() != NULL) && !GetIDP()->IsPowered())
-		{
-			const dps::IDP* other = bUseSecondaryPort ? prim_idp : sec_idp;
-			if ((other != NULL) && other->IsPowered()) TogglePort();
-		}
 
 		dps::IDP* idp = GetIDP();
 		if(idp) {

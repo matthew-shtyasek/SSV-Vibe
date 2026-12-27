@@ -93,7 +93,7 @@ namespace dps {
 		assert( (pADC2 != NULL) && "IDP::Realize.pADC2" );
 
 		DiscreteBundle* pBundle = BundleManager()->CreateBundle( "C2_A12A1_A12A2_IDP", 14 );
-		Power.Connect( pBundle, usIDPID );
+		Power.Connect( pBundle, usIDPID - 1 );// lines 0 to 3 are the IDP/CRT POWER 1..4 switches (line 4 is MAJ FUNC 1 PL)
 		DiscreteBundle* pLost = BundleManager()->CreateBundle( "EPS_MAIN_LOST", 16 );
 		mainLost.Connect( pLost, static_cast<unsigned short>(displaypower::IDP_MAIN_BUS[usIDPID - 1]) );
 		MajorFuncPL.Connect( pBundle, usIDPID + 3 );

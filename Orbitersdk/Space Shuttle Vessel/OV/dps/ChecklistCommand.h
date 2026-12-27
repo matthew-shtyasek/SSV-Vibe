@@ -129,6 +129,34 @@ namespace dps::checklistcommand
         return target.keys[scratchpad.size()];
     }
 
+	/** Panel-qualified component name of a DPS keyboard (1 = LH on C2, 2 = RH on C2, 3 = aft on R11L). */
+	inline const char* KeyboardComponentName(unsigned short keyboard)
+	{
+		switch (keyboard)
+		{
+			case 1: return "C2:LH KEYBOARD";
+			case 2: return "C2:RH KEYBOARD";
+			case 3: return "R11L:KEYBOARD";
+			default: return "";
+		}
+	}
+
+	/** Decision for one (keyboard, IDP) candidate of a DPS command hint. An unpowered IDP or an unselected keyboard
+        gives no hint, so the checklist never tells the crew to press keys of a CRT that is off or on another page. */
+	inline bool DpsCommandKeyForCandidate(const Target& target, bool idpPowered, bool keyboardSelected, MAJORFUNCTION majFunc, int mode, int display, std::string_view scratchpad, bool completeLine, char& outKey)
+	{
+		outKey = 0;
+		if (!idpPowered || !keyboardSelected || target.function != majFunc || target.majorMode != mode) return false;
+		if (!ContextMatches(target, majFunc, mode, display))
+		{
+			if (target.display != BaseDisplay) return false;
+			outKey = SSV_KEY_RESUME;
+			return outKey != 0;
+		}
+		outKey = NextKey(target, scratchpad, completeLine);
+		return outKey != 0;
+	}
+
     struct Receipt
     {
         uint64_t serial;

@@ -246,29 +246,23 @@ bool ChecklistConnector::GetDPSCommandKey(const char* item, std::string& compone
 {
     if (!sts || !item || !dpsCommandValid || dpsCommandItem != item || IsDPSCommandAccepted(item)) return false;
     const auto& target = dpsCommandTarget;
-    // Prefer the keyboard near the current crew station. IDP/CRT selects
-    // which of the four physical IDPs actually receives each keyboard.
+	// Prefer the keyboard near the current crew station. IDP/CRT selects which IDP receives each keyboard.
     unsigned short keyboards[] = {1, 2, 3};
     const int view = sts->GetVCMode();
     if (view == VC_PLT || view == VC_PANELR4) std::swap(keyboards[0], keyboards[1]);
     else if (view >= VC_STBDSTATION && view <= VC_DOCKCAM) std::swap(keyboards[0], keyboards[2]);
-    const char* names[] = {"C2:LH KEYBOARD", "C2:RH KEYBOARD", "R12L:KEYBOARD"};
     for (const unsigned short keyboard : keyboards)
     {
         for (unsigned short id = 1; id <= 4; ++id)
         {
             const auto* idp = sts->GetIDP(id);
-            if (!idp || !idp->IsKeyboardSelected(keyboard) || idp->GetMajfunc() != target.function ||
-                idp->GetChecklistMajorMode() != target.majorMode) continue;
-            if (!dps::checklistcommand::ContextMatches(target, idp->GetMajfunc(), idp->GetChecklistMajorMode(), idp->GetChecklistDisplay()))
-            {
-                // RESUME is the real key needed to return to the base page.
-                if (target.display != dps::checklistcommand::BaseDisplay) continue;
-                key = SSV_KEY_RESUME;
-            }
-            else key = dps::checklistcommand::NextKey(target, idp->GetScratchPadLineScan(), idp->IsCompleteLine());
-            if (!key) continue;
-            component = names[keyboard - 1];
+			if (!idp) continue;
+			char candidate = 0;
+			if (!dps::checklistcommand::DpsCommandKeyForCandidate(target, idp->IsPowered(), idp->IsKeyboardSelected(keyboard),
+				idp->GetMajfunc(), idp->GetChecklistMajorMode(), idp->GetChecklistDisplay(),
+				idp->GetScratchPadLineScan(), idp->IsCompleteLine(), candidate)) continue;
+			key = candidate;
+			component = dps::checklistcommand::KeyboardComponentName(keyboard);
             return true;
         }
     }
@@ -373,9 +367,9 @@ bool ChecklistConnector::GetItemPosition( const char *n, VECTOR3 &pos )
     if (dps && !GetDPSCommandKey(n, keyboardComponent, keyboardKey)) return false;
 	vc::BasicPanel<Atlantis> *owner = nullptr;
 	vc::BasicVCComponent<Atlantis> *p = FindComponent(dps ? keyboardComponent.c_str() : n, &owner);
-    if (!p && keyboardComponent == "R12L:KEYBOARD")
+	if (!p && (keyboardComponent == "R11L:KEYBOARD" || keyboardComponent == "R12L:KEYBOARD"))
     {
-        keyboardComponent = "R11L:KEYBOARD";
+		keyboardComponent = (keyboardComponent == "R11L:KEYBOARD") ? "R12L:KEYBOARD" : "R11L:KEYBOARD";
         p = FindComponent(keyboardComponent.c_str(), &owner);
     }
 	if (!p || !owner) return false;

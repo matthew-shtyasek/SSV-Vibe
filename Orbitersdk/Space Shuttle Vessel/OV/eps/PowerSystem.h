@@ -164,7 +164,7 @@ namespace eps
 		void BindMdms( void );
 		discsignals::DiscInPort gpcPower[5];// GPC POWER 1-5 of the panel O6 (ON)
 		discsignals::DiscInPort gpcHalt[5], gpcRun[5];// GPC MODE 1-5 of the panel O6: HALT, RUN (neither: STBY)
-		discsignals::DiscInPort idpSwitch[4];// the switches IDP/CRT POWER 1 to 4 (bundle C2_A12A1_A12A2_IDP, lines 1 to 4)
+		discsignals::DiscInPort idpSwitch[4];// the switches IDP/CRT POWER 1 to 4 (bundle C2_A12A1_A12A2_IDP, lines 0 to 3)
 		discsignals::DiscInPort mduBreaker[11];// the breakers of the MDUs (panel R14, bundle R14_MDU_CB, the line is the number of the MDU)
 		discsignals::DiscInPort mduKnobOff[11];// bezel POWER knob OFF of each MDU (bundle MDU_KNOB_OFF, line set = off)
 		discsignals::DiscInPort adcCb[2];// breakers of the ADC pair groups on R14 (bundle R14_ADC_CB: 0 = ADC 1A/2A MN A, 1 = ADC 1B/2B MN B)

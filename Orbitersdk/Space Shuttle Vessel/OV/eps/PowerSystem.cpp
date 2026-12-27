@@ -367,7 +367,7 @@ namespace eps
 			gpcSleep[g].Connect( pg, 9 );
 		}
 		discsignals::DiscreteBundle* pDisplays = BundleManager()->CreateBundle( "C2_A12A1_A12A2_IDP", 14 );
-		for (int i = 0; i < displaypower::IDP_COUNT; i++) idpSwitch[i].Connect( pDisplays, static_cast<unsigned short>(i + 1) );
+		for (int i = 0; i < displaypower::IDP_COUNT; i++) idpSwitch[i].Connect( pDisplays, static_cast<unsigned short>(i) );
 		pDisplays = BundleManager()->CreateBundle( "R14_MDU_CB", 16 );
 		for (int i = 0; i < displaypower::MDU_COUNT; i++) mduBreaker[i].Connect( pDisplays, static_cast<unsigned short>(i) );
 		pDisplays = BundleManager()->CreateBundle( displaypower::MDU_KNOB_BUNDLE, 16 );

@@ -15,6 +15,7 @@
 #include "../../OV/APUModel.h"
 #include "../../OV/dps/SimpleMDM.h"
 #include "../../OV/dps/MasterTimingUnit.h"
+#include "../../OV/dps/ChecklistCommand.h"
 #include "../../OV/dps/ADC.h"
 #include "../../OV/dps/Software/SM/SimpleFCOS_IO_SM.h"
 #include "../../OV/vc/vc_defs.h"
@@ -1684,6 +1685,109 @@ static void test_checklist_dps_receipt(void)
     CHECK(!journal.AcceptedSince(load, wrongPage));
 }
 
+// Checklist DPS hints never pick an unpowered IDP or unselected keyboard, name the real panel of the aft keyboard, and the
+// hinted key sequence delivered by an external keyboard broadcast produces the real IDP receipt for the target
+static void test_checklist_hint_and_external_keyboard_receipts( void )
+{
+	using namespace dps::checklistcommand;
+	Target target;
+	CHECK( Parse( "DPS:GNC:202:SPEC 20 PRO", target ) );
+	char k = 0;
+	// pure candidate rules (the exact code ChecklistConnector calls for each keyboard and IDP)
+	CHECK( !DpsCommandKeyForCandidate( target, false, true, target.function, 202, target.display, "", false, k ) && (k == 0) );
+	CHECK( !DpsCommandKeyForCandidate( target, true, false, target.function, 202, target.display, "", false, k ) && (k == 0) );
+	CHECK( !DpsCommandKeyForCandidate( target, true, true, target.function, 201, target.display, "", false, k ) && (k == 0) );
+	CHECK( DpsCommandKeyForCandidate( target, true, true, target.function, 202, target.display, "", false, k ) && (k == target.keys[0]) );
+	CHECK( strcmp( KeyboardComponentName( 3 ), "R11L:KEYBOARD" ) == 0 );
+	CHECK( strcmp( KeyboardComponentName( 1 ), "C2:LH KEYBOARD" ) == 0 && strcmp( KeyboardComponentName( 2 ), "C2:RH KEYBOARD" ) == 0 );
+
+	Shuttle s;
+	s.AddVessel();
+	s.Realize();
+	s.Set( "C2_A12A1_A12A2_IDP", 11, true );// MAJ FUNC 4 GNC (line 11; line 4 = MAJ FUNC 1 PL stays clear)
+	s.gncGpc->SetMajorMode( 202 );
+	s.Run( 1.0 );
+	auto* idp = s.wiring.idp[3];
+	CHECK( (idp != nullptr) && idp->IsPowered() );
+	if (!idp || !idp->IsPowered()) return;
+	CHECK( idp->GetChecklistMajorMode() == 202 );
+
+	// find a live (keyboard, IDP) hint candidate with the same scan as the connector
+	unsigned short foundKb = 0, foundId = 0;
+	std::string foundComp;
+	for (unsigned short kb = 1; kb <= 3 && !foundKb; kb++)
+		for (unsigned short id = 1; id <= 4; id++)
+		{
+			auto* d = s.wiring.idp[id - 1];
+			char hk = 0;
+			if (d && DpsCommandKeyForCandidate( target, d->IsPowered(), d->IsKeyboardSelected( kb ), d->GetMajfunc(),
+				d->GetChecklistMajorMode(), d->GetChecklistDisplay(), d->GetScratchPadLineScan(), d->IsCompleteLine(), hk ))
+			{
+				foundKb = kb; foundId = id; foundComp = KeyboardComponentName( kb );
+				break;
+			}
+		}
+	CHECK( foundKb != 0 && foundId != 0 );
+	if (!foundKb || !foundId) return;
+	// with IDP 4 powered its aft keyboard (3) is selected and other IDPs are not on this exact page/keyboard combination first
+	if (foundId == 4) CHECK( foundComp == "R11L:KEYBOARD" && foundKb == 3 );
+
+	uint64_t baseline[4];
+	for (int i = 0; i < 4; i++) baseline[i] = s.wiring.idp[i]->GetChecklistCommands().Serial();
+	// closed loop: compute next hint key from live IDP scratchpad, send it from the external keyboard to all IDPs (PutKey broadcast)
+	bool accepted = false;
+	for (int step = 0; step < 24 && !accepted; step++)
+	{
+		auto* d = s.wiring.idp[foundId - 1];
+		char nk = 0;
+		const bool valid = DpsCommandKeyForCandidate( target, d->IsPowered(), d->IsKeyboardSelected( foundKb ), d->GetMajfunc(),
+			d->GetChecklistMajorMode(), d->GetChecklistDisplay(), d->GetScratchPadLineScan(), d->IsCompleteLine(), nk );
+		CHECK( valid );
+		if (!valid) break;
+		for (int i = 0; i < 4; i++) if (s.wiring.idp[i]) s.wiring.idp[i]->PutKey( foundKb, nk );
+		s.Run( 0.05 );
+		for (int i = 0; i < 4; i++)
+			if (s.wiring.idp[i]->GetChecklistCommands().AcceptedSince( target, baseline[i] )) accepted = true;
+	}
+	CHECK( accepted );// the real receipt for this target and exact key sequence exists
+
+	// with the candidate IDP unpowered its candidate is refused (ChecklistConnector relies on the same predicate)
+	auto* fd = s.wiring.idp[foundId - 1];
+	char hk = 0;
+	CHECK( !DpsCommandKeyForCandidate( target, false, true, fd->GetMajfunc(), fd->GetChecklistMajorMode(), fd->GetChecklistDisplay(), "", false, hk ) );
+}
+
+// the FC data bus 1 failure training scenario must not starve the electrical power system or its IDPs over 30 s
+static void test_fc1_training_scenario_keeps_buses_and_idps_alive( void )
+{
+	CHECK( g_root != NULL );
+	if (g_root == NULL) return;
+	const auto file = std::filesystem::path( g_root ) / "Scenarios" / "Space Shuttle Vessel" / "Training scenarios" / "FC data bus 1 failure (in orbit).scn";
+	std::ifstream in( file, std::ios::binary );
+	CHECK( in.good() );
+	if (!in.good()) return;
+	std::string text( (std::istreambuf_iterator<char>( in )), std::istreambuf_iterator<char>() );
+	text.erase( std::remove( text.begin(), text.end(), '\r' ), text.end() );
+	Shuttle s;
+	s.AddVessel();
+	LoadScenario( s, text );
+	s.Realize();
+	s.Run( 30.0 );
+	eps::PowerSystem* power = dynamic_cast<eps::PowerSystem*>(s.director->GetSubsystemByName( "EPS" ));
+	CHECK( power != NULL );
+	if (!power) return;
+	for (int b = 0; b < 3; b++)
+	{
+		if (b == 0) CHECK( power->BusPowered( epsmodel::N_MNA ) );
+		if (b == 1) CHECK( power->BusPowered( epsmodel::N_MNB ) );
+		if (b == 2) CHECK( power->BusPowered( epsmodel::N_MNC ) );
+	}
+	for (int k = 0; k < 3; k++) CHECK( power->Model().fc[k].on );// FC1 bus failure is a data bus failure, not a loss of fuel cell kW
+	// the FC1 data bus failure itself is loaded (FF1 commfault present on the GNC computer) and all four IDPs have power
+	CHECK( (s.gncGpc->ReadCOMPOOL_ID( SCP_COMMFAULT_WORD_1 ) & 0x0001u) != 0 );
+	for (int i = 0; i < 4; i++) CHECK( s.wiring.idp[i] && s.wiring.idp[i]->IsPowered() );
+}
+
 static void test_checklist_state_matches_only_known_target( void )
 {
 	CHECK( checklist::PositionMatches( 1, "ON", 0, "on" ) );
@@ -2524,7 +2628,7 @@ static void test_mdms_are_powered_by_two_main_buses( void )
 static void test_gpc_detects_a_lost_mdm( void )
 {
 	constexpr double GPC_STEP_S = 0.05;
-	constexpr unsigned short IDP4_POWER_LINE = 4;// the lines of the bundle of the IDPs: the power of the IDP n is the line n, its major function GNC the line n + 7
+	constexpr unsigned short IDP4_POWER_LINE = 3;// the lines of the bundle of the IDPs: the power of the IDP n is the line n - 1 (0 to 3), its major function GNC the line n + 7
 	constexpr unsigned short IDP4_MAJOR_FUNCTION_GNC_LINE = 11;
 	constexpr unsigned short KEYBOARD_OF_IDP4 = 3;
 	struct Case { const char* name; bool sm; unsigned short word; unsigned int mask; std::vector<unsigned short> power; const char* message; };
@@ -3230,16 +3334,25 @@ static void test_idp_needs_its_switch_and_its_main_bus( void )
 		CHECK( (idp[i] != NULL) && idp[i]->IsPowered() );
 	}
 	s.Set( "C2_A12A1_A12A2_IDP", MAJ_FUNC_GNC_IDP4, true );
+	s.Set( "C2_A12A1_A12A2_IDP", 4, false );// MAJ FUNC 1 PL clear (line 4): IDP 4 must not depend on it
 	s.Run( 0.2 );
+	CHECK( idp[3]->IsPowered() );// CRT 4 / IDP 4 stays powered with its own switch and GNC major function
 	CHECK( idp[3]->PutKey( KEYBOARD_A12A2, SSV_KEY_CLEAR ) );// the keys reach a powered IDP
+	// the switch of IDP 1 is line 0: switching it off leaves IDPs 2, 3 and 4 powered
+	s.Set( "C2_A12A1_A12A2_IDP", 0, false );
+	s.Run( 0.2 );
+	CHECK( !idp[0]->IsPowered() && idp[1]->IsPowered() && idp[2]->IsPowered() && idp[3]->IsPowered() );
+	s.Set( "C2_A12A1_A12A2_IDP", 0, true );
+	s.Run( 0.2 );
+	CHECK( idp[0]->IsPowered() );
 
 	// the switch of the IDP 4 off: no keys, and the display that it had is gone when the power is back
 	idp[3]->SetDisp( 99 );
-	s.Set( "C2_A12A1_A12A2_IDP", 4, false );
+	s.Set( "C2_A12A1_A12A2_IDP", 3, false );
 	s.Run( 0.2 );
 	CHECK( !idp[3]->IsPowered() && idp[0]->IsPowered() && idp[1]->IsPowered() && idp[2]->IsPowered() );
 	CHECK( !idp[3]->PutKey( KEYBOARD_A12A2, SSV_KEY_CLEAR ) );
-	s.Set( "C2_A12A1_A12A2_IDP", 4, true );
+	s.Set( "C2_A12A1_A12A2_IDP", 3, true );
 	s.Run( 0.2 );
 	CHECK( idp[3]->IsPowered() && (idp[3]->GetDisp() == dps::MODE_UNDEFINED) );
 	CHECK( idp[3]->PutKey( KEYBOARD_A12A2, SSV_KEY_CLEAR ) );
@@ -3347,12 +3460,12 @@ static void test_cockpit_loads_follow_the_flight( void )
 		const eps::PowerSystem* e = s.wiring.power;
 		total[meds] = e->Model().LoadPower();
 		// the IDP 1 off: its unit (old) or the IDP and its CRT (glass)
-		s.Set( "C2_A12A1_A12A2_IDP", 1, false );
+		s.Set( "C2_A12A1_A12A2_IDP", 0, false );
 		s.Run( 1.0 );
 		const double idpOff = total[meds] - e->Model().LoadPower();
 		const double idpLoad = (meds == 1) ? (displaypower::IDP_W + displaypower::MDU_W) : displaypower::CRT_UNIT_W;
 		CHECK_NEAR( idpOff, idpLoad * (1.0 + (FEEDER_MARGIN / 2.0)), idpLoad * FEEDER_MARGIN );
-		s.Set( "C2_A12A1_A12A2_IDP", 1, true );
+		s.Set( "C2_A12A1_A12A2_IDP", 0, true );
 		s.Run( 1.0 );
 		// the breaker of the MDU of the CDR 1 out: the glass cockpit saves its 72.2 W, the old cockpit has no such display
 		const double before = e->Model().LoadPower();
@@ -7617,6 +7730,8 @@ static const TestCase TESTS[] = {
 		{"checklist_workbooks_load", test_checklist_workbooks_load},
 		{"checklist_state_matches_only_known_target", test_checklist_state_matches_only_known_target},
         {"checklist_dps_receipt", test_checklist_dps_receipt},
+		{"checklist_hint_and_external_keyboard_receipts", test_checklist_hint_and_external_keyboard_receipts},
+		{"fc1_training_scenario_keeps_buses_and_idps_alive", test_fc1_training_scenario_keeps_buses_and_idps_alive},
 		{"checklist_scenario_index_validation", test_checklist_scenario_index_validation},
 		{"checklist_system_indications", test_checklist_system_indications},
 		{"checklist_mixed_indications_manual", test_checklist_mixed_indications_manual},
