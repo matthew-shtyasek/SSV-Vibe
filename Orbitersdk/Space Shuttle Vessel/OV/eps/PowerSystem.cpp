@@ -1267,7 +1267,7 @@ namespace eps
 				if (!iv.acOn && !iv.latched) Event( simt, "INVERTER AC%d phase %c disconnected", (k / 3) + 1, 'A' + (k % 3) );
 			}
 		}
-		const bool uv = model.MainBusUndervolts(), sm = model.SmAlertVoltage();
+		const bool uv = model.MainBusUndervolts(), sm = model.SmAlertVoltage() || model.ControlBusSmAlert();
 		if (uv != prevUndervolts)
 		{
 			prevUndervolts = uv;
