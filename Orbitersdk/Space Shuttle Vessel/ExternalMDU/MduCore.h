@@ -38,14 +38,15 @@ namespace mducore
 	/** Decides whether a timer-driven repaint is needed; explicit WM_PAINT events paint unconditionally without asking. */
 	struct RepaintTracker
 	{
-		unsigned hash = 0;
+		unsigned hash = 0, extra = 0;
 		int w = 0, h = 0, hover = -1, pressed = -1;
 		bool valid = false;
 
-		bool ShouldRepaint( unsigned pictureHash, int width, int height, int hoverKey, int pressedKey )
+		bool ShouldRepaint( unsigned pictureHash, int width, int height, int hoverKey, int pressedKey, unsigned statusKey = 0u )
 		{
-			const bool changed = !valid || (hash != pictureHash) || (w != width) || (h != height) || (hover != hoverKey) || (pressed != pressedKey);
+			const bool changed = !valid || (hash != pictureHash) || (extra != statusKey) || (w != width) || (h != height) || (hover != hoverKey) || (pressed != pressedKey);
 			hash = pictureHash;
+			extra = statusKey;
 			w = width;
 			h = height;
 			hover = hoverKey;

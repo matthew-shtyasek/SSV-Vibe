@@ -253,6 +253,21 @@ namespace kbui
 		HFONT title, label, big, word, twoLine, hint, mono, monoSmall;
 	};
 
+	Fonts g_fontCache[2] = {};
+	bool g_fontCached[2] = {false, false};
+
+	void DestroyCachedFonts( void )
+	{
+		for (int i = 0; i < 2; i++)
+		{
+			if (!g_fontCached[i]) continue;
+			HFONT* f = reinterpret_cast<HFONT*>( &g_fontCache[i] );
+			for (int k = 0; k < 8; k++) if (f[k] != NULL) DeleteObject( f[k] );
+			g_fontCache[i] = Fonts{};
+			g_fontCached[i] = false;
+		}
+	}
+
 	static void DrawKey( HDC dc, int key, const UiState& s, const Palette& pal, const Fonts& f, bool powered )
 	{
 		const kbcore::KeyDef& def = kbcore::Key( key );
@@ -382,8 +397,8 @@ namespace kbui
 		const int idp = s.vessel ? kbcore::ReceivingIdp( s.api, kb ) : 0;
 		const bool powered = s.vessel && (idp > 0) && (s.api.idp[idp - 1].powered != 0);
 		// fonts are cached per skin (created once, not 8 CreateFont/DeleteObject calls on every 20 Hz window paint)
-		static Fonts cache[2] = {};
-		static bool cached[2] = {false, false};
+		Fonts* cache = g_fontCache;
+		bool* cached = g_fontCached;
 		const int ci = pal.shuttle ? 1 : 0;
 		if (!cached[ci])
 		{

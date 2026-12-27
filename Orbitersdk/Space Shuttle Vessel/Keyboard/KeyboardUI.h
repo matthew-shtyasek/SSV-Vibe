@@ -83,6 +83,8 @@ namespace kbui
 
 	/** Draws the window into a device context (w x h pixels). */
 	void Paint( HDC hdc, int w, int h, const UiState& s );
+	/** Releases the fonts cached by Paint (called when the plugin unloads). */
+	void DestroyCachedFonts( void );
 }
 
 

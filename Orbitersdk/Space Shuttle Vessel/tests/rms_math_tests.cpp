@@ -6327,6 +6327,8 @@ static void test_mdu_core( void )
 		CHECK( !rt.ShouldRepaint( h1, 400, 500, 2, -1 ) );
 		CHECK( rt.ShouldRepaint( h1, 400, 500, 2, 2 ) );// pressed highlight change
 		CHECK( rt.ShouldRepaint( h1, 410, 500, 2, 2 ) );// size change
+		CHECK( rt.ShouldRepaint( h1, 410, 500, 2, 2, 1u ) );// status lamp / IDP / page change with identical pixels
+		CHECK( !rt.ShouldRepaint( h1, 410, 500, 2, 2, 1u ) );
 	}
 
 }

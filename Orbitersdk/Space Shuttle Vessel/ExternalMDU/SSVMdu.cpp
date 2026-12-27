@@ -84,7 +84,7 @@ namespace
 		mducore::RepaintTracker tracker;
 		// PerfLog accumulators [ms]
 		double refreshSum = 0.0, refreshMax = 0.0, paintSum = 0.0, paintMax = 0.0;
-		int perfPaints = 0, timerTicks = 0, repaintsSent = 0;
+		int perfPaints = 0, timerTicks = 0, refreshSamples = 0, repaintsSent = 0;
 		ULONGLONG perfSince = 0;
 	};
 
@@ -142,13 +142,6 @@ namespace
 
 	void DestroyPicture( Slot& s )
 	{
-		if (s.memDc == NULL) return;
-		SelectObject( s.memDc, s.oldBitmap );
-		DeleteObject( s.bitmap );
-		DeleteDC( s.memDc );
-		s.memDc = NULL;
-		s.bitmap = NULL;
-		s.dibBits = NULL;
 		if (s.backDc != NULL)
 		{
 			SelectObject( s.backDc, s.backOld );
@@ -159,6 +152,13 @@ namespace
 			s.backOld = NULL;
 			s.backW = s.backH = 0;
 		}
+		if (s.memDc == NULL) return;
+		SelectObject( s.memDc, s.oldBitmap );
+		DeleteObject( s.bitmap );
+		DeleteDC( s.memDc );
+		s.memDc = NULL;
+		s.bitmap = NULL;
+		s.dibBits = NULL;
 	}
 
 	/** Asks the orbiter for the picture of the display of the window. */
@@ -340,7 +340,8 @@ namespace
 			FillBox( dc, frame, PANEL_EDGE, 8 );
 			if (s.haveVessel && s.info.available)
 			{
-				SetStretchBltMode( dc, COLORONCOLOR );// 1:1-ish copy does not need the expensive per-pixel HALFTONE filter
+				SetStretchBltMode( dc, HALFTONE );
+				SetBrushOrgEx( dc, 0, 0, NULL );// HALFTONE averages colours when the window scales the 512x512 picture (paints are skipped when unchanged)
 				SetBrushOrgEx( dc, 0, 0, NULL );
 				StretchBlt( dc, pic.x, pic.y, pic.w, pic.h, s.memDc, 0, 0, ssvapi::MDU_SIZE, ssvapi::MDU_SIZE, SRCCOPY );
 				// the keys of the edge menu: the one under the mouse and the one that was pressed
@@ -462,6 +463,7 @@ namespace
 				return TRUE;
 			case WM_TIMER:
 			{
+				if (s->perfSince == 0) s->perfSince = GetTickCount64();
 				s->timerTicks++;
 				if (IsIconic( dlg )) return TRUE;// a minimized window needs neither a picture nor a repaint
 				const double t0 = g_config.perfLog ? NowMs() : 0.0;
@@ -471,28 +473,33 @@ namespace
 					const double dt = NowMs() - t0;
 					s->refreshSum += dt;
 					s->refreshMax = (s->refreshMax > dt) ? s->refreshMax : dt;
-					if (s->perfSince == 0) s->perfSince = GetTickCount64();
+					s->refreshSamples++;
 				}
 				s->frame++;
 				if ((s->pressTicks > 0) && (--s->pressTicks == 0)) s->pressedKey = -1;
 				RECT crc;
 				GetClientRect( dlg, &crc );
 				const unsigned hash = s->haveVessel && s->dibBits ? mducore::HashPicture( s->dibBits, ssvapi::MDU_SIZE * ssvapi::MDU_SIZE * 4 ) : 0u;
-				// repaint only when the picture, geometry or key highlights actually changed (static DPS pages do not burn CPU/GDI every tick)
-				if (s->tracker.ShouldRepaint( hash, crc.right - crc.left, crc.bottom - crc.top, s->hoverKey, s->pressedKey ))
+				// status key of the bar lamps (vessel, available, powered, IDP, page) in addition to the pixel hash of the picture
+				unsigned statusKey = s->haveVessel ? 1u : 0u;
+				statusKey |= (s->info.available ? 2u : 0u) | (s->info.powered ? 4u : 0u);
+				statusKey |= (static_cast<unsigned>(s->info.idp) & 15u) << 3;
+				statusKey |= (static_cast<unsigned>(s->info.page) & 255u) << 7;
+				// repaint only when the picture, status lamps, geometry or key highlights actually changed
+				if (s->tracker.ShouldRepaint( hash, crc.right - crc.left, crc.bottom - crc.top, s->hoverKey, s->pressedKey, statusKey ))
 				{
 					s->repaintsSent++;
 					InvalidateRect( dlg, NULL, FALSE );
 				}
-				if (g_config.perfLog && (GetTickCount64() - s->perfSince >= 10000ULL) && (s->timerTicks >= 20))
+				if (g_config.perfLog && (GetTickCount64() - s->perfSince >= 10000ULL))
 				{
-					const int samples = s->timerTicks;
-					oapiWriteLogV( "(SSV_MDU perf) mdu=%s picture=%s over %.1fs: timer=%d sent=%d refresh avg=%.2f max=%.2f ms, paint avg=%.2f max=%.2f ms (%d paints)",
+					const double samples = (s->refreshSamples > 0) ? static_cast<double>( s->refreshSamples ) : 1.0;
+					oapiWriteLogV( "(SSV_MDU perf) mdu=%s picture=%s over %.1fs: timer=%d sent=%d refresh avg=%.2f max=%.2f ms (%d refreshes), paint avg=%.2f max=%.2f ms (%d paints)",
 						ssvapi::MduName( s->mdu ), g_config.gdi ? "Gdi(direct)" : "Surface(Sketchpad)", (GetTickCount64() - s->perfSince) / 1000.0,
-						s->timerTicks, s->repaintsSent, s->refreshSum / samples, s->refreshMax, (s->perfPaints > 0) ? s->paintSum / s->perfPaints : 0.0, s->paintMax, s->perfPaints );
+						s->timerTicks, s->repaintsSent, s->refreshSum / samples, s->refreshMax, s->refreshSamples, (s->perfPaints > 0) ? s->paintSum / s->perfPaints : 0.0, s->paintMax, s->perfPaints );
 					s->refreshSum = s->refreshMax = s->paintSum = s->paintMax = 0.0;
 					s->perfPaints = 0;
-					s->timerTicks = s->repaintsSent = 0;
+					s->timerTicks = s->refreshSamples = s->repaintsSent = 0;
 					s->perfSince = GetTickCount64();
 				}
 				return TRUE;

@@ -279,7 +279,8 @@ namespace
 	bool VisualStateChanged( void )
 	{
 		const bool blink = ((g_ui.frame / 12) % 2) != 0;
-		static int g_lastBlink = -1;
+		const bool udpLamp = (g_ui.udpActivity > 0) || ((g_ui.frame / 20) % 6 == 0);
+		static int g_lastBlink = -1, g_lastUdpLamp = -1;
 		if (g_drawnValid &&
 			(memcmp( &g_drawnApi, &g_ui.api, sizeof( g_ui.api ) ) == 0) &&
 			(g_drawnLine == g_ui.line) &&
@@ -289,7 +290,7 @@ namespace
 			(g_drawnSkin == g_ui.skin) &&
 			(g_drawnVessel == g_ui.vessel) && (g_drawnTyping == g_ui.typing) &&
 			(g_drawnListen == g_ui.udpListening) && (g_drawnHints == g_ui.showHints) &&
-			(g_drawnCapture == g_ui.capture) && (g_lastBlink == (blink ? 1 : 0)))
+			(g_drawnCapture == g_ui.capture) && (g_lastBlink == (blink ? 1 : 0)) && (g_lastUdpLamp == (udpLamp ? 1 : 0)))
 			return false;
 		g_drawnApi = g_ui.api;
 		g_drawnLine = g_ui.line;
@@ -306,6 +307,7 @@ namespace
 		g_drawnHints = g_ui.showHints;
 		g_drawnCapture = g_ui.capture;
 		g_lastBlink = blink ? 1 : 0;
+		g_lastUdpLamp = udpLamp ? 1 : 0;
 		g_drawnValid = true;
 		return true;
 	}
@@ -503,6 +505,7 @@ DLLCLBK void ExitModule( HINSTANCE hDLL )
 	oapiUnregisterCustomCmd( g_command );
 	if (g_dialog != NULL) oapiCloseDialog( g_dialog );
 	g_udp.Stop();
+	kbui::DestroyCachedFonts();
 	// (Orbiter deletes the module that was registered)
 	g_module = nullptr;
 }
