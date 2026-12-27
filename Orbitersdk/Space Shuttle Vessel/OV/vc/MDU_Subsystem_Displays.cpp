@@ -206,7 +206,7 @@ namespace vc
 		unsigned short He_R;
 		unsigned short N2_L;
 		unsigned short N2_R;
-		GetIDP()->GetOMSdata( PC_OMS_L, PC_OMS_R, He_L, He_R, N2_L, N2_R );
+		const bool omsDataOk0 = GetIDP()->GetOMSdata( PC_OMS_L, PC_OMS_R, He_L, He_R, N2_L, N2_R );
 
 		unsigned short PC_C;
 		unsigned short PC_L;
@@ -221,7 +221,8 @@ namespace vc
 		unsigned short HeReg_Pneu;
 		unsigned short LH2_Manif;
 		unsigned short LO2_Manif;
-		GetIDP()->GetMPSdata( PC_C, PC_L, PC_R, HeTk_C, HeTk_L, HeTk_R, HeTk_Pneu, HeReg_C, HeReg_L, HeReg_R, HeReg_Pneu, LH2_Manif, LO2_Manif );
+		const bool mpsDataOk0 = GetIDP()->GetMPSdata( PC_C, PC_L, PC_R, HeTk_C, HeTk_L, HeTk_R, HeTk_Pneu, HeReg_C, HeReg_L, HeReg_R, HeReg_Pneu, LH2_Manif, LO2_Manif );
+		if (!omsDataOk0 || !mpsDataOk0) return;
 
 		// OMS He L
 		usNum = He_L;
@@ -723,7 +724,7 @@ namespace vc
 		unsigned short He_R;
 		unsigned short N2_L;
 		unsigned short N2_R;
-		GetIDP()->GetOMSdata( PC_OMS_L, PC_OMS_R, He_L, He_R, N2_L, N2_R );
+		const bool omsDataOk1 = GetIDP()->GetOMSdata( PC_OMS_L, PC_OMS_R, He_L, He_R, N2_L, N2_R );
 
 		unsigned short PC_C;
 		unsigned short PC_L;
@@ -738,7 +739,8 @@ namespace vc
 		unsigned short HeReg_Pneu;
 		unsigned short LH2_Manif;
 		unsigned short LO2_Manif;
-		GetIDP()->GetMPSdata( PC_C, PC_L, PC_R, HeTk_C, HeTk_L, HeTk_R, HeTk_Pneu, HeReg_C, HeReg_L, HeReg_R, HeReg_Pneu, LH2_Manif, LO2_Manif );
+		const bool mpsDataOk1 = GetIDP()->GetMPSdata( PC_C, PC_L, PC_R, HeTk_C, HeTk_L, HeTk_R, HeTk_Pneu, HeReg_C, HeReg_L, HeReg_R, HeReg_Pneu, LH2_Manif, LO2_Manif );
+		if (!omsDataOk1 || !mpsDataOk1) return;
 
 		// OMS He L
 		usNum = He_L;
@@ -1270,11 +1272,11 @@ namespace vc
 		unsigned short Fu_Press[3];
 		unsigned short H2OQty[3];
 		unsigned short OilIn[3];
-		GetIDP()->GetAPUdata( FuQty[0], FuQty[1], FuQty[2], Fu_Press[0], Fu_Press[1], Fu_Press[2], H2OQty[0], H2OQty[1], H2OQty[2], OilIn[0], OilIn[1], OilIn[2] );
+		const bool apuDataOk0 = GetIDP()->GetAPUdata( FuQty[0], FuQty[1], FuQty[2], Fu_Press[0], Fu_Press[1], Fu_Press[2], H2OQty[0], H2OQty[1], H2OQty[2], OilIn[0], OilIn[1], OilIn[2] );
 		
 		unsigned short Qty[3];
 		unsigned short Press[3];
-		GetIDP()->GetHYDdata( Qty[0], Qty[1], Qty[2], Press[0], Press[1], Press[2] );
+		if (!apuDataOk0 || !GetIDP()->GetHYDdata( Qty[0], Qty[1], Qty[2], Press[0], Press[1], Press[2] )) return;
 
 		for (nPos = 0; nPos < 3; nPos++)
 		{
@@ -1541,11 +1543,11 @@ namespace vc
 		unsigned short Fu_Press[3];
 		unsigned short H2OQty[3];
 		unsigned short OilIn[3];
-		GetIDP()->GetAPUdata( FuQty[0], FuQty[1], FuQty[2], Fu_Press[0], Fu_Press[1], Fu_Press[2], H2OQty[0], H2OQty[1], H2OQty[2], OilIn[0], OilIn[1], OilIn[2] );
+		const bool apuDataOk1 = GetIDP()->GetAPUdata( FuQty[0], FuQty[1], FuQty[2], Fu_Press[0], Fu_Press[1], Fu_Press[2], H2OQty[0], H2OQty[1], H2OQty[2], OilIn[0], OilIn[1], OilIn[2] );
 		
 		unsigned short Qty[3];
 		unsigned short Press[3];
-		GetIDP()->GetHYDdata( Qty[0], Qty[1], Qty[2], Press[0], Press[1], Press[2] );
+		if (!apuDataOk1 || !GetIDP()->GetHYDdata( Qty[0], Qty[1], Qty[2], Press[0], Press[1], Press[2] )) return;
 
 		for (nPos = 0; nPos < 3; nPos++)
 		{

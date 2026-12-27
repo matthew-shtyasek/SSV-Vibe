@@ -45,6 +45,8 @@ namespace dps
 	{
 		private:
 			discsignals::DiscInPort input[32];
+			discsignals::DiscInPort cbPower;// R14 ADC breaker of its pair group (ADC 1A/2A line 0, ADC 1B/2B line 1)
+			discsignals::DiscInPort mainLost;// EPS_MAIN_LOST for main A (line 0) or main B (line 1)
 			unsigned char id;// 1=1A, 2=1B, 3=2A, 4=2B
 			APU* pAPU[3];
 
@@ -53,6 +55,9 @@ namespace dps
 			~ADC( void );
 
 			void Realize( void ) override;
+
+		/** Powered by its R14 breaker (ADC 1A/2A from main A, ADC 1B/2B from main B, COM 2.6) and its main bus not lost. */
+		bool IsPowered( void ) const { return cbPower.IsSet() && !mainLost.IsSet(); }
 			
 			unsigned short GetData( const unsigned short idx ) const;
 	};

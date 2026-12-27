@@ -1,5 +1,6 @@
 // Electrical power system: ties the network model of EPSModel.h to the switches, talkbacks and loads of the vehicle, and writes the EPS log.
 #include "PowerSystem.h"
+#include <DiscreteBundleManager.h>
 #include "PRSD.h"
 #include "../Atlantis.h"
 #include "../SSVOptions.h"
@@ -12,6 +13,8 @@
 #include "../GPCPower.h"
 #include "../DisplayPower.h"
 #include "../dps/SimpleMDM.h"
+#include "../dps/SimpleGPCSystem.h"
+#include "../dps/MasterTimingUnit.h"
 #include "../vc/AftWallLines.h"
 #include "../ParameterValues.h"
 #include "../../T0UmbilicalReference.h"
@@ -43,7 +46,7 @@ namespace eps
 			{"TCS HEATERS", 2100.0},// 349 kWh
 			{"POWER DISTRIBUTORS", 150.0},// 200 kWh, of which 1053 W are the no-load loss of the nine inverters (modeled in them)
 			{"CRYO HEATERS", 1160.0},// 193 kWh, 5 tank sets
-			{"OFI", 1050.0 - 307.0},// 174 kWh, operational flight instrumentation, without the seven instrumentation MDMs (47 + 47 + 47 + 40 + 41 + 42 + 43 W, JSC-12561): they are loads of their own [E]
+			{"OFI", 1050.0 - 307.0 - 31.0},// 174 kWh, operational flight instrumentation, without the seven instrumentation MDMs (307 W, itemized as MDM loads) and the 31 W MTU (item 04090010, itemized as LK_MTU on its ESS feeds)
 			// (the CRTs, 610 W, 102 kWh, are loads of their own: the display units of the old cockpit or the IDPs and MDUs of the glass cockpit, DisplayPower.h)
 			{"COMMUNICATIONS", 490.0},// 82 kWh, Ku-band and S-band
 			{"REACTION JET DRIVERS", 200.0},// 33 kWh
@@ -63,6 +66,7 @@ namespace eps
 		inline constexpr double MDM_MAX_W = 80.0;// each MDM takes less than this (COM 2.6); the power of each is a constant of its class (JSC-12561), the load is sized by this
 		inline constexpr const char* MDM_IDS[] = {"FF1", "FF2", "FF3", "FF4", "FA1", "FA2", "FA3", "FA4", "OF1", "OF2", "OF3", "OF4", "OA1", "OA2", "OA3", "PF1", "PF2"};// the MDMs: the subsystems SimpleMDM_<id>
 		inline constexpr double MMU_W = 83.0;// each, COM 2.6: two units on MNA and MNB
+		inline constexpr double MTU_W = 31.0;// MTU in operation (JSC-12561 item 04090010 "MTU - OPER", 31.0 W), on ESS 1BC / ESS 2CA
 		inline constexpr double GPS_RCVR_W = 80.0;// each GPS receiver/processor, JSC-12561 (items 02500100 and 02500200): on from the power transfer to the end of the mission
 		inline constexpr double GPS_PREAMP_W = 2.0;// each preamplifier (item 02510300 and 02510400)
 		inline constexpr double CIRC_PUMP_W = 2400.0;// each hydraulic circulation pump, COM 2.1
@@ -241,12 +245,20 @@ namespace eps
 			add( n, N_MNA + displaypower::IDP_MAIN_BUS[i], glassCockpit ? displaypower::IDP_W : displaypower::CRT_UNIT_W, 0.0, LK_IDP, i );
 		}
 		if (glassCockpit)
+		{
 			for (int i = 0; i < displaypower::MDU_COUNT; i++)
 			{
 				char n[32];
 				sprintf_s( n, sizeof( n ), "MDU %d", i + 1 );
 				add( n, N_MNA + displaypower::MDU_MAIN_BUS[i], displaypower::MDU_W, 0.0, LK_MDU, i );
 			}
+			// the ADCs of the glass cockpit: 1A and 2A on main A (breaker R14 ADC 1A/2A), 1B and 2B on main B (breaker R14 ADC 1B/2B)
+			add( "ADC 1A/2A MNA", N_MNA, displaypower::ADC_GROUP_W, 0.0, LK_ADC, 0 );
+			add( "ADC 1B/2B MNB", N_MNB, displaypower::ADC_GROUP_W, 0.0, LK_ADC, 1 );
+		}
+		// the master timing unit: two redundant feeds from ESS 1BC and ESS 2CA via the O13 breakers MTU A and MTU B (31 W total)
+		add( "MTU A ESS 1BC", N_ESS1BC, loads::MTU_W, 0.0, LK_MTU, 0 );
+		add( "MTU B ESS 2CA", N_ESS2CA, loads::MTU_W, 0.0, LK_MTU, 1 );
 		add( "MMU 1 MNA", N_MNA, loads::MMU_W, 0.0, LK_MMU, 0 );
 		add( "MMU 2 MNB", N_MNB, loads::MMU_W, 0.0, LK_MMU, 1 );
 		// the GPS (panel A13): the receivers by their switches on a bus [E] (the baseline does not say which), the preamplifiers on the bus that the switch selects
@@ -358,6 +370,16 @@ namespace eps
 		for (int i = 0; i < displaypower::IDP_COUNT; i++) idpSwitch[i].Connect( pDisplays, static_cast<unsigned short>(i + 1) );
 		pDisplays = BundleManager()->CreateBundle( "R14_MDU_CB", 16 );
 		for (int i = 0; i < displaypower::MDU_COUNT; i++) mduBreaker[i].Connect( pDisplays, static_cast<unsigned short>(i) );
+		pDisplays = BundleManager()->CreateBundle( displaypower::MDU_KNOB_BUNDLE, 16 );
+		for (int i = 0; i < displaypower::MDU_COUNT; i++) mduKnobOff[i].Connect( pDisplays, static_cast<unsigned short>(i) );
+		pDisplays = BundleManager()->CreateBundle( displaypower::ADC_BREAKER_BUNDLE, 16 );
+		pDisplays->SetDiscrete( 0, 28.0f );
+		pDisplays->SetDiscrete( 1, 28.0f );
+		for (int i = 0; i < 2; i++) adcCb[i].Connect( pDisplays, static_cast<unsigned short>(i) );
+		pDisplays = BundleManager()->CreateBundle( dps::MTU_BREAKER_BUNDLE, 16 );
+		pDisplays->SetDiscrete( 0, 28.0f );
+		pDisplays->SetDiscrete( 1, 28.0f );
+		for (int i = 0; i < 2; i++) mtuCb[i].Connect( pDisplays, static_cast<unsigned short>(i) );
 		discsignals::DiscreteBundle* pMmu = BundleManager()->CreateBundle( "MMU_POWER", 16 );
 		for (int m = 0; m < 2; m++) mmuPower[m].Connect( pMmu, m );
 		discsignals::DiscreteBundle* pCirc = BundleManager()->CreateBundle( vc::aftlines::A12_CIRC_PUMPS, 16 );
@@ -865,9 +887,25 @@ namespace eps
 				}
 				case LK_MDU:
 				{
-					// the CRT units of the IDPs are powered by the switch of the IDP, the other MDUs by their breaker of the panel R14 (the knob of the bezel is not seen by the EPS)
-					l.on = displaypower::IsCrtMdu( c.unit ) ? idpSwitch[c.unit - displaypower::FIRST_CRT_MDU].IsSet() : mduBreaker[c.unit].IsSet();
+					// the CRT units of the IDPs are powered by the switch of the IDP, the other MDUs by their breaker of the panel R14, and every MDU by its bezel POWER knob
+					l.on = (displaypower::IsCrtMdu( c.unit ) ? idpSwitch[c.unit - displaypower::FIRST_CRT_MDU].IsSet() : mduBreaker[c.unit].IsSet()) && !mduKnobOff[c.unit].IsSet();
 					if (l.on) l.power = displaypower::MDU_W;
+					break;
+				}
+			case LK_ADC:
+				{
+					l.on = adcCb[c.unit].IsSet();
+					if (l.on) l.power = displaypower::ADC_GROUP_W;
+					break;
+				}
+			case LK_MTU:
+				{
+					// the feed draws from its essential bus when its O13 breaker is closed and the bus is alive; one live feed carries all 31 W
+					auto feedOk = [this]( int k ) { return mtuCb[k].IsSet() && !essSupply[k].lost && BusPowered( N_ESS1BC + k ); };
+					int carrying = 0;
+					for (int k = 0; k < 2; k++) if (feedOk( k )) carrying++;
+					l.on = feedOk( c.unit );
+					if (l.on && (carrying > 0)) l.power = loads::MTU_W / carrying;
 					break;
 				}
 				case LK_GPS:
@@ -918,6 +956,8 @@ namespace eps
 			else if (c.kind == LK_IDP) swPos = idpSwitch[c.unit].IsSet();
 			else if (c.kind == LK_MDU) swPos = displaypower::IsCrtMdu( c.unit ) ? idpSwitch[c.unit - displaypower::FIRST_CRT_MDU].IsSet() : mduBreaker[c.unit].IsSet();
 			else if (c.kind == LK_MEC) swPos = mecSwitch[c.unit].IsSet();
+			else if (c.kind == LK_MTU) swPos = mtuCb[c.unit].IsSet();
+			else if (c.kind == LK_ADC) swPos = adcCb[c.unit].IsSet();
 			else if (c.kind == LK_CIRC) swPos = (CircBus( c.unit + 1 ) >= 0);
 			if (swPos && !loadSwPrev[c.index]) model.ResetLoad( c.index );
 			loadSwPrev[c.index] = swPos;
@@ -1133,6 +1173,7 @@ namespace eps
 		prevAscentPhase = ascPhase;
 		UpdateConsumers( simdt );
 		if (simdt > 0.0) model.Step( simdt );
+		UpdateCntlSmAlerts();
 		UpdateSupplies( simt, simdt );
 		UseReactants();
 		UpdateDependencies();
@@ -1159,6 +1200,34 @@ namespace eps
 		}
 		PublishTalkbacks();
 		LogStep( simt );
+	}
+
+	void PowerSystem::UpdateCntlSmAlerts( void )
+	{
+		// JSC-12770 Vol. 2, 3.3.1.3: "an SM ALERT will occur for voltages less than 24.5 Vdc"; Fig. 3-20 gives the SM ALERT fault message "CNTL/ESS V"
+		// (CRT names CNTL AB, CNTL BC, CNTL CA for buses 1..3 of each pair group AB, BC, CA). Posted once per low-voltage episode by the SM computer.
+		unsigned int low = 0;
+		for (int j = 0; j < 9; j++)
+			if (model.ControlBusVoltage( j ) < epsmodel::CNTL_SM_ALERT) low |= (1u << j);
+		cntlSmAlertPosted &= low;// a bus that recovered is armed again
+		const unsigned int need = low & ~cntlSmAlertPosted;
+		if (need == 0) return;
+		dps::SimpleGPCSystem* gpc = dynamic_cast<dps::SimpleGPCSystem*>(director->GetSubsystemByName( "SimpleGPC2" ));
+		if ((gpc == NULL) || !gpc->Alive()) gpc = dynamic_cast<dps::SimpleGPCSystem*>(director->GetSubsystemByName( "SimpleGPC1" ));
+		if ((gpc == NULL) || !gpc->Alive()) return;// no running computer yet: the bus stays unposted and is reported when one runs
+		static const char* const PAIR[3] = {"AB", "BC", "CA"};
+		for (int j = 0; j < 9; j++)
+		{
+			if ((need & (1u << j)) == 0) continue;
+			char msg[20];
+			char tag[8];
+			memset( msg, ' ', 19 );
+			msg[19] = '\0';
+			memcpy( msg, "    CNTL/ESS V", 14 );
+			sprintf_s( tag, sizeof( tag ), "%s%d", PAIR[j / 3], 1 + (j % 3) );
+			memcpy( msg + 15, tag, 3 );
+			if (gpc->PostFault( msg, 3 )) { cntlSmAlertPosted |= (1u << j); cntlSmAlertPosts++; }
+		}
 	}
 
 	void PowerSystem::UpdateSupplies( double simt, double simdt )

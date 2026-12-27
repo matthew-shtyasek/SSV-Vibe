@@ -15,6 +15,7 @@
 #include "../../OV/APUModel.h"
 #include "../../OV/dps/SimpleMDM.h"
 #include "../../OV/dps/MasterTimingUnit.h"
+#include "../../OV/dps/ADC.h"
 #include "../../OV/dps/Software/SM/SimpleFCOS_IO_SM.h"
 #include "../../OV/vc/vc_defs.h"
 #include "../../OV/vc/AftWallLines.h"
@@ -3362,11 +3363,219 @@ static void test_cockpit_loads_follow_the_flight( void )
 	}
 	fake::SetGlassCockpit( false );
 	// the glass cockpit takes 4 IDPs and 11 MDUs where the old one took 610 W
-	const double extra = ((displaypower::IDP_COUNT * displaypower::IDP_W) + (displaypower::MDU_COUNT * displaypower::MDU_W)) - 610.0;
+	const double extra = ((displaypower::IDP_COUNT * displaypower::IDP_W) + (displaypower::MDU_COUNT * displaypower::MDU_W) + (2.0 * displaypower::ADC_GROUP_W)) - 610.0;
 	CHECK_NEAR( total[1] - total[0], extra * (1.0 + (FEEDER_MARGIN / 2.0)), extra * FEEDER_MARGIN );
 }
 
 // the displays of the cockpit are on the main buses of the schematic so that one lost bus leaves each crew position a display (the design of the redundancy)
+// the bezel power knob of every MDU cuts its 72.2 W MDU load in the glass cockpit, and does not touch its IDP's load
+static void test_power_knob_drops_the_mdu_load( void )
+{
+	constexpr double FEEDER_MARGIN = 0.06;
+	fake::SetGlassCockpit( true );
+	Shuttle s;
+	PoweredVessel( s );
+	eps::PowerSystem* e = s.wiring.power;
+	CHECK( e != NULL );
+	CHECK_NEAR( e->ConsumerPower( "MDU 1" ), displaypower::MDU_W, 1.0e-3 );// CDR 1 is MDU index 0
+	CHECK_NEAR( e->ConsumerPower( "IDP 1" ), displaypower::IDP_W, 1.0e-3 );
+	const double load0 = e->Model().LoadPower();
+	s.Set( "MDU_KNOB_OFF", 0, true );
+	s.Run( 1.0 );
+	CHECK_NEAR( e->ConsumerPower( "MDU 1" ), 0.0, 1.0e-6 );
+	CHECK_NEAR( e->ConsumerPower( "IDP 1" ), displaypower::IDP_W, 1.0e-3 );// the knob of the MDU does not switch off its IDP
+	const double mduLoad = displaypower::MDU_W;
+	CHECK_NEAR( load0 - e->Model().LoadPower(), mduLoad * (1.0 + (FEEDER_MARGIN / 2.0)), (mduLoad * FEEDER_MARGIN) + 0.5 );
+	s.Set( "MDU_KNOB_OFF", 0, false );
+	s.Run( 1.0 );
+	CHECK_NEAR( e->ConsumerPower( "MDU 1" ), displaypower::MDU_W, 1.0e-3 );
+	// a CRT MDU (index 4: CRT 1) has no R14 breaker but still has the bezel power knob
+	s.Set( "MDU_KNOB_OFF", 4, true );
+	s.Run( 1.0 );
+	CHECK_NEAR( e->ConsumerPower( "MDU 5" ), 0.0, 1.0e-6 );
+	s.Set( "MDU_KNOB_OFF", 4, false );
+	s.Run( 1.0 );
+	CHECK_NEAR( e->ConsumerPower( "MDU 5" ), displaypower::MDU_W, 1.0e-3 );
+	fake::SetGlassCockpit( false );
+}
+
+// the two ADC breakers on R14 (ADC 1A/2A on main A, ADC 1B/2B on main B, COM 2.6) power their ADC pairs and their pair loads
+static void test_r14_adc_breakers_power_and_load_the_adcs( void )
+{
+	fake::SetGlassCockpit( true );
+	Shuttle s;
+	PoweredVessel( s );
+	eps::PowerSystem* e = s.wiring.power;
+	dps::ADC* a1a = dynamic_cast<dps::ADC*>(s.director->GetSubsystemByName( "ADC1A" ));
+	dps::ADC* a1b = dynamic_cast<dps::ADC*>(s.director->GetSubsystemByName( "ADC1B" ));
+	dps::ADC* a2a = dynamic_cast<dps::ADC*>(s.director->GetSubsystemByName( "ADC2A" ));
+	dps::ADC* a2b = dynamic_cast<dps::ADC*>(s.director->GetSubsystemByName( "ADC2B" ));
+	CHECK( (a1a != NULL) && (a1b != NULL) && (a2a != NULL) && (a2b != NULL) );
+	CHECK( a1a->IsPowered() && a1b->IsPowered() && a2a->IsPowered() && a2b->IsPowered() );
+	CHECK_NEAR( e->ConsumerPower( "ADC 1A/2A MNA" ), displaypower::ADC_GROUP_W, 1.0e-3 );
+	CHECK_NEAR( e->ConsumerPower( "ADC 1B/2B MNB" ), displaypower::ADC_GROUP_W, 1.0e-3 );
+
+	s.Set( "R14_ADC_CB", 0, false );// MN A breaker out: 1A and 2A off
+	s.Run( 1.0 );
+	CHECK( !a1a->IsPowered() && !a2a->IsPowered() );
+	CHECK( a1b->IsPowered() && a2b->IsPowered() );
+	CHECK_NEAR( e->ConsumerPower( "ADC 1A/2A MNA" ), 0.0, 1.0e-6 );
+	CHECK_NEAR( e->ConsumerPower( "ADC 1B/2B MNB" ), displaypower::ADC_GROUP_W, 1.0e-3 );
+
+	s.Set( "R14_ADC_CB", 0, true );
+	s.Set( "R14_ADC_CB", 1, false );// MN B breaker out: 1B and 2B off
+	s.Run( 1.0 );
+	CHECK( a1a->IsPowered() && a2a->IsPowered() );
+	CHECK( !a1b->IsPowered() && !a2b->IsPowered() );
+	CHECK_NEAR( e->ConsumerPower( "ADC 1B/2B MNB" ), 0.0, 1.0e-6 );
+	s.Set( "R14_ADC_CB", 1, true );
+	s.Run( 1.0 );
+	CHECK( a1b->IsPowered() && a2b->IsPowered() );
+
+	// the IDPs using ADC 1A / 2A (IDP 1) and ADC 1B / 2B (IDP 3) do not turn dead ADC data into readings
+	auto mpsOk = []( dps::IDP* idp ) {
+		unsigned short a, b, c, d, e, f, g, h, i, j, k, l, m;
+		return idp->GetMPSdata( a, b, c, d, e, f, g, h, i, j, k, l, m );
+	};
+	auto hydOk = []( dps::IDP* idp ) {
+		unsigned short q1, q2, q3, p1, p2, p3;
+		return idp->GetHYDdata( q1, q2, q3, p1, p2, p3 );
+	};
+	CHECK( mpsOk( s.wiring.idp[0] ) && mpsOk( s.wiring.idp[2] ) );
+	s.Set( "R14_ADC_CB", 0, false );// MN A ADC breaker out: IDP 1 loses ADC1A and ADC2A, IDP 3 on ADC1B/2B keeps them
+	s.Run( 0.5 );
+	CHECK( !mpsOk( s.wiring.idp[0] ) && !hydOk( s.wiring.idp[0] ) );
+	CHECK( mpsOk( s.wiring.idp[2] ) && hydOk( s.wiring.idp[2] ) );
+	s.Set( "R14_ADC_CB", 0, true );
+	s.Run( 0.5 );
+	CHECK( mpsOk( s.wiring.idp[0] ) && hydOk( s.wiring.idp[0] ) );
+	fake::SetGlassCockpit( false );
+}
+
+// the MTU feeds from ESS 1BC (MTU A) and ESS 2CA (MTU B) through the O13 breakers: one feed keeps it running and carries 31 W,
+// losing both stops its accumulators and the MtuPowered flag; RUNNING and GMT round-trip in the scenario
+static void test_mtu_power_breakers_freeze_and_roundtrip( void )
+{
+	Shuttle s;
+	PoweredVessel( s );
+	eps::PowerSystem* e = s.wiring.power;
+	dps::MasterTimingUnit* mtu = dynamic_cast<dps::MasterTimingUnit*>(s.director->GetSubsystemByName( "MTU" ));
+	CHECK( (mtu != NULL) && (e != NULL) );
+	CHECK( mtu->Powered() && e->MtuPowered() );
+	CHECK_NEAR( e->ConsumerPower( "MTU A ESS 1BC" ) + e->ConsumerPower( "MTU B ESS 2CA" ), 31.0, 1.0e-6 );
+
+	s.Set( "MTU_CB", 0, false );// MTU A breaker open: MTU B carries all
+	s.Run( 1.0 );
+	CHECK( mtu->Powered() && e->MtuPowered() );
+	CHECK_NEAR( e->ConsumerPower( "MTU A ESS 1BC" ), 0.0, 1.0e-6 );
+	CHECK_NEAR( e->ConsumerPower( "MTU B ESS 2CA" ), 31.0, 1.0e-6 );
+
+	s.Set( "MTU_CB", 1, false );// both breakers open: unpowered, GMT held
+	s.Run( 1.0 );
+	CHECK( !mtu->Powered() && !e->MtuPowered() );
+	const long t0ms = (static_cast<long>(mtu->GetGMTSec( 0 )) * 1000) + mtu->GetGMTMilli( 0 );
+	s.Run( 3.0 );
+	const long t1ms = (static_cast<long>(mtu->GetGMTSec( 0 )) * 1000) + mtu->GetGMTMilli( 0 );
+	CHECK( t0ms == t1ms );
+
+	s.Set( "MTU_CB", 0, true );// MTU A back: time runs again from where it stopped
+	s.Run( 2.0 );
+	CHECK( mtu->Powered() && e->MtuPowered() );
+	const long t2ms = (static_cast<long>(mtu->GetGMTSec( 0 )) * 1000) + mtu->GetGMTMilli( 0 );
+	CHECK( t2ms > t1ms );
+	s.Set( "MTU_CB", 1, true );
+	s.Run( 0.5 );
+
+	mtu->StartMET();
+	s.Run( 1.0 );
+	CHECK( mtu->IsMETCounting() );
+	const std::string saved = SaveScenario( s );
+	CHECK( saved.find( "RUNNING 1" ) != std::string::npos );
+	CHECK( saved.find( "GMT0" ) != std::string::npos );
+	Shuttle b;
+	b.AddVessel();
+	LoadScenario( b, saved );
+	dps::MasterTimingUnit* bmtu = dynamic_cast<dps::MasterTimingUnit*>(b.director->GetSubsystemByName( "MTU" ));
+	CHECK( (bmtu != NULL) && bmtu->IsMETCounting() );
+	// the accumulator value round-trips exactly (the scenario key line is identical before and after loading)
+	auto gmt0Line = []( const std::string& txt ) {
+		const size_t a = txt.find( "GMT0" );
+		if (a == std::string::npos) return std::string();
+		const size_t b = txt.find_first_of( "\r\n", a );
+		return txt.substr( a, b - a );
+	};
+	CHECK( !gmt0Line( saved ).empty() && (gmt0Line( saved ) == gmt0Line( SaveScenario( b ) )) );
+	// large GMT values parse as double, keeping milliseconds (float would lose them at 25,000,000 s)
+	bmtu->OnParseLine( "GMT0", "25000000.125" );
+	bmtu->OnPropagate( 0.0, 0.0, 0.0 );
+	CHECK( bmtu->GetGMTMilli( 0 ) == 125 );
+}
+
+// a control bus below 24.5 V raises a class-3 SM ALERT with the NASA message "CNTL/ESS V" and bus tag (JSC-12770 Vol. 2, 3.3.1.3 and Fig. 3-20),
+// once per episode, re-armed when the voltage recovers
+static void test_cntl_low_voltage_posts_class3_sm_alert_message( void )
+{
+	Shuttle s;
+	PoweredVessel( s );
+	eps::PowerSystem* e = s.wiring.power;
+	CHECK( s.smGpc->Alive() );
+	for (unsigned short l = 8; l <= 9; l++) s.Set( "MDM_Power", l, true );// PF1 and PF2 MDMs carry the SM class-3 C&W commands (GPC_CW_CMD_B)
+	s.Run( 1.0 );
+	s.smGpc->WriteCOMPOOL_IS( SCP_MSGRESET_KEY, 1 );// clear any startup message from the visible line so this one shows on it
+	s.Run( 0.5 );
+	s.smGpc->WriteCOMPOOL_IS( SCP_MSGRESET_KEY, 0 );
+	s.Run( 0.5 );
+	auto lamp = [&]() {return s.Get( "ACA2_4", 8 ) > 2.5f;};
+	CHECK( !e->Model().ControlBusSmAlert() && !lamp() );
+
+	e->Model().cntlLoadW[0] = 1500.0;// overload CNTL AB1 as in the model test: sags below 24.5 V, then trips its RPCs
+	double waited = 0.0;
+	while ((e->Model().ControlBusVoltage( 0 ) >= epsmodel::CNTL_SM_ALERT) && (waited < 80.0))
+	{
+		s.Run( 0.5 );
+		waited += 0.5;
+	}
+	CHECK( e->Model().ControlBusVoltage( 0 ) < epsmodel::CNTL_SM_ALERT );
+	s.Run( 3.0 );
+	CHECK( e->Model().ControlBusSmAlert() );
+	const uint32_t p0 = e->CntlSmAlertPostCount();
+	s.Run( 5.0 );// still low: must not re-post while continuously low
+	CHECK( e->Model().ControlBusVoltage( 0 ) < epsmodel::CNTL_SM_ALERT );
+	CHECK( e->CntlSmAlertPostCount() == p0 );
+	CHECK( FaultLine( s.smGpc ).find( "CNTL/ESS V" ) != std::string::npos );
+	CHECK( FaultLine( s.smGpc ).find( "AB1" ) != std::string::npos );
+	char line[64] = {0};
+	s.smGpc->ReadCOMPOOL_C( SCP_FAULT_MSG_LINE, line, 43 );
+	CHECK( strstr( line, "CNTL/ESS V" ) != NULL );// the message reached the visible CRT fault line, not only the summary list
+	CHECK( strstr( line, "*" ) == NULL );// class 3 has the SM ALERT mark, not the class-2 star
+	CHECK( lamp() );// SM ALERT annunciator lit by the SM computer's class-3 software
+
+	// recovery and a second episode posts again (not latched forever, not spammed while low)
+	e->Model().cntlLoadW[0] = 15.0;
+	e->Model().ResetControlBusFromMain( 0 );
+	s.Run( 5.0 );
+	CHECK( !e->Model().ControlBusSmAlert() );
+	s.gncGpc->WriteCOMPOOL_IS( SCP_ACK_KEY, 1 );
+	s.smGpc->WriteCOMPOOL_IS( SCP_ACK_KEY, 1 );
+	s.Run( 0.5 );
+	s.gncGpc->WriteCOMPOOL_IS( SCP_ACK_KEY, 0 );
+	s.smGpc->WriteCOMPOOL_IS( SCP_ACK_KEY, 0 );
+	s.Run( 1.0 );
+	const uint32_t p1 = e->CntlSmAlertPostCount();
+	e->Model().cntlLoadW[0] = 1500.0;
+	waited = 0.0;
+	while ((e->CntlSmAlertPostCount() <= p1) && (waited < 90.0))
+	{
+		s.Run( 0.5 );
+		waited += 0.5;
+	}
+	CHECK( e->CntlSmAlertPostCount() > p1 );
+	const uint32_t p2 = e->CntlSmAlertPostCount();
+	s.Run( 3.0 );// no duplicate while the second episode persists
+	CHECK( e->CntlSmAlertPostCount() == p2 );
+	e->Model().cntlLoadW[0] = 15.0;
+}
+
 static void test_displays_survive_the_loss_of_one_main_bus( void )
 {
 	for (int lost = 0; lost < 3; lost++)
@@ -7371,6 +7580,10 @@ static const TestCase TESTS[] = {
 		{"orbit_dap_turn_of_180_degrees_has_no_reversal", test_orbit_dap_turn_of_180_degrees_has_no_reversal},
 		{"vessel_state_roundtrip", test_vessel_state_roundtrip},
 		{"mtu_gmt_runs_and_met_starts_at_the_ignition", test_mtu_gmt_runs_and_met_starts_at_the_ignition},
+		{"power_knob_drops_the_mdu_load", test_power_knob_drops_the_mdu_load},
+		{"r14_adc_breakers_power_and_load_the_adcs", test_r14_adc_breakers_power_and_load_the_adcs},
+		{"mtu_power_breakers_freeze_and_roundtrip", test_mtu_power_breakers_freeze_and_roundtrip},
+		{"cntl_low_voltage_posts_class3_sm_alert_message", test_cntl_low_voltage_posts_class3_sm_alert_message},
 		{"gpc_detects_a_lost_mdm", test_gpc_detects_a_lost_mdm},
 		{"redundancy_management_uses_the_mdms_that_are_heard", test_redundancy_management_uses_the_mdms_that_are_heard},
 		{"data_bus_failure_isolates_the_mdms_of_the_string", test_data_bus_failure_isolates_the_mdms_of_the_string},

@@ -1012,7 +1012,8 @@ namespace dps {
 				return false;
 		}
 
-		unsigned short data = pADC1->GetData( 1 );// body flap
+		if (!pADC1->IsPowered()) return false;// unpowered SPI ADC: no valid surface position
+	unsigned short data = pADC1->GetData( 1 );// body flap
 		BodyFlap = (100.0 * data) / 2048;
 
 		data = pADC1->GetData( 2 );// aileron
@@ -1043,7 +1044,8 @@ namespace dps {
 
 	bool IDP::GetOMSdata( unsigned short& PC_L, unsigned short& PC_R, unsigned short& He_L, unsigned short& He_R, unsigned short& N2_L, unsigned short& N2_R ) const
 	{
-		unsigned short data = pADC1->GetData( 24 );// he left
+		if (!pADC1->IsPowered()) return false;// unpowered ADC 1: OMS analog data invalid
+	unsigned short data = pADC1->GetData( 24 );// he left
 		He_L = Round( (5000.0 * data) / 2048 );
 
 		data = pADC1->GetData( 25 );// n2 left
@@ -1065,7 +1067,8 @@ namespace dps {
 
 	bool IDP::GetMPSdata( unsigned short& PC_C, unsigned short& PC_L, unsigned short& PC_R, unsigned short& HeTk_C, unsigned short& HeTk_L, unsigned short& HeTk_R, unsigned short& HeTk_Pneu, unsigned short& HeReg_C, unsigned short& HeReg_L, unsigned short& HeReg_R, unsigned short& HeReg_Pneu, unsigned short& LH2_Manif, unsigned short& LO2_Manif ) const
 	{
-		unsigned short data = pADC1->GetData( 11 );// pc center
+		if (!pADC1->IsPowered()) return false;// unpowered ADC 1: MPS analog data invalid
+	unsigned short data = pADC1->GetData( 11 );// pc center
 		PC_C = Round( (115.0 * data) / 2048 );
 
 		data = pADC1->GetData( 12 );// pc left
@@ -1108,7 +1111,8 @@ namespace dps {
 
 	bool IDP::GetAPUdata( unsigned short& FuQty_1, unsigned short& FuQty_2, unsigned short& FuQty_3, unsigned short& Fu_Press_1, unsigned short& Fu_Press_2, unsigned short& Fu_Press_3, unsigned short& H2OQty_1, unsigned short& H2OQty_2, unsigned short& H2OQty_3, unsigned short& OilIn_1, unsigned short& OilIn_2, unsigned short& OilIn_3 ) const
 	{
-		unsigned short data = pADC2->GetData( 1 );// fu qty 1
+		if (!pADC2->IsPowered()) return false;// unpowered ADC 2: APU analog data invalid
+	unsigned short data = pADC2->GetData( 1 );// fu qty 1
 		FuQty_1 = Round( (100.0 * data) / 2048 );
 
 		data = pADC2->GetData( 2 );// h2o qty 1
@@ -1148,7 +1152,8 @@ namespace dps {
 
 	bool IDP::GetHYDdata( unsigned short& Qty_1, unsigned short& Qty_2, unsigned short& Qty_3, unsigned short& Press_1, unsigned short& Press_2, unsigned short& Press_3 ) const
 	{
-		unsigned short data = pADC2->GetData( 10 );// press 1
+		if (!pADC2->IsPowered()) return false;// unpowered ADC 2: HYD analog data invalid
+	unsigned short data = pADC2->GetData( 10 );// press 1
 		Press_1 = Round( (4000.0 * data) / 2048 );
 		
 		data = pADC2->GetData( 11 );// qty 1

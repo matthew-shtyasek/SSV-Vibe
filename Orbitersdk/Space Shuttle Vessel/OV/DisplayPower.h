@@ -37,6 +37,12 @@ namespace displaypower
 
 	inline constexpr double IDP_W = 42.6;// [W] glass cockpit (DPS Workbook, 2.5.2)
 	inline constexpr double MDU_W = 72.2;// [W] glass cockpit (DPS Workbook, 2.5.3)
+	/** Pair group of ADCs on one main bus (1A and 2A on MN A, 1B and 2B on MN B, COM 2.6): 30 W [E] per group (JSC-12561 has no separate ADC row). */
+	inline constexpr double ADC_GROUP_W = 30.0;// [W] [E]
+	/** Discrete bundles shared by the panels and the EPS/ADC models. MDU_KNOB_BUNDLE: lines 0..10 (MDU index), set = bezel knob OFF (clear by default = on).
+	 * ADC_BREAKER_BUNDLE: line 0 = R14 breaker ADC 1A/2A (MN A), line 1 = ADC 1B/2B (MN B), set = closed. */
+	inline constexpr char MDU_KNOB_BUNDLE[] = "MDU_KNOB_OFF";
+	inline constexpr char ADC_BREAKER_BUNDLE[] = "R14_ADC_CB";
 	/** The old cockpit: the display electronics unit, the CRT and the keyboard of each of the four IDPs: 610 W together (Spacelab 1, NTRS 19760025144, table 4.1-II) [E] shared equally. */
 	inline constexpr double CRT_UNIT_W = 610.0 / IDP_COUNT;
 }

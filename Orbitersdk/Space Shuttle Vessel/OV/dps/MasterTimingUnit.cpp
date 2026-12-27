@@ -15,6 +15,8 @@ Date         Developer
 //////////////////////////////////////////////////////////////////////
 
 #include "MasterTimingUnit.h"
+#include <DiscreteBundleManager.h>
+#include "../GPCPower.h"
 #include "MathSSV.h"
 
 //////////////////////////////////////////////////////////////////////
@@ -110,32 +112,44 @@ short MasterTimingUnit::GetGMTDay(MTU_ACCU_INDEX accu_index) const
 	return sGMTDays[accu_index];
 }
 
+void MasterTimingUnit::BindPowerInputs( void )
+{
+	if (mtuPortsBound) return;
+	mtuPortsBound = true;
+	discsignals::DiscreteBundle* pBundle = BundleManager()->CreateBundle( MTU_BREAKER_BUNDLE, 16 );
+	// breakers closed by default until the panel breakers write their state on their first step
+	pBundle->SetDiscrete( 0, 28.0f );
+	pBundle->SetDiscrete( 1, 28.0f );
+	for (int k = 0; k < 2; k++) mtuCb[k].Connect( pBundle, static_cast<unsigned short>(k) );
+	pBundle = BundleManager()->CreateBundle( "EPS_MAIN_LOST", 16 );
+	mtuEssLost[0].Connect( pBundle, gpcpower::ESS_LOST_FIRST_LINE );
+	mtuEssLost[1].Connect( pBundle, gpcpower::ESS_LOST_FIRST_LINE + 1 );
+}
+
 void MasterTimingUnit::OnPreStep(double simt, double simdt, double mjd)
 {
-	int timer;
+	if (!mtuPortsBound) BindPowerInputs();
+	// redundant feeds: ESS 1BC MTU A or ESS 2CA MTU B (COM 2.6); with both lost the accumulators stop and hold their value
+	const bool feedA = mtuCb[0].IsSet() && !mtuEssLost[0].IsSet();
+	const bool feedB = mtuCb[1].IsSet() && !mtuEssLost[1].IsSet();
+	mtuPowered = feedA || feedB;
+	const double dt = mtuPowered ? simdt : 0.0;
 
-	for(timer=0; timer<3; timer++)
+	for(int timer=0; timer<3; timer++)
 	{
-		fGMT[timer][1] = fGMT[timer][0] + simdt;
+		fGMT[timer][1] = fGMT[timer][0] + dt;
 
 		if(fGMT[timer][1] > 34560000.0) {
 			fGMT[timer][1] -= 34560000.0;
 		}
 
-
-		if(bMETCounting[0])
+		if(bMETCounting[0] && mtuPowered)
 		{
-			fMET[timer][1] = fMET[timer][0] + simdt;
+			fMET[timer][1] = fMET[timer][0] + dt;
 			if(fMET[timer][0] > 34560000.0) {
 				fMET[timer][1] -= 34560000.0;
 			}
 		}
-
-
-
-
-
-
 	}
 }
 
@@ -180,6 +194,7 @@ void MasterTimingUnit::OnPropagate(double simt, double simdt, double mjd)
 
 void MasterTimingUnit::Realize()
 {
+	BindPowerInputs();
 	// make sure data loaded from scenario file is propagated for first timestep
 	OnPropagate(0.0, 0.0, oapiGetSimMJD());
 }
@@ -189,11 +204,12 @@ void MasterTimingUnit::OnSaveState(FILEHANDLE scn) const
 	char pszBuffer[128];
 	int i;
 
-	oapiWriteScenario_int(scn, "MET_RUNNING", bMETCounting[0]?1:0);
-
+	oapiWriteScenario_int(scn, "RUNNING", bMETCounting[0]?1:0);
 
 	for(i = 0; i<3; i++)
 	{
+		sprintf_s(pszBuffer, "GMT%01d", i);
+		oapiWriteScenario_float(scn, pszBuffer, fGMT[i][0]);
 		sprintf_s(pszBuffer, "MET%01d", i);
 		oapiWriteScenario_float(scn, pszBuffer, fMET[i][0]);
 	}
@@ -202,9 +218,9 @@ void MasterTimingUnit::OnSaveState(FILEHANDLE scn) const
 bool MasterTimingUnit::OnParseLine(const char* keyword, const char* line)
 {
 	int iTmpA = 0;
-	float fTmpA = 0.0;
+	double fTmpA = 0.0;
 
-	if(!_stricmp(keyword, "RUNNING")) {
+	if(!_stricmp(keyword, "RUNNING") || !_stricmp(keyword, "MET_RUNNING")) {
 
 		sscanf_s(line, "%d", &iTmpA);
 
@@ -212,9 +228,17 @@ bool MasterTimingUnit::OnParseLine(const char* keyword, const char* line)
 
 
 		return true;
+	} else if(!_strnicmp(keyword, "GMT", 3)) {
+		sscanf_s(keyword+3, "%d", &iTmpA);
+		sscanf_s(line, "%lf", &fTmpA);
+		if(iTmpA >=0 && iTmpA < 3)
+		{
+			fGMT[iTmpA][1] = fGMT[iTmpA][0] = fTmpA;
+		}
+		return true;
 	} else if(!_strnicmp(keyword, "MET", 3)) {
 		sscanf_s(keyword+3, "%d", &iTmpA);
-		sscanf_s(line, "%f", &fTmpA);
+		sscanf_s(line, "%lf", &fTmpA);
 		if(iTmpA >=0 && iTmpA < 3)
 		{
 			fMET[iTmpA][1] = fMET[iTmpA][0] = fTmpA;

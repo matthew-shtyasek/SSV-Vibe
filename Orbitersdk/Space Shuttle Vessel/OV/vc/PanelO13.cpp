@@ -13,6 +13,7 @@ Date         Developer
 ********************************************/
 #include "PanelO13.h"
 #include "CircuitBreaker.h"
+#include "../dps/MasterTimingUnit.h"
 #include "../Atlantis.h"
 #include "../ParameterValues.h"
 #include "vc_defs.h"
@@ -30,6 +31,11 @@ namespace vc
 
 		Add( pCW_B = new CircuitBreaker( _sts, "C&W B" ) );
 		pCW_B->SetInitialPosition( true );
+
+		Add( pMTU_A = new CircuitBreaker( _sts, "MTU A" ) );
+		pMTU_A->SetInitialPosition( true );
+		Add( pMTU_B = new CircuitBreaker( _sts, "MTU B" ) );
+		pMTU_B->SetInitialPosition( true );
 	}
 
 	PanelO13::~PanelO13()
@@ -51,6 +57,17 @@ namespace vc
 		pCW_B->DefineGroup( GRP_CB9_O13_VC );
 		pCW_B->SetDirection( CB_PULL );
 		pCW_B->SetMouseRegion( AID_O13, 0.175674f, 0.364423f, 0.292300f, 0.420858f );
+
+		// knob centres from panelO13.msh projected on the click quadrilateral: MTU A (CB4) u=0.7635, v=0.1092; MTU B (CB12) u=0.7671, v=0.3934
+		pMTU_A->SetInitialAnimState( 1.0f );
+		pMTU_A->DefineGroup( GRP_CB4_O13_VC );
+		pMTU_A->SetDirection( CB_PULL );
+		pMTU_A->SetMouseRegion( AID_O13, 0.718f, 0.078f, 0.809f, 0.140f );
+
+		pMTU_B->SetInitialAnimState( 1.0f );
+		pMTU_B->DefineGroup( GRP_CB12_O13_VC );
+		pMTU_B->SetDirection( CB_PULL );
+		pMTU_B->SetMouseRegion( AID_O13, 0.722f, 0.363f, 0.812f, 0.424f );
 		return;
 	}
 
@@ -72,6 +89,12 @@ namespace vc
 		DiscreteBundle* pBundle = STS()->BundleManager()->CreateBundle( "CW_SW_2", 16 );
 		pCW_A->Connect( pBundle, 11 );
 		pCW_B->Connect( pBundle, 12 );
+
+		pBundle = STS()->BundleManager()->CreateBundle( dps::MTU_BREAKER_BUNDLE, 16 );
+		pBundle->SetDiscrete( 0, 28.0f );
+		pBundle->SetDiscrete( 1, 28.0f );
+		pMTU_A->Connect( pBundle, 0 );
+		pMTU_B->Connect( pBundle, 1 );
 
 		AtlantisPanel::Realize();
 		return;

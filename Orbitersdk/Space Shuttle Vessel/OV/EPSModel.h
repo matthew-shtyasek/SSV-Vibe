@@ -141,7 +141,7 @@ namespace epsmodel
 	inline constexpr double J_REG = 1.0e-2;// [S] added to the diagonal of the Jacobian: a bus with no conductance does not jump in one step
 	inline constexpr double DIODE_SOFT = 0.003;// [V] the diode turns on smoothly (softplus): the iteration needs a slope; the leakage of a bus that only diodes feed shows as an offset of about 15 mV
 
-	inline constexpr int MAX_LOADS = 224;
+	inline constexpr int MAX_LOADS = 240;
 	inline constexpr double PTC_SHIFT_START = 10.0;// [S] shift of the diagonal at the start of the pseudo-transient iteration (the capacitance of the buses over the time step)
 	inline constexpr double PTC_SHIFT_MIN = 1.0e-9;// [S] smallest shift: the iteration ends as Newton's
 	inline constexpr int PTC_ITERATIONS = 400;// steps of the pseudo-transient iteration at most

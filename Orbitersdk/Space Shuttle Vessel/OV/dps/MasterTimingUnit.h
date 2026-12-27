@@ -65,8 +65,12 @@ Date         Developer
 
 #include "dps_defs.h"
 #include "../AtlantisSubsystem.h"
+#include <DiscInPort.h>
 
 namespace dps {
+
+/** Breakers MTU A (ESS 1BC) and MTU B (ESS 2CA) on panel O13: lines 0 and 1, set = closed (COM 2.6 Master Timing Unit). */
+inline constexpr char MTU_BREAKER_BUNDLE[] = "MTU_CB";
 
 typedef short MTU_ACCU_INDEX;
 
@@ -102,6 +106,11 @@ class MasterTimingUnit : public AtlantisSubsystem
 	short sMETDays[3];
 
 	bool bMETCounting[2];
+	discsignals::DiscInPort mtuCb[2];// O13 breakers MTU A and MTU B (MTU_CB lines 0 and 1)
+	discsignals::DiscInPort mtuEssLost[2];// EPS_MAIN_LOST lines 3 and 4 (ESS 1BC and ESS 2CA supply lost)
+	bool mtuPowered = true;
+	bool mtuPortsBound = false;
+	void BindPowerInputs( void );
 public:
 	explicit MasterTimingUnit(AtlantisSubsystemDirector* _director);
 	virtual ~MasterTimingUnit();
@@ -126,6 +135,8 @@ public:
 	void OnPreStep(double simt, double simdt, double mjd) override;
 	void OnPropagate(double simt, double simdt, double mjd) override;
 	void Realize( void ) override;
+	/** True while at least one of the two MTU power feeds (O13 MTU A / MTU B breakers on ESS 1BC / ESS 2CA) is alive. */
+	bool Powered( void ) const { return mtuPowered; }
 	void OnSaveState(FILEHANDLE scn) const override;
 	bool OnParseLine(const char* keyword, const char* line) override;
 

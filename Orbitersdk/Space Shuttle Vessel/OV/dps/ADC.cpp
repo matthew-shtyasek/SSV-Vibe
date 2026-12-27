@@ -1,4 +1,5 @@
 #include "ADC.h"
+#include "../DisplayPower.h"
 #include <DiscreteBundleManager.h>
 #include <MathSSV.h>
 #include "../APU.h"
@@ -24,6 +25,15 @@ namespace dps
 	void ADC::Realize( void )
 	{
 		discsignals::DiscreteBundle* pBundle;
+
+		// power: ADC 1A and 2A (ids 1, 3, odd) on the MN A breaker line 0, ADC 1B and 2B (ids 2, 4, even) on the MN B breaker line 1
+		discsignals::DiscreteBundle* pAdcCb = BundleManager()->CreateBundle( displaypower::ADC_BREAKER_BUNDLE, 16 );
+		pAdcCb->SetDiscrete( 0, 28.0f );
+		pAdcCb->SetDiscrete( 1, 28.0f );
+		const unsigned short pwrLine = (id & 1) ? 0 : 1;
+		cbPower.Connect( pAdcCb, pwrLine );
+		pBundle = BundleManager()->CreateBundle( "EPS_MAIN_LOST", 16 );
+		mainLost.Connect( pBundle, pwrLine );
 
 		switch (id)
 		{
@@ -108,6 +118,7 @@ namespace dps
 
 	unsigned short ADC::GetData( const unsigned short idx ) const
 	{
+		if (!IsPowered()) return 0;// an unpowered ADC converts nothing
 		unsigned short ret = 0;// 12 bytes, signed
 
 		// HACK calculate here apu fu qty

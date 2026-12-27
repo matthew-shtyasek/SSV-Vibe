@@ -24,9 +24,11 @@ Date         Developer
 2022/09/29   GLS
 ********************************************/
 #include "MDU.h"
+#include <DiscreteBundleManager.h>
 #include "../Atlantis.h"
 #include "../eps/PowerSystem.h"
 #include "../dps/IDP.h"
+#include "../DisplayPower.h"
 #include <MathSSV.h>
 #include "vc_defs.h"
 #include "../meshres_vc.h"
@@ -209,6 +211,19 @@ namespace vc
 			}
 		}
 		return false;
+	}
+
+	void MDU::OnPreStep( double simt, double simdt, double mjd )
+	{
+		AtlantisVCComponent::OnPreStep( simt, simdt, mjd );
+		if ( !knobPortBound )
+		{
+			discsignals::DiscreteBundle* pBundle = STS()->BundleManager()->CreateBundle( displaypower::MDU_KNOB_BUNDLE, 16 );
+			knobOffOut.Connect( pBundle, usMDUID );
+			knobPortBound = true;
+		}
+		if ( bPowerKnob ) knobOffOut.ResetLine();
+		else knobOffOut.SetLine();
 	}
 
 	void MDU::OnSaveState( FILEHANDLE scn ) const

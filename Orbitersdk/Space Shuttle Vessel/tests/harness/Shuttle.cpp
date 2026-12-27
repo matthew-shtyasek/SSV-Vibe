@@ -124,6 +124,16 @@ namespace fake
 			Set( "CW_SW_2", 11, true );// C&W A and C&W B circuit breakers closed (panel O13)
 			Set( "CW_SW_2", 12, true );
 		}
+		if (Bundle( "MTU_CB" ) != NULL)
+		{
+			Set( "MTU_CB", 0, true );// MTU A and MTU B breakers closed (panel O13)
+			Set( "MTU_CB", 1, true );
+		}
+		if (Bundle( "R14_ADC_CB" ) != NULL)
+		{
+			Set( "R14_ADC_CB", 0, true );// ADC 1A/2A and 1B/2B breakers closed (panel R14)
+			Set( "R14_ADC_CB", 1, true );
+		}
 		if (wiring.power != NULL)
 		{
 			for (int k = 0; k < 3; k++)

@@ -73,6 +73,7 @@ namespace vc
 	{
 			CircuitBreaker* pCW_A;
 			CircuitBreaker* pCW_B;
+			CircuitBreaker* pMTU_A, * pMTU_B;// ESS 1BC MTU A and ESS 2CA MTU B breakers of O13 (COM 2.6; groups CB4 and CB12 under the MTU A and MTU B labels)
 
 		public:
 			explicit PanelO13( Atlantis* _sts );

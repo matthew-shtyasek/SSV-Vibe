@@ -72,6 +72,8 @@ Date         Developer
 #ifndef _VC_MDU_H_
 #define _VC_MDU_H_
 
+#include <DiscOutPort.h>
+
 
 #include "AtlantisVCComponent.h"
 #include <vector>
@@ -444,6 +446,8 @@ namespace vc
 		double fBrightness;
 		bool bPower;
 		bool bPowerKnob = true;// the power knob of the bezel: off, the display is dark (DPS Workbook, 2.5.3)
+		discsignals::DiscOutPort knobOffOut;// published to MDU_KNOB_OFF for the EPS load of the MDU (line set = knob OFF)
+		bool knobPortBound = false;
 		bool bPaintToHdc = false;// PaintToHdcGdi is painting: the displays use GDI whatever the client is
 		SURFHANDLE sfhPicture = NULL;// the surface that the picture for another window is painted on (the D3D9 client)
 		bool bPictureViaSurface = true;// false after the surface did not work
@@ -474,6 +478,7 @@ namespace vc
 		MDU(Atlantis* _sts, const string& _ident, unsigned short _usMDUID);
 		virtual ~MDU();
 
+		void OnPreStep( double simt, double simdt, double mjd ) override;
 		virtual bool OnReadState( FILEHANDLE scn ) override;
 		virtual void OnSaveState( FILEHANDLE scn ) const override;
 		virtual bool IsMultiLineSaveState() const override { return true; };
@@ -496,6 +501,8 @@ namespace vc
 
 		/** The display has power: its main bus, the breaker, the power knob of the bezel and the IDP that drives it (the picture is black without it). */
 		bool IsDisplayPowered( void ) const;
+		bool IsPowerKnobOn( void ) const {return bPowerKnob;}
+		void SetPowerKnob( bool on ) {bPowerKnob = on;}
 		/** Paints the picture (512 x 512) on a device context: for the window of another module (the plugin of the external MDU). */
 		void PaintToHdc( HDC hDC, bool bForceGdi = false );
 		/** A press of a key of the edge menu (0 to EDGE_KEY_COUNT - 1 from the left), as the click on the bezel in the cockpit. */

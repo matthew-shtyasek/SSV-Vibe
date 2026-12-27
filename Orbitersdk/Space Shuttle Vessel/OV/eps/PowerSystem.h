@@ -60,6 +60,8 @@ namespace eps
 						epsmodel::Eps& Model( void ) {return model;}
 		/** The power [W] that the consumer of that name takes now from its bus (0 when it is off or dropped out); for the tests. */
 		double ConsumerPower( const std::string& name ) const;
+		/** Number of low-voltage CNTL class-3 SM ALERT messages queued to a GPC so far. */
+		uint32_t CntlSmAlertPostCount( void ) const {return cntlSmAlertPosts;}
 	void SetCCTVMonitorDemand( unsigned int monitor, bool switchedOn, double brightness );
 		/** The bus (epsmodel::Node) that the consumer of that name is on now (-1: no consumer of that name); for the tests. */
 		int ConsumerBus( const std::string& name ) const;
@@ -90,7 +92,7 @@ namespace eps
 		 *  necessary to restore power to a failed main DC or AC bus and to essential electrical loads"). */
 		bool AnyEssentialBusPowered( void ) const {return BusPowered( epsmodel::N_ESS1BC ) || BusPowered( epsmodel::N_ESS2CA ) || BusPowered( epsmodel::N_ESS3AB );}
 		/** The master timing unit is powered by ESS 1BC (the cb MTU A) and by ESS 2CA (the cb MTU B): either of them keeps it (COM 2.6). */
-		bool MtuPowered( void ) const {return BusPowered( epsmodel::N_ESS1BC ) || BusPowered( epsmodel::N_ESS2CA );}
+		bool MtuPowered( void ) const {return (mtuCb[0].IsSet() && !essSupply[0].lost && BusPowered( epsmodel::N_ESS1BC )) || (mtuCb[1].IsSet() && !essSupply[1].lost && BusPowered( epsmodel::N_ESS2CA ));}
 		/** The electronics unit of a fuel cell (0-2) has power: its essential bus (ESS 1BC, 2CA, 3AB for the cells 1, 2, 3 [E]); without it the cell runs but cannot be started, stopped or read (COM 2.8). */
 		bool EcuPowered( int cell ) const {return BusPowered( epsmodel::N_ESS1BC + cell );}
 		/** A fuel cell (0-2) fails: epsmodel::FC_FAULT_H2PUMP (flooded in about 7 minutes) or epsmodel::FC_FAULT_COOLANT (overheated in 6 minutes). For the scenarios and the training. */
@@ -114,7 +116,7 @@ namespace eps
 
 	private:
 		enum LoadKind {LK_FIXED = 0, LK_APU, LK_MDM, LK_CIRC, LK_GPC, LK_ITEM, LK_PHASE, LK_FC_HEATER, LK_CCTV, LK_MMU, LK_IDP, LK_MDU, LK_GPS,
-			LK_MEC, LK_SRB, LK_ET, LK_RG, LK_COMM, LK_CNTLD};
+			LK_MEC, LK_SRB, LK_ET, LK_RG, LK_COMM, LK_CNTLD, LK_MTU, LK_ADC};
 
 		struct Consumer
 		{
@@ -164,6 +166,12 @@ namespace eps
 		discsignals::DiscInPort gpcHalt[5], gpcRun[5];// GPC MODE 1-5 of the panel O6: HALT, RUN (neither: STBY)
 		discsignals::DiscInPort idpSwitch[4];// the switches IDP/CRT POWER 1 to 4 (bundle C2_A12A1_A12A2_IDP, lines 1 to 4)
 		discsignals::DiscInPort mduBreaker[11];// the breakers of the MDUs (panel R14, bundle R14_MDU_CB, the line is the number of the MDU)
+		discsignals::DiscInPort mduKnobOff[11];// bezel POWER knob OFF of each MDU (bundle MDU_KNOB_OFF, line set = off)
+		discsignals::DiscInPort adcCb[2];// breakers of the ADC pair groups on R14 (bundle R14_ADC_CB: 0 = ADC 1A/2A MN A, 1 = ADC 1B/2B MN B)
+		discsignals::DiscInPort mtuCb[2];// breakers MTU A and MTU B on O13 (bundle MTU_CB lines 0 and 1)
+		uint32_t cntlSmAlertPosted = 0;// bitmask of control buses (0 to 8) whose low-voltage class 3 fault has been posted and not yet recovered
+		uint32_t cntlSmAlertPosts = 0;// number of low-voltage CNTL class-3 faults queued to a GPC (diagnostics and tests)
+		void UpdateCntlSmAlerts( void );
 		bool glassCockpit = false;// the flight has the glass cockpit (the loads of the displays are those of the IDPs and the MDUs)
 		discsignals::DiscInPort mmuPower[2];// the switches MMU 1 and MMU 2 (panels O14 and O15, bundle MMU_POWER)
 		discsignals::DiscInPort circPanel;// the panel A12 is there (without it every pump is on its own bus)

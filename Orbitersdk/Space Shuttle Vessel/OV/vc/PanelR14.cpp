@@ -3,6 +3,7 @@
 #include "../Atlantis.h"
 #include "../ParameterValues.h"
 #include "vc_defs.h"
+#include "../DisplayPower.h"
 #include "../meshres_vc_r14.h"
 
 
@@ -16,14 +17,18 @@ namespace vc
 	{
 		struct MDUBreaker {const char* name; UINT group; float u; int mdu;};
 		// by the texture of the panel (the labels of the row A): the position across the panel (u) of each breaker
+		// knob positions (u, v) from the 3D mesh groups CB_A..CB_I projected onto the click quadrilateral of R14:
+		// row A knobs have their centre at v = 0.3283 (span 0.3153..0.3413), at the u of each group below (verified against the labels of panelR14.dds)
 		const MDUBreaker MDU_BREAKER[7] = {
-			{"MN A MDU MFD 2", GRP_CB_B_R14_VC, 0.271f, MDUID_MFD2},
-			{"MN A MDU PLT 1", GRP_CB_C_R14_VC, 0.320f, MDUID_PLT1},
-			{"MN B MDU MFD 1", GRP_CB_E_R14_VC, 0.571f, MDUID_MFD1},
-			{"MN B MDU CDR 2", GRP_CB_F_R14_VC, 0.619f, MDUID_CDR2},
-			{"MN C MDU CDR 1", GRP_CB_G_R14_VC, 0.775f, MDUID_CDR1},
-			{"MN C MDU PLT 2", GRP_CB_H_R14_VC, 0.824f, MDUID_PLT2},
-			{"MN C MDU AFD 1", GRP_CB_I_R14_VC, 0.873f, MDUID_AFD1}};
+			{"MN A MDU MFD 2", GRP_CB_B_R14_VC, 0.2556f, MDUID_MFD2},
+			{"MN A MDU PLT 1", GRP_CB_C_R14_VC, 0.3070f, MDUID_PLT1},
+			{"MN B MDU MFD 1", GRP_CB_E_R14_VC, 0.5759f, MDUID_MFD1},
+			{"MN B MDU CDR 2", GRP_CB_F_R14_VC, 0.6273f, MDUID_CDR2},
+			{"MN C MDU CDR 1", GRP_CB_G_R14_VC, 0.7933f, MDUID_CDR1},
+			{"MN C MDU PLT 2", GRP_CB_H_R14_VC, 0.8448f, MDUID_PLT2},
+			{"MN C MDU AFD 1", GRP_CB_I_R14_VC, 0.8962f, MDUID_AFD1}};
+		const float ADC_BREAKER_U[2] = {0.2042f, 0.5245f};// CB_A (label ADC 1A/2A) and CB_D (label ADC 1B/2B)
+		const UINT ADC_BREAKER_GRP[2] = {GRP_CB_A_R14_VC, GRP_CB_D_R14_VC};
 	}
 
 	PanelR14::PanelR14( Atlantis* _sts ):AtlantisPanel( _sts, "R14" )
@@ -35,6 +40,10 @@ namespace vc
 			Add( pMDUBreaker[i] = new CircuitBreaker( _sts, MDU_BREAKER[i].name ) );
 			pMDUBreaker[i]->SetInitialPosition( true );
 		}
+		Add( pADCBreaker[0] = new CircuitBreaker( _sts, "MN A ADC 1A/2A" ) );
+		pADCBreaker[0]->SetInitialPosition( true );
+		Add( pADCBreaker[1] = new CircuitBreaker( _sts, "MN B ADC 1B/2B" ) );
+		pADCBreaker[1]->SetInitialPosition( true );
 
 		Add( pMNB_TV_A_CAMR_CAMR_PTU = new CircuitBreaker( _sts, "MNB TV A CAMR CAMR/PTU" ) );
 
@@ -97,14 +106,21 @@ namespace vc
 
 		AddAIDToMouseEventList( AID_R14 );
 
-		// the breakers of the MDUs: the groups CB_B to CB_I of the mesh are in the row A of the texture, in the columns of the labels MDU
-		constexpr float MDU_BREAKER_V_MIN = 0.3205f, MDU_BREAKER_V_MAX = 0.3645f, MDU_BREAKER_HALF_WIDTH = 0.0185f;
+		// the boxes cover the 3D knob footprint (v 0.3153..0.3413) with a small margin and do not overlap the neighbours (pitch ~0.051)
+		constexpr float MDU_BREAKER_V_MIN = 0.313f, MDU_BREAKER_V_MAX = 0.344f, MDU_BREAKER_HALF_WIDTH = 0.013f;
 		for (int i = 0; i < 7; i++)
 		{
 			pMDUBreaker[i]->SetInitialAnimState( 1.0f );
 			pMDUBreaker[i]->DefineGroup( MDU_BREAKER[i].group );
 			pMDUBreaker[i]->SetDirection( CB_PULL );
 			pMDUBreaker[i]->SetMouseRegion( AID_R14, MDU_BREAKER[i].u - MDU_BREAKER_HALF_WIDTH, MDU_BREAKER_V_MIN, MDU_BREAKER[i].u + MDU_BREAKER_HALF_WIDTH, MDU_BREAKER_V_MAX );
+		}
+		for (int i = 0; i < 2; i++)
+		{
+			pADCBreaker[i]->SetInitialAnimState( 1.0f );
+			pADCBreaker[i]->DefineGroup( ADC_BREAKER_GRP[i] );
+			pADCBreaker[i]->SetDirection( CB_PULL );
+			pADCBreaker[i]->SetMouseRegion( AID_R14, ADC_BREAKER_U[i] - MDU_BREAKER_HALF_WIDTH, MDU_BREAKER_V_MIN, ADC_BREAKER_U[i] + MDU_BREAKER_HALF_WIDTH, MDU_BREAKER_V_MAX );
 		}
 
 		pMNB_TV_A_CAMR_CAMR_PTU->SetInitialAnimState( 1.0f );
@@ -224,6 +240,11 @@ namespace vc
 		// the breakers of the MDUs: the line of the bundle is the number of the MDU (MDUID_...), the MDUs read it
 		DiscreteBundle* pMDUBundle = STS()->BundleManager()->CreateBundle( MDU_BREAKER_BUNDLE, 16 );
 		for (int i = 0; i < 7; i++) pMDUBreaker[i]->Connect( pMDUBundle, static_cast<unsigned short>(MDU_BREAKER[i].mdu) );
+
+		DiscreteBundle* pADCBundle = STS()->BundleManager()->CreateBundle( displaypower::ADC_BREAKER_BUNDLE, 16 );
+		pADCBundle->SetDiscrete( 0, 28.0f );
+		pADCBundle->SetDiscrete( 1, 28.0f );
+		for (int i = 0; i < 2; i++) pADCBreaker[i]->Connect( pADCBundle, static_cast<unsigned short>(i) );
 
 		DiscreteBundle* pBundle = STS()->BundleManager()->CreateBundle( "CAMERA_POWER", 16 );
 		pMNB_TV_A_CAMR_CAMR_PTU->Connect( pBundle, 0 );
