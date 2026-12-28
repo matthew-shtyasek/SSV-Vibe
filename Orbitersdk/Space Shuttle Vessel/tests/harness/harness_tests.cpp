@@ -3260,11 +3260,12 @@ static void test_gpc_fail_votes_light_the_cam_and_the_gpc_lamp( void )
 	CHECK( (hw->VotesAgainst( 4 ) == 0) && !lamp() );
 	for (int c = 1; c <= 5; c++) CHECK( !cam( 5, c ) && !cam( c, 5 ) );
 
-	// a GPC without power lights nothing (its hardware drives its column), but the votes are made; the GPC lamp stays off
+	// a GPC whose power is off: the live voters' off-diagonal white lights in its column DO light (their fail-vote output lines),
+	// while its own yellow diagonal and the F7 GPC lamp stay off until it is powered (COM 2.6 GPC failure indications)
 	s.GpcSwitches( 2, false, Shuttle::GPC_MODE_RUN );
 	s.Run( 1.0 );
 	CHECK( hw->Voted( 1, 2 ) );
-	CHECK( !cam( 1, 2 ) && !cam( 2, 2 ) && !lamp() );
+	CHECK( cam( 1, 2 ) && !cam( 2, 2 ) && !lamp() );
 	// the votes that a GPC made are forgotten at its OPS transition (the GNC computer, OPS 2 to 8)
 	s.gncGpc->SetMajorModeKB( 801, 1 );
 	s.Run( 1.0 );
@@ -3273,6 +3274,183 @@ static void test_gpc_fail_votes_light_the_cam_and_the_gpc_lamp( void )
 
 // the load of an overlay takes time (DPS Workbook 3.1.8: up to 70 s with tape MMUs; JSC-12770 4.2.9: less than 15 s without errors, up to 75 s with errors; the SSMMs a few seconds): the
 // computer is in OPS 0 (GPC MEMORY) during the load, refuses a second request, and the time has the dispersion of the seed; the transitions that do not need an overlay are at once
+// stopping the active common-set GPC 4 (direct RUN -> HALT) lights the CAM white votes and yellow diagonal, the F7 GPC lamp and a visible
+// class-2 "GPC 4 *" message; with GPC 4 powered OFF its column of white votes from the live GPCs still lights
+static void test_gpc4_stop_lights_cam_gpc_lamp_and_message( void )
+{
+	Shuttle s;
+	PoweredVessel( s );
+	dps::GPCHardware* hw = s.gpcHardware();
+	auto cam = [&]( int row, int column ) {
+		const int i = ((row - 1) * 5) + (column - 1);
+		return (i < 16) ? (s.Get( "ADU_A", static_cast<unsigned short>(i) ) > 2.5f) : (s.Get( "ADU_B", static_cast<unsigned short>(i - 16) ) > 2.5f);
+	};
+	auto lamp = [&]() { return s.Get( "CW_ANNUNCIATOR_A", 13 ) > 2.5f; };
+	auto clearLines = [&]( dps::SimpleGPCSystem* g ) {
+		g->WriteCOMPOOL_IS( SCP_MSGRESET_KEY, 1 );
+		s.Run( 0.5 );
+		g->WriteCOMPOOL_IS( SCP_MSGRESET_KEY, 0 );
+		s.Run( 0.5 );
+	};
+	clearLines( s.gncGpc );
+	clearLines( s.smGpc );
+	CHECK( !lamp() );
+
+	// direct RUN -> HALT of GPC 4 without the STBY pause: 3 fail votes from 1, 2, 3, diagonal, off-diagonals, F7 GPC lamp and class-2 messages
+	s.GpcSwitches( 4, true, Shuttle::GPC_MODE_HALT );
+	s.Run( 1.0 );
+	CHECK( hw->VotesAgainst( 4 ) == 3 );
+	CHECK( hw->DiagonalLit( 4 ) );
+	CHECK( cam( 4, 4 ) && cam( 1, 4 ) && cam( 2, 4 ) && cam( 3, 4 ) );
+	CHECK( !cam( 4, 1 ) && !cam( 4, 2 ) );// its outgoing votes are inhibited by the self-fail
+	CHECK( lamp() );
+	// the message that IDP software actually prints on the CRT fault line (GetFaultMsg), not only the history list
+	char msgG[64] = {0}, msgS[64] = {0};
+	bool flashG = false, flashS = false;
+	s.gncGpc->GetFaultMsg( msgG, flashG, 1 );
+	s.smGpc->GetFaultMsg( msgS, flashS, 1 );
+	CHECK( (strstr( msgG, "GPC 4" ) != NULL) && (strchr( msgG, '*' ) != NULL) );
+	CHECK( (strstr( msgS, "GPC 4" ) != NULL) && (strchr( msgS, '*' ) != NULL) );
+	// orderly STBY then RUN restart of GPC 4 clears its votes and lamps
+	s.GpcSwitches( 4, true, Shuttle::GPC_MODE_STBY );
+	s.Run( 1.0 );
+	s.GpcSwitches( 4, true, Shuttle::GPC_MODE_RUN );
+	s.Run( 1.0 );
+	CHECK( hw->VotesAgainst( 4 ) == 0 && !cam( 4, 4 ) && !lamp() );
+
+	// GPC POWER 4 OFF from RUN: off-diagonal white lights from live GPCs 1, 2, 3 stay lit, diagonal dark
+	s.GpcSwitches( 4, false, Shuttle::GPC_MODE_RUN );
+	s.Run( 1.0 );
+	CHECK( !hw->Powered( 4 ) );
+	CHECK( cam( 1, 4 ) && cam( 2, 4 ) && cam( 3, 4 ) && !cam( 4, 4 ) );
+}
+
+// memory is retained through HALT (and HALT sleep): STBY/RUN from HALT restarts without IPL and without any MMU;
+// only loss of power (or explicit IPL button) wipes volatile memory
+static void test_gpc_halt_keeps_memory_and_needs_no_ipl( void )
+{
+	Shuttle s;
+	PoweredVessel( s );
+	dps::GPCHardware* hw = s.gpcHardware();
+	// both MMUs off: an IPL from the MMU could not complete if HALT forced one
+	s.Set( "MMU_POWER", 0, false );
+	s.Set( "MMU_POWER", 1, false );
+	s.Run( 0.5 );
+	CHECK( !hw->MMUReady( 1 ) && !hw->MMUReady( 2 ) );
+	const unsigned int memBefore = static_cast<unsigned int>(hw->GetMemory( 3 ));
+	CHECK( memBefore == static_cast<unsigned int>(dps::GPCHardware::Memory::SYSTEM) );
+
+	// orderly RUN -> STBY (>3 s) -> HALT
+	s.GpcSwitches( 3, true, Shuttle::GPC_MODE_STBY );
+	s.Run( 4.0 );
+	s.GpcSwitches( 3, true, Shuttle::GPC_MODE_HALT );
+	s.Run( 2.0 );
+	CHECK( !hw->Running( 3 ) && (hw->GetMemory( 3 ) == dps::GPCHardware::Memory::SYSTEM) );
+	CHECK( hw->GetPhase( 3 ) == dps::GPCHardware::Phase::HARDWARE );// not IPL_BOOT or IPL_LOCKED
+	CHECK( hw->VotesAgainst( 3 ) == 0 );// orderly HALT is not a failure vote
+
+	// HALT -> STBY -> RUN without MMU and without IPL button
+	s.GpcSwitches( 3, true, Shuttle::GPC_MODE_STBY );
+	s.Run( 2.0 );
+	s.GpcSwitches( 3, true, Shuttle::GPC_MODE_RUN );
+	s.Run( 1.0 );
+	CHECK( hw->Running( 3 ) && (hw->GetMemory( 3 ) == dps::GPCHardware::Memory::SYSTEM) );
+
+	// HALT for 4.5 min into sleep mode, then direct HALT -> RUN: still runs from retained memory without IPL
+	s.GpcSwitches( 3, true, Shuttle::GPC_MODE_HALT );
+	s.Run( dps::GPCHardware::SLEEP_DELAY_S + 5.0 );
+	CHECK( hw->Sleeping( 3 ) && (hw->GetMemory( 3 ) == dps::GPCHardware::Memory::SYSTEM) );
+	s.GpcSwitches( 3, true, Shuttle::GPC_MODE_RUN );
+	s.Run( 1.0 );
+	CHECK( hw->Running( 3 ) && !hw->Sleeping( 3 ) && (hw->GetMemory( 3 ) == dps::GPCHardware::Memory::SYSTEM) );
+
+	// contrast: losing power wipes the volatile memory to EMPTY even with the mode switch back to RUN
+	s.GpcSwitches( 3, false, Shuttle::GPC_MODE_RUN );
+	s.Run( 1.0 );
+	s.GpcSwitches( 3, true, Shuttle::GPC_MODE_RUN );
+	s.Run( 1.0 );
+	CHECK( hw->GetMemory( 3 ) == dps::GPCHardware::Memory::EMPTY && !hw->Running( 3 ) );
+	s.Set( "MMU_POWER", 0, true );
+	s.Set( "MMU_POWER", 1, true );
+}
+
+// a GPC in HALT keeps its resident MM in the scenario (SimpleGPCSystem MM parse restores SCP_MM directly, also without stepping);
+// MMU data bus failures block IPL/availability and round-trip, and IDP display bus failures round-trip and show X
+static void test_mmu_and_crt_bus_faults_and_mm_roundtrip( void )
+{
+	Shuttle s;
+	PoweredVessel( s );
+	dps::GPCHardware* hw = s.gpcHardware();
+	CHECK( s.gncGpc->GetMajorMode() == 201 );
+	s.GpcSwitches( 1, true, Shuttle::GPC_MODE_HALT );
+	s.Run( 1.0 );
+	CHECK( !s.gncGpc->Alive() && (s.gncGpc->GetMajorMode() == 201) );// resident MM kept while HALT
+	CHECK( hw->GetMemory( 1 ) == dps::GPCHardware::Memory::SYSTEM );
+	const std::string savedMm = SaveScenario( s );
+	Shuttle b;
+	b.AddVessel();
+	LoadScenario( b, savedMm );
+	CHECK( b.gncGpc->GetMajorMode() == 201 );// was 0 before fix: SetMajorMode only set SCP_NEW_MM
+	CHECK( b.gpcHardware()->GetMemory( 1 ) == dps::GPCHardware::Memory::SYSTEM );
+	CHECK( SaveScenario( b ).find( "MM 201" ) != std::string::npos );
+	s.GpcSwitches( 1, true, Shuttle::GPC_MODE_RUN );
+	s.Run( 1.0 );
+
+	// MMU 1 data bus failure makes MMU 1 unavailable and locks an IPL on it in IPL phase
+	CHECK( hw->MMUReady( 1 ) );
+	hw->SetMMUDataBusFailed( 1, true );
+	CHECK( !hw->MMUReady( 1 ) && hw->MMUDataBusFailed( 1 ) && hw->MMUReady( 2 ) );
+	CHECK( !s.gncGpc->MMUAvailable( 1 ) );
+	// IPL of GPC 3 with only MMU 1 selected on IPL SOURCE and its data bus failed: IPL LOCKED, bootstrap cannot start
+	s.Set( "O6_IPL", 0, true );// MMU 1 selected on IPL SOURCE (line 0)
+	s.Set( "O6_IPL", 1, false );
+	s.GpcSwitches( 3, true, Shuttle::GPC_MODE_HALT );
+	s.Run( 1.0 );
+	s.Set( "O6_GPC3", 3, true );
+	s.Run( 0.5 );
+	s.Set( "O6_GPC3", 3, false );
+	s.Run( 2.0 );
+	CHECK( hw->GetPhase( 3 ) == dps::GPCHardware::Phase::IPL_LOCKED );
+	CHECK( hw->GetMemory( 3 ) == dps::GPCHardware::Memory::EMPTY );// microcode erased loader, cannot load from MMU with failed data bus
+	const std::string savedBus = SaveScenario( s );
+	CHECK( savedBus.find( "MMU_DBUS 1" ) != std::string::npos );
+	CHECK( savedBus.find( "CRTBUS_FAIL" ) == std::string::npos );
+
+	// IDP 2 display bus failure flag + persistence
+	s.wiring.idp[1]->SetDisplayBusFailed( true );
+	const std::string savedBoth = SaveScenario( s );
+	CHECK( savedBoth.find( "CRTBUS_FAIL 1" ) != std::string::npos );
+	Shuttle c;
+	c.AddVessel();
+	LoadScenario( c, savedBoth );
+	CHECK( c.gpcHardware()->MMUDataBusFailed( 1 ) && !c.gpcHardware()->MMUDataBusFailed( 2 ) );
+	CHECK( c.wiring.idp[1]->DisplayBusFailed() && !c.wiring.idp[0]->DisplayBusFailed() );
+	CHECK( SaveScenario( c ).find( "CRTBUS_FAIL 1" ) != std::string::npos );
+
+	// loading resident MMs that initialize state in OnMajorModeChange (MM 303 OMS burn, MM 102 ascent DAP) before Realize() must not
+	// dereference software pointers that are only bound in Realize(); callbacks run at first OnPreStep after Realize()
+	for (int mm : {303, 102})
+	{
+		std::string txt = savedMm;
+		const std::string from = "\nMM 201\r\n";
+		size_t pos = txt.find( from );
+		if (pos != std::string::npos) txt.replace( pos, from.size(), "\nMM " + std::to_string( mm ) + "\r\n" );
+		else
+		{
+			const std::string fromLf = "\nMM 201\n";
+			pos = txt.find( fromLf );
+			if (pos != std::string::npos) txt.replace( pos, fromLf.size(), "\nMM " + std::to_string( mm ) + "\n" );
+		}
+		Shuttle m;
+		m.AddVessel();
+		LoadScenario( m, txt );// before Realize(): no software callbacks here
+		m.Realize();
+		m.GpcSwitches( 1, true, Shuttle::GPC_MODE_RUN );
+		m.Run( 0.2 );
+		CHECK( m.gncGpc->GetMajorMode() == mm );
+	}
+}
+
 static void test_overlay_load_takes_its_time( void )
 {
 	constexpr unsigned short ANY_CRT = 1;
@@ -7708,6 +7886,9 @@ static const TestCase TESTS[] = {
 		{"gpc_mode_switch_sleep_and_output", test_gpc_mode_switch_sleep_and_output},
 		{"gpc_needs_the_essential_buses", test_gpc_needs_the_essential_buses},
 		{"gpc_fail_votes_light_the_cam_and_the_gpc_lamp", test_gpc_fail_votes_light_the_cam_and_the_gpc_lamp},
+		{"gpc4_stop_lights_cam_gpc_lamp_and_message", test_gpc4_stop_lights_cam_gpc_lamp_and_message},
+		{"gpc_halt_keeps_memory_and_needs_no_ipl", test_gpc_halt_keeps_memory_and_needs_no_ipl},
+		{"mmu_and_crt_bus_faults_and_mm_roundtrip", test_mmu_and_crt_bus_faults_and_mm_roundtrip},
 		{"overlay_load_takes_its_time", test_overlay_load_takes_its_time},
 		{"idp_needs_its_switch_and_its_main_bus", test_idp_needs_its_switch_and_its_main_bus},
 		{"mmu_has_its_switch", test_mmu_has_its_switch},

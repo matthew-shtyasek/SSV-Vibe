@@ -78,8 +78,11 @@ namespace dps
 			bool DiagonalLit( int unit ) const;
 			/** The unit forgets the votes that it made (at the OPS transitions of the GNC computers in which it takes part, DPS Workbook 3.2.4.1). */
 			void ResetVotes( int voter );
-			/** @param mmu 1 or 2 @return true if the MMU has its power: its switch (panels O14 and O15) is on and its main bus (A for MMU 1, B for MMU 2) has its voltage */
+			/** @param mmu 1 or 2 @return true if the MMU has its power (switch on panels O14/O15 on and main bus A/B alive) and its data bus to the GPCs is not failed */
 			bool MMUReady( int mmu ) const;
+			/** Injects or clears an MMU 1/2 data bus failure (GPC <-> MMU bus; switch and power unchanged). */
+			void SetMMUDataBusFailed( int mmu, bool failed );
+			bool MMUDataBusFailed( int mmu ) const;
 			/** @param mmu 1 or 2 @return true if the switch IPL SOURCE (panel O6) selects the MMU: it is reserved for an IPL */
 			bool IPLSourceSelects( int mmu ) const;
 
@@ -117,6 +120,7 @@ namespace dps
 			DiscInPort iplSource[2];// IPL SOURCE: MMU 1, MMU 2
 			bool initialized = false;
 			bool restored[UNIT_COUNT] = {false, false, false, false, false};
+			bool mmuBusFailed[2] = {false, false};// MMU 1 and MMU 2 data bus failures (MMU_DBUS scenario mask)
 
 			Mode ModeOf( const Unit& u ) const;
 			bool HasPower( const Unit& u ) const;

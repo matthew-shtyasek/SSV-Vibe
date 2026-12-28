@@ -69,7 +69,19 @@ namespace dps
 	bool GPCHardware::MMUReady( int mmu ) const
 	{
 		if ((mmu < 1) || (mmu > 2)) return false;
-		return mmuSwitch[mmu - 1].IsSet() && !lost[mmu - 1].IsSet();
+		return mmuSwitch[mmu - 1].IsSet() && !lost[mmu - 1].IsSet() && !mmuBusFailed[mmu - 1];
+	}
+
+	void GPCHardware::SetMMUDataBusFailed( int mmu, bool failed )
+	{
+		if ((mmu < 1) || (mmu > 2)) return;
+		mmuBusFailed[mmu - 1] = failed;
+	}
+
+	bool GPCHardware::MMUDataBusFailed( int mmu ) const
+	{
+		if ((mmu < 1) || (mmu > 2)) return false;
+		return mmuBusFailed[mmu - 1];
 	}
 
 	bool GPCHardware::IPLSourceSelects( int mmu ) const
@@ -247,7 +259,8 @@ namespace dps
 		// the unit with two or more votes against it lights its own light and resets the votes that it had made (DPS Workbook, 3.2.4.1)
 		for (int u = 0; u < PASS_UNITS; u++)
 			if (DiagonalLit( u + 1 )) ResetVotes( u + 1 );
-		// the lights: the column of the unit that is voted against is driven by its hardware, the row by the hardware of the voter: a unit without power lights nothing
+		// off-diagonal lights are the fail-vote output lines of the voting GPCs (driven while the voter r has power; COM 2.6: "if GPC 2 sends out a
+		// failure vote against GPC 3, the second white light in the third column is illuminated"); yellow diagonals are self-fail and need target power
 		bool anyDiagonal = false;
 		for (int r = 0; r < UNIT_COUNT; r++)
 			for (int c = 0; c < UNIT_COUNT; c++)
@@ -256,7 +269,7 @@ namespace dps
 				if ((r < PASS_UNITS) && (c < PASS_UNITS))
 				{
 					if (r == c) on = DiagonalLit( c + 1 );
-					else on = vote[r][c] && unit[r].powered && unit[c].powered;
+					else on = vote[r][c] && unit[r].powered;
 				}
 				if (on) camLight[(r * UNIT_COUNT) + c].SetLine();
 				else camLight[(r * UNIT_COUNT) + c].ResetLine();
@@ -347,6 +360,14 @@ namespace dps
 	bool GPCHardware::OnParseLine( const char* line )
 	{
 		// UNITn memory phase timer haltTime handover powered
+		if (!_strnicmp( line, "MMU_DBUS", 8 ))
+		{
+			unsigned int mask = 0;
+			if (sscanf_s( line + 8, "%u", &mask ) != 1) return false;
+			mmuBusFailed[0] = (mask & 1u) != 0;
+			mmuBusFailed[1] = (mask & 2u) != 0;
+			return true;
+		}
 		if (!_strnicmp( line, "VOTES", 5 ))
 		{
 			// the votes of the CAM as a mask: bit 4 * voter + target
@@ -381,6 +402,8 @@ namespace dps
 			for (int t = 0; t < PASS_UNITS; t++)
 				if (vote[v][t]) mask |= 1u << ((4 * v) + t);
 		if (mask != 0) oapiWriteScenario_int( scn, "VOTES", static_cast<int>(mask) );
+		unsigned int mmuMask = (mmuBusFailed[0] ? 1u : 0u) | (mmuBusFailed[1] ? 2u : 0u);
+		if (mmuMask != 0) oapiWriteScenario_int( scn, "MMU_DBUS", static_cast<int>(mmuMask) );
 		for (int g = 0; g < UNIT_COUNT; g++)
 		{
 			if (!initialized && !restored[g]) continue;// before the first step the switches have not been read: nothing to say

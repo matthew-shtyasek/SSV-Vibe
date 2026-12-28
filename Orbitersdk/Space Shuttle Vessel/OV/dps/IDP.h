@@ -145,6 +145,7 @@ namespace dps
 		DiscInPort Power;// the switch IDP/CRT POWER (panels C2 and A12A2)
 		DiscInPort mainLost;// the supply of the main bus of the IDP is lost (EPS_MAIN_LOST; not set = supplied)
 		bool wasPowered = true;
+		bool displayBusFailed = false;// CRT display bus failure on the link from this IDP to its displays
 		DiscInPort KeybSelectA;// Left IDP/CRT Sel
 		DiscInPort KeybSelectB;// Right IDP/CRT Sel
 		DiscInPort MajorFuncGNC;
@@ -191,6 +192,9 @@ namespace dps
 		/** @return true if the IDP has power: its switch IDP/CRT POWER is on and its main bus has its voltage (IDP 1: main A, 2: B, 3 and 4: C; DPS Workbook USA005350, 2.5.2). Without power it
 		 * takes no keyboard entries and its CRT is dark; the software of the IDP is in its memory that keeps it (3.7.1), the displays and the scratch pad start again when the power returns. */
 		bool IsPowered( void ) const;
+		/** CRT display bus failure injection (link IDP -> displays): OnPaint shows the X cross; power and keyboard selection unchanged. */
+		void SetDisplayBusFailed( bool failed ) {displayBusFailed = failed;}
+		bool DisplayBusFailed( void ) const {return displayBusFailed;}
 		unsigned short GetIDPID() const;
 		unsigned short GetSpec() const;
 		unsigned short GetDisp() const;

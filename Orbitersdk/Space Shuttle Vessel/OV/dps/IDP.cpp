@@ -305,11 +305,19 @@ namespace dps {
 	{
 		oapiWriteScenario_int( scn, "SPEC", usSPEC );
 		oapiWriteScenario_int( scn, "DISP", usDISP );
+		if (displayBusFailed) oapiWriteScenario_int( scn, "CRTBUS_FAIL", 1 );
 	}
 
 	bool IDP::OnParseLine( const char* line )
 	{
-		if (!_strnicmp( line, "SPEC", 4 ) )
+		if (!_strnicmp( line, "CRTBUS_FAIL", 11 ) )
+		{
+			int v = 0;
+			if (sscanf_s( line + 11, "%d", &v ) != 1) return false;
+			displayBusFailed = (v != 0);
+			return true;
+		}
+		else if (!_strnicmp( line, "SPEC", 4 ) )
 		{
 			sscanf_s( line + 4, "%hu", &usSPEC );
 			return true;
@@ -614,9 +622,9 @@ namespace dps {
 
 	bool IDP::OnPaint( vc::MDU* pMDU )
 	{
-		if (!GetGPC()->Alive())
+		if (!GetGPC()->Alive() || displayBusFailed)
 		{
-			// the computer that drives the CRT does not process software (no power, HALT, no software): the CRT shows the big X (DPS Workbook, 3.2.3)
+			// no live GPC software, or the CRT display data bus failed: the CRT shows the big X (DPS Workbook, 3.2.3)
 			constexpr int SCREEN_COLUMNS = 51;
 			constexpr int SCREEN_ROWS = 26;
 			for (int row = 0; row < SCREEN_ROWS; row++)

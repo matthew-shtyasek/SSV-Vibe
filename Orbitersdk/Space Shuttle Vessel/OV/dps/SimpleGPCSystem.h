@@ -137,6 +137,8 @@ private:
 
 	/** The unit starts the processing in OPS 0 (after an IPL, or after STBY or HALT): the software begins again in OPS 0 with no commfaults, the ports of its strings are primary again. */
 	void RestartInOPS0( void );
+	/** Builds the active software list of a resident major mode without starting a transition (scenario load). */
+	void SetActiveSoftwareForMM( unsigned int mm );
 	/** Another unit of the common set has left it without an orderly STBY (power lost, RUN directly to HALT): this computer votes it out: class 2 "GPC X * Y" and the master alarm. */
 	void VoteOnPartner( void );
 	void AnnounceUnitVote( int other );

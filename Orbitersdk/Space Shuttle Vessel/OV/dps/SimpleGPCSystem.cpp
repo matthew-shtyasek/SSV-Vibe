@@ -866,12 +866,7 @@ void SimpleGPCSystem::OnPreStep(double simt, double simdt, double mjd)
 	// if major mode changed sometime in the last timestep, update major mode
 	if (ReadCOMPOOL_IS( SCP_NEW_MM ) != static_cast<unsigned short>(-1))
 	{
-		vActiveSoftware.clear();
-		for (unsigned int i = 0; i < vSoftware.size(); i++)
-		{
-			if (vSoftware[i]->OnMajorModeChange( ReadCOMPOOL_IS( SCP_NEW_MM ) ))
-				vActiveSoftware.push_back( vSoftware[i] );
-		}
+		SetActiveSoftwareForMM( ReadCOMPOOL_IS( SCP_NEW_MM ) );
 
 		// the initialization of GNC OPS 1 sets the mask of the IPL source discretes (DPS Dictionary, SPEC 1 (10))
 		if (GNC && ((ReadCOMPOOL_IS( SCP_NEW_MM ) / 100) == 1)) iplSourceMasked = true;
@@ -948,9 +943,15 @@ bool SimpleGPCSystem::OnReadState(FILEHANDLE scn)
 					// SimpleCOMPOOL vals
 					if (!_strnicmp( pszKey, "MM", 2 ))
 					{
+						// restore the resident MM immediately (also in STBY/HALT where OnPreStep returns before applying SCP_NEW_MM),
+						// and schedule its activation via SetMajorMode for the first RUN step. Active software callbacks must run only
+						// in OnPreStep AFTER software Realize() and with the old SCP_MM visible (SimpleGPCSoftware OnMajorModeChange contract).
 						unsigned int tmp = 0;
-						sscanf_s( line, "%u", &tmp );
-						SetMajorMode( tmp );
+						if (sscanf_s( line, "%u", &tmp ) == 1)
+						{
+							WriteCOMPOOL_IS( SCP_MM, static_cast<unsigned short>(tmp) );
+							SetMajorMode( static_cast<unsigned short>(tmp) );
+						}
 					}
 					else if (!_strnicmp( pszKey, "SM_TONE_DURATION", 16 ))
 					{
@@ -1388,6 +1389,11 @@ bool SimpleGPCSystem::OnReadState(FILEHANDLE scn)
 							overlayTime = left;
 						}
 					}
+					else if (!_strnicmp( pszKey, "OVERLAY_COUNT", 13 ))
+					{
+						unsigned int tmp = 0;
+						if (sscanf_s( line, "%u", &tmp ) == 1) overlayCount = tmp;
+					}
 					else if (!_strnicmp( pszKey, "UTIL_OVERLAY_SOURCE", 20 ))
 					{
 						unsigned int tmp = 0;
@@ -1700,6 +1706,7 @@ void SimpleGPCSystem::OnSaveState(FILEHANDLE scn) const
 		}
 		if (!iplSourceMasked) oapiWriteScenario_int( scn, "UTIL_IPL_MASK", 0 );
 	}
+	if (overlayCount != 0) oapiWriteScenario_int( scn, "OVERLAY_COUNT", static_cast<int>(overlayCount) );
 
 	{
 		// the states of the data buses (only when they are not the nominal ones: the scenarios stay as they are); before the first step the ones that the scenario had
@@ -1791,6 +1798,16 @@ void SimpleGPCSystem::ResetPortFaults( unsigned int unit )
 		const unsigned int mask = dps::COMMFAULT_PF1 | dps::COMMFAULT_PF2;
 		WriteCOMPOOL_ID( SCP_COMMFAULT_WORD_2, ReadCOMPOOL_ID( SCP_COMMFAULT_WORD_2 ) & ~mask );
 		WriteCOMPOOL_ID( SCP_COMMFAULT_WORD_COUNTER_2, ReadCOMPOOL_ID( SCP_COMMFAULT_WORD_COUNTER_2 ) & ~(mask | (mask << dps::COMMFAULT_OUTPUT_LATCH_SHIFT)) );
+	}
+}
+
+void SimpleGPCSystem::SetActiveSoftwareForMM( unsigned int mm )
+{
+	vActiveSoftware.clear();
+	for (unsigned int i = 0; i < vSoftware.size(); i++)
+	{
+		if (vSoftware[i]->OnMajorModeChange( mm ))
+			vActiveSoftware.push_back( vSoftware[i] );
 	}
 }
 
