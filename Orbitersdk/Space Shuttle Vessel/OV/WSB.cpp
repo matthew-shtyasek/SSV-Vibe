@@ -8,6 +8,7 @@ Date         Developer
 #include "WSB.h"
 #include "dps/SimpleGPCSystem.h"
 #include "APU.h"
+#include "eps/PowerSystem.h"
 #include "Atlantis.h"
 #include "SSVOptions.h"
 #include <ctime>
@@ -21,8 +22,6 @@ namespace
 	constexpr double RUNNING_HYD = 150.0;
 	constexpr double LEAK_N2 = 1.0 / 900.0;// [1/s] leak of nitrogen of the failure (the tank is empty in 15 minutes)
 	constexpr double LEAK_HYD = 1.0 / 900.0;// [1/s] leak of the reservoir of the failure (empty in 15 minutes)
-
-	int gpcCircOwner = 0;// system of the circulation pump that runs in GPC (0 = none): the software starts only one at a time
 
 	const char* const FAILURE_NAMES[WSB::FAILURE_COUNT] = {"FailCtrlA", "FailCtrlB", "IceHyd", "IceOil", "N2Leak", "HydLeak"};
 }
@@ -202,10 +201,6 @@ void WSB::OnPreStep(double simt, double simdt, double mjd)
 			left -= dt;
 		}
 
-		// the pump that runs in GPC has the priority until it stops
-		if (th.circ && in.circGpc && !in.circOn) gpcCircOwner = usID;
-		else if (gpcCircOwner == usID) gpcCircOwner = 0;
-
 		// random failures (option): the dice are thrown at random intervals, a different one for each boiler
 		const double rate = STS()->GetOptions()->HydraulicFailureRate();
 		if (rate <= 0.0) nextRoll = -1.0;
@@ -225,6 +220,17 @@ void WSB::OnPreStep(double simt, double simdt, double mjd)
 		hydCautionPrev = hydCaution;
 		oilCautionPrev = oilCaution;
 		seizedPrev = th.seized;
+	}
+
+	// thermal pump that runs in GPC has the priority slot until it stops (per-vessel state in PowerSystem, never process-global);
+	// a pump running ONLY for accumulator repressurization does not take the thermal slot; an existing owner keeps its slot.
+	// Runs regardless of the boiler thermal option, because the GPC pump program itself always runs (StepPump).
+	{
+		eps::PowerSystem* psOwner = STS()->GetPowerSystem();
+		int owner = (psOwner != NULL) ? psOwner->GpcCircOwner() : fallbackCircOwner;
+		if (th.circ && in.circGpc && !in.circOn && (!th.accMode || (owner == usID))) owner = usID;
+		else if (owner == usID) owner = 0;
+		if (psOwner != NULL) psOwner->SetGpcCircOwner( owner ); else fallbackCircOwner = owner;
 	}
 
 	// outputs
@@ -270,7 +276,9 @@ hydmodel::Input WSB::BuildHydInput( void )
 	in.circGpc = CircGpc.IsSet() && smAlive;
 	in.circPower = circPower;
 	in.circFactor = circFactor;
-	in.circAllowed = (gpcCircOwner == 0) || (gpcCircOwner == usID);
+	eps::PowerSystem* psOwn = STS()->GetPowerSystem();
+	const int ownerId = (psOwn != NULL) ? psOwn->GpcCircOwner() : fallbackCircOwner;
+	in.circAllowed = (ownerId == 0) || (ownerId == usID);
 	in.circMaxRun = (usID == 1) ? hydmodel::CIRC_MAX_RUN_SYS1 : hydmodel::CIRC_MAX_RUN;
 	APU* apu = STS()->GetAPU( usID );
 	in.mainPress = (apu != NULL) ? apu->GetHydraulicPressure() : 0.0;

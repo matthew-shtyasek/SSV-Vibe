@@ -1668,14 +1668,14 @@ void Atlantis::clbkPreStep( double simt, double simdt, double mjd )
 			}
 		}
 		else stepProfiler.ResetFrame();
-		// All 11 MFD slots belong to the 11 MDUs: keep them on the SSV "CRT" mode even after scenario BEGIN_MFD state is applied by Orbiter
-		// (some scenarios only set MODE CRT on one or two slots, leaving the others in default Orbiter MFD modes).
-		if (mfdID > 0)
-		{
-			for (int i = 0; i < 11; i++)
-				if ((mdus[i] != NULL) && (oapiGetMFDMode( i ) != mfdID)) oapiOpenMFD( mfdID, i );
-		}
 		if (firstStep) {
+			// Reconcile once on startup after Orbiter applied scenario BEGIN_MFD (some scenarios only set MODE CRT on 1-2 slots).
+			// Never force MFD modes continuously: afterwards the crew/plugins may freely open Checklist MFD, FDO, Settings or built-in MFDs.
+			if (mfdID > 0)
+			{
+				for (int i = 0; i < 11; i++)
+					if ((mdus[i] != NULL) && (oapiGetMFDMode( i ) != mfdID)) oapiOpenMFD( mfdID, i );
+			}
 			UpdateMassAndCoG();// update visual before simulation starts
 
 			if (status == STATE_PRELAUNCH)

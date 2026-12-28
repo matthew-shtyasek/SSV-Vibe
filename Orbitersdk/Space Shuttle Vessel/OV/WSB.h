@@ -153,6 +153,7 @@ private:
 	// bundle HYD_CIRCn: 0 HYD CIRC PUMP in ON (in), 1 in GPC (in), 2 the pump runs (out)
 	DiscInPort CircOn, CircGpc;
 	bool circPower = true;
+	int fallbackCircOwner = 0;// local fallback thermal owner only when the vehicle has no PowerSystem instance (isolated model stand)
 	bool lineHeaters = false;
 	double circFactor = 1.0;
 	DiscOutPort CircRunning;

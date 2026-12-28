@@ -112,11 +112,15 @@ namespace eps
 		int PriPlSource( void ) const {return model.PriPlSource();}
 		bool PriPlContactorClosed( int k ) const {return model.PriPlContactorClosed( k );}
 		int PriPlClosedMask( void ) const {return model.PriPlClosedMask();}
+		/** Per-vessel thermal GPC circulation pump priority owner (0 = none, 1..3 = pump number). Instance state, never process-global. */
+		int GpcCircOwner( void ) const {return gpcCircOwner;}
+		void SetGpcCircOwner( int o ) {gpcCircOwner = o;}
 		/** Switchable NASA powerdown groups A (0), B (1), C (2) (Willsey & Bailey NTRS 20110000783: B and C only after A, C independent of B). */
 		bool PowerdownGroup( int group ) const {return (group >= 0) && (group < 3) && (((pdGroups >> group) & 1) != 0);}
 		void SetPowerdownGroup( int group, bool on );
 
 	private:
+		int gpcCircOwner = 0;// per-vessel SM GPC thermal circulation priority owner
 		enum LoadKind {LK_FIXED = 0, LK_APU, LK_MDM, LK_CIRC, LK_GPC, LK_ITEM, LK_PHASE, LK_FC_HEATER, LK_CCTV, LK_MMU, LK_IDP, LK_MDU, LK_GPS,
 			LK_MEC, LK_SRB, LK_ET, LK_RG, LK_COMM, LK_CNTLD, LK_MTU, LK_ADC};
 

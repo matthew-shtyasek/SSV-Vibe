@@ -962,7 +962,32 @@ static void test_acc2_pri_pl_impulse_backdoor_and_save( void )
 	r.Realize();
 	r.Run( 3.0 );// switch lines not pressed (all zero): latched positions survive on reloaded vessel
 	CHECK( er->PriPlContactorClosed( 1 ) && er->PriPlContactorClosed( 2 ) );
+
+	// review invariant: pressing another PRI PL switch or releasing its spring does NOT clear MNB trip or accumulated heat
+	Shuttle p2;
+	p2.AddSystems();
+	eps::PowerSystem* ep2 = p2.AddEPS();
+	p2.Realize();
+	for ( int k = 0; k < 3; k++ ) { EpsSwitch( p2, epslines::SW_ESS_FC + k, true ); EpsSwitch( p2, epslines::SW_ESS_MN + k, true ); }
+	p2.Run( 3.0 );
+	auto pls = [&]( int line ) { EpsSwitch( p2, line, true ); p2.Run( 0.3 ); EpsSwitch( p2, line, false ); p2.Run( 0.3 ); };
+	pls( epslines::SW_PL_PRI_MNB );
+	ep2->Model().plLoadW[epsmodel::PL_PRI] = 9500.0;
+	for ( double t = 0.0; ( t < 60.0 ) && ep2->PriPlContactorClosed( 1 ); t += 1.0 ) p2.Run( 1.0 );
+	CHECK( !ep2->PriPlContactorClosed( 1 ) );// MNB tripped open
+	ep2->Model().plLoadW[epsmodel::PL_PRI] = 0.0;
+	p2.Run( 2.0 );
+	// operate FC3 and MNC switches and release MNB spring while tripped (without OFF command on MNB)
+	pls( epslines::SW_PL_PRI_FC3 );
+	pls( epslines::SW_PL_PRI_FC3_OFF );
+	p2.Run( 3.0 );
+	CHECK( !ep2->PriPlContactorClosed( 1 ) && !EpsTalkback( p2, epslines::TBL_PRI_MNB ) );// MNB trip still latched
+	// only OFF command on MNB branch resets its trip so a following ON closes it
+	pls( epslines::SW_PL_PRI_MNB_OFF );
+	pls( epslines::SW_PL_PRI_MNB );
+	CHECK( ep2->PriPlContactorClosed( 1 ) && EpsTalkback( p2, epslines::TBL_PRI_MNB ) );
 }
+
 
 // switchable NASA powerdown groups A, B, C (Willsey & Bailey NTRS 20110000783) with real load effects on modelled consumers
 static void test_eps_powerdown_groups_switchable( void )
@@ -4200,6 +4225,66 @@ static void test_acc2_hyd_circ_pump_eps_a12_chain( void )
 		r.Step( 0.05 );
 		CHECK( std::fabs( wr1->GetAccumulatorPressurePsi() - savedAccP ) < 20.0 );// accumulator pressure preserved, not reset to 0
 	}
+}
+
+// COM 2.1 SM GPC priority integration on real WSB objects: one thermal GPC pump keeps its owner slot while an accumulator repressurization
+// pump runs in parallel and does not steal gpcCircOwner (review fix verification).
+static void test_acc2_gpc_owner_thermal_plus_accum( void )
+{
+	Shuttle s;
+	PoweredVessel( s );
+	eps::PowerSystem* e = s.wiring.power;
+	WSB* w1 = GetWsbByIndex( s, 1 );
+	WSB* w2 = GetWsbByIndex( s, 2 );
+	WSB* w3 = GetWsbByIndex( s, 3 );
+	CHECK( (e != NULL) && (s.smGpc != NULL) && s.smGpc->Alive() );
+	CHECK( (w1 != NULL) && (w2 != NULL) && (w3 != NULL) );
+	if ( (e == NULL) || (w2 == NULL) || (w3 == NULL) ) return;
+
+	// A12 present flag + bus selectors for pumps 1 (MN A), 2 (MN B), 3 (MN C) so every pump has electrical supply
+	discsignals::DiscreteBundle* pA12 = s.Bundle( "A12_CIRC_PUMPS" );
+	CHECK( pA12 != NULL );
+	if ( pA12 == NULL ) return;
+	pA12->SetDiscrete( 15, 28.0f );
+	pA12->SetDiscrete( 0, 28.0f ); pA12->SetDiscrete( 1, 0.0f );// pump 1 MN A
+	pA12->SetDiscrete( 2, 28.0f ); pA12->SetDiscrete( 3, 0.0f );// pump 2 up = MN B
+	pA12->SetDiscrete( 4, 28.0f ); pA12->SetDiscrete( 5, 0.0f );// pump 3 up = MN C
+
+	// all three R2 switches in GPC (line 0 OFF, line 1 GPC), warm hydraulic fluid and charged accumulators -> all off
+	s.Set( "HYD_CIRC1", 0, false ); s.Set( "HYD_CIRC1", 1, true );
+	s.Set( "HYD_CIRC2", 0, false ); s.Set( "HYD_CIRC2", 1, true );
+	s.Set( "HYD_CIRC3", 0, false ); s.Set( "HYD_CIRC3", 1, true );
+	s.Run( 2.0 );
+	CHECK( !w1->CirculationPumpRunning() && !w2->CirculationPumpRunning() && !w3->CirculationPumpRunning() );
+
+	// With the boiler thermal option off (StepPump still runs, WSB.cpp), the hydraulic fluid temperature is not clamped to the
+	// 70 F boiler environment floor by hydmodel::Step, so a real cold thermal GPC cycle can be driven by the scenario Hyd key.
+	const bool optThermal = s.sts->GetOptions()->HydraulicThermal();
+	s.sts->GetOptions()->Set( settings::HYDRAULIC_THERMAL, 0.0 );
+	w1->OnParseLine( "Hyd", "-2.0" );
+	s.Run( 2.0 );
+	CHECK( w1->CirculationPumpRunning() );// thermal GPC pump 1 started below 0 F and owns the thermal priority slot
+	CHECK( e->GpcCircOwner() == 1 );// per-vessel thermal owner = pump 1
+	CHECK( !w2->CirculationPumpRunning() );// second thermal GPC pump blocked by one-at-a-time owner 1
+
+	// Drop accumulator 2 below 1960 psi -> accumulator GPC episode of pump 2 runs in parallel with thermal pump 1 and must NOT steal
+	// the thermal owner slot (before review fix pump 2 overwrote gpcCircOwner with usID = 2 and evicted pump 1).
+	w2->OnParseLine( "AccP", "1800.0" );
+	w3->OnParseLine( "Hyd", "-2.0" );// third thermal system also cold: must stay blocked by thermal owner 1
+	bool sawParallel = false;
+	bool ownerKeptDuringParallel = true;
+	for ( int k = 0; k < 30; k++ )
+	{
+		s.Step( 0.05 );
+		if ( w1->CirculationPumpRunning() && w2->CirculationPumpRunning() ) sawParallel = true;
+		if ( w2->CirculationPumpRunning() && (e->GpcCircOwner() != 1) ) ownerKeptDuringParallel = false;
+	}
+	CHECK( sawParallel );// accumulator pump 2 ran simultaneously with thermal pump 1 (COM 2.1 contingency overlap)
+	CHECK( ownerKeptDuringParallel );// accumulator-only pump never steals gpcCircOwner from thermal owner
+	CHECK( w1->CirculationPumpRunning() );// thermal pump 1 NOT pushed off by accumulator pump 2
+	CHECK( !w3->CirculationPumpDemand() && !w3->CirculationPumpRunning() );// third thermal GPC pump still excluded by owner 1
+
+	s.sts->GetOptions()->Set( settings::HYDRAULIC_THERMAL, optThermal ? 1.0 : 0.0 );
 }
 
 static void test_acc2_disp87_and_summ_pages_real_values( void )
@@ -8720,6 +8805,7 @@ static const TestCase TESTS[] = {
 		{"eps_r1_payload_and_control_buses", test_eps_r1_payload_and_control_buses},
 		{"acc2_pri_pl_impulse_backdoor_and_save", test_acc2_pri_pl_impulse_backdoor_and_save},
 		{"acc2_hyd_circ_pump_eps_a12_chain", test_acc2_hyd_circ_pump_eps_a12_chain},
+		{"acc2_gpc_owner_thermal_plus_accum", test_acc2_gpc_owner_thermal_plus_accum},
 		{"acc2_disp87_and_summ_pages_real_values", test_acc2_disp87_and_summ_pages_real_values},
 		{"eps_r1_and_powerdown_roundtrip", test_eps_r1_and_powerdown_roundtrip},
 		{"eps_powerdown_groups_switchable", test_eps_powerdown_groups_switchable},

@@ -1586,12 +1586,13 @@ class Eps
 					if (te < t) t = te;
 				}
 			}
-			// PRI PL contactor feeder trips (from contactor branch currents)
+			// PRI PL contactor feeder trips (branch current computed from this step's solved voltages, not cached from the previous Update)
 			for (int k = 0; k < 3; k++)
 			{
 				const Load& pl = load[plPriLi[k]];
 				if (!priClosed[k] || pl.tripped || (pl.rated <= 0.0)) continue;
-				const double r = fabs( br[BR_PL_FC3 + k].current ) / pl.rated;
+				const Branch& b = br[BR_PL_FC3 + k];
+				const double r = fabs( BranchCurrent( b, volt[b.a], volt[b.b] ) ) / pl.rated;
 				if (r > PICKUP)
 				{
 					const double te = ( 1.0 - pl.heat ) * pl.tau * pl.tolTau / ( ( r * r ) - ( PICKUP * PICKUP ) );

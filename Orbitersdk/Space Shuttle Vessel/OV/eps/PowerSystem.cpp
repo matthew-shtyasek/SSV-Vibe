@@ -571,11 +571,14 @@ namespace eps
 			model.plCabin + 1,
 			model.plAux ? 1 : 0
 		};
-		for (int g = 0; g < 4; g++)
+		// PRI PL group 0 is excluded: its per-branch trips/heat reset only on that branch's own OFF command (plPriOffCmd in model),
+		// so operating another PRI PL switch or releasing its spring never clears a protection trip or accumulated I2t of another source.
+		for (int g = 1; g < 4; g++)
 		{
 			if ((prevPlSwitchKey[g] != -99) && (plKey[g] != prevPlSwitchKey[g]) && control) model.ResetPayloadProtection( g );
 			prevPlSwitchKey[g] = plKey[g];
 		}
+		prevPlSwitchKey[0] = plKey[0];
 		// stage and ground electrical interfaces: SRB buses disconnected at SRB SEP, ET interface at ET SEP, GSE only with T-0 umbilical connected before liftoff
 		const int status = STS()->Get_status();
 		model.srbBusConnected = (status < STATE_STAGE2);
