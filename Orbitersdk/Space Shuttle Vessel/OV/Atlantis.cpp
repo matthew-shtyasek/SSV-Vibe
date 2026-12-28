@@ -1668,6 +1668,13 @@ void Atlantis::clbkPreStep( double simt, double simdt, double mjd )
 			}
 		}
 		else stepProfiler.ResetFrame();
+		// All 11 MFD slots belong to the 11 MDUs: keep them on the SSV "CRT" mode even after scenario BEGIN_MFD state is applied by Orbiter
+		// (some scenarios only set MODE CRT on one or two slots, leaving the others in default Orbiter MFD modes).
+		if (mfdID > 0)
+		{
+			for (int i = 0; i < 11; i++)
+				if ((mdus[i] != NULL) && (oapiGetMFDMode( i ) != mfdID)) oapiOpenMFD( mfdID, i );
+		}
 		if (firstStep) {
 			UpdateMassAndCoG();// update visual before simulation starts
 
@@ -2974,6 +2981,9 @@ bool Atlantis::clbkLoadVC( int id )
 			for (int i = 0; i < 11; i++)
 			{
 				mdus[i]->RealizeMFD(i);
+				// oapiRegisterMFD binds only the slot and mesh group; without opening mfdID Orbiter leaves most slots in default MFD modes
+				// (MFD_NONE / Orbit), which do not run CRT::Update (black/blue screens that ignore MDU power). Open the SSV MDU mode on every slot.
+				if (mdus[i] != NULL) oapiOpenMFD( mfdID, i );
 			}
 		}
 		oapiCameraSetCockpitDir(0, 0);

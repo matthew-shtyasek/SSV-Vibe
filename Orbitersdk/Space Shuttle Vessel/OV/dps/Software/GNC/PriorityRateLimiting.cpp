@@ -51,19 +51,19 @@ namespace dps
 
 		double LH = DECC + (DAC * 0.5);
 		double RH = DECC - (DAC * 0.5);
-		double LOB = range( max(-36.5, LOB_ELVN_POS_FDBK - (simdt * ELEVON_RATE_0)), LH, min(21.3, LOB_ELVN_POS_FDBK + (simdt * ELEVON_RATE_0)) );
-		double LIB = range( max(-36.5, LIB_ELVN_POS_FDBK - (simdt * ELEVON_RATE_0)), LH, min(21.3, LIB_ELVN_POS_FDBK + (simdt * ELEVON_RATE_0)) );
-		double RIB = range( max(-36.5, RIB_ELVN_POS_FDBK - (simdt * ELEVON_RATE_0)), RH, min(21.3, RIB_ELVN_POS_FDBK + (simdt * ELEVON_RATE_0)) );
-		double ROB = range( max(-36.5, ROB_ELVN_POS_FDBK - (simdt * ELEVON_RATE_0)), RH, min(21.3, ROB_ELVN_POS_FDBK + (simdt * ELEVON_RATE_0)) );
+		double LOB = RateLimitWindow( LH, LOB_ELVN_POS_FDBK, simdt * ELEVON_RATE_0, simdt * ELEVON_RATE_0, -36.5, 21.3 );
+		double LIB = RateLimitWindow( LH, LIB_ELVN_POS_FDBK, simdt * ELEVON_RATE_0, simdt * ELEVON_RATE_0, -36.5, 21.3 );
+		double RIB = RateLimitWindow( RH, RIB_ELVN_POS_FDBK, simdt * ELEVON_RATE_0, simdt * ELEVON_RATE_0, -36.5, 21.3 );
+		double ROB = RateLimitWindow( RH, ROB_ELVN_POS_FDBK, simdt * ELEVON_RATE_0, simdt * ELEVON_RATE_0, -36.5, 21.3 );
 		WriteCOMPOOL_SS( SCP_ELOC, static_cast<float>(LOB) );
 		WriteCOMPOOL_SS( SCP_ELIC, static_cast<float>(LIB) );
 		WriteCOMPOOL_SS( SCP_ERIC, static_cast<float>(RIB) );
 		WriteCOMPOOL_SS( SCP_EROC, static_cast<float>(ROB) );
 
-		DRC = range( max(-27.6, DRFB - (simdt * RUDDER_RATE_0)), DRC, min(27.6, DRFB + (simdt * RUDDER_RATE_0)) );
+		DRC = RateLimitWindow( DRC, DRFB, simdt * RUDDER_RATE_0, simdt * RUDDER_RATE_0, -27.6, 27.6 );
 		WriteCOMPOOL_SS( SCP_RUDDER_CMD, static_cast<float>(DRC) );
 
-		DSBC = range( max(-9.9, DSBFB - (simdt * SPEEDBRAKE_CLOSE_RATE_0)), DSBC, min(98.6, DSBFB + (simdt * SPEEDBRAKE_OPEN_RATE_0)) );
+		DSBC = RateLimitWindow( DSBC, DSBFB, simdt * SPEEDBRAKE_OPEN_RATE_0, simdt * SPEEDBRAKE_CLOSE_RATE_0, -9.9, 98.6 );
 		double SPEED_BRAKE_CMD0 = ReadCOMPOOL_SS( SCP_SPEED_BRAKE_CMD );
 		WriteCOMPOOL_SS( SCP_SPEED_BRAKE_CMD, static_cast<float>(DSBC) );
 

@@ -264,6 +264,11 @@ bool oapiReadScenario_nextline( FILEHANDLE scn, char*& line )
 	memcpy( f->line, f->text.c_str() + f->readPos, n );
 	f->line[n] = '\0';
 	f->readPos = end + 1;
+	// Orbiter's oapiReadScenario_nextline skips leading spaces and tabs (and CR of CRLF): subsystem OnReadState keyword loops
+	// rely on line[0] being the first keyword character. Without this, indented lines of real .scn files never matched keywords.
+	size_t first = 0;
+	while (( f->line[first] == ' ' ) || ( f->line[first] == '\t' )) first++;
+	if ( first > 0 ) memmove( f->line, f->line + first, n - first + 1 );
 	line = f->line;
 	return true;
 }

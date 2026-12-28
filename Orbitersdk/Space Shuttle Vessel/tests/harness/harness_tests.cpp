@@ -1,5 +1,4 @@
 // Tests of the subsystems with the real sources and a fake of Orbiter (see OrbiterFake.h). Build and run with tests\run_tests.ps1 -Suite harness.
-#include "../../OV/DisplayPower.h"
 #include "Shuttle.h"
 #include <MathSSV.h>
 #include <PIDControl.h>
@@ -16,6 +15,8 @@
 #include "../../OV/dps/SimpleMDM.h"
 #include "../../OV/dps/Software/SimpleFCOS_IO.h"
 #include "../../OV/dps/Software/DPSPageBuilders.h"
+#include "../../OV/DisplayPower.h"
+#include "../../OV/dps/Software/GNC/PriorityRateLimiting.h"
 #include "../../OV/dps/MasterTimingUnit.h"
 #include "../../OV/dps/ChecklistCommand.h"
 #include "../../OV/dps/ADC.h"
@@ -3802,6 +3803,238 @@ static void test_mtu_power_breakers_freeze_and_roundtrip( void )
 	bmtu->OnParseLine( "GMT0", "25000000.125" );
 	bmtu->OnPropagate( 0.0, 0.0, 0.0 );
 	CHECK( bmtu->GetGMTMilli( 0 ) == 125 );
+}
+
+// Applies the quoted @PANEL switch entries of a real .scn file to the SAME discrete bundle lines that the panel switch components
+// drive in the simulator (panels themselves are not linked in the harness). Starts from the switch default positions (already in bundles
+// after Realize) and overwrites with the scenario entries, as Orbiter does when it applies @PANEL state over switch constructors.
+static int ApplyScenarioPanelLinesForTest( Shuttle& s, const std::string& text )
+{
+	std::istringstream in( text );
+	std::string line;
+	bool inPanel = false;
+	int applied = 0;
+	auto setLine = [&]( const char* bundle, unsigned short l, bool on ) { s.Set( bundle, l, on ); applied++; };
+	while ( std::getline( in, line ) )
+	{
+		if ( !line.empty() && line.back() == '\r' ) line.pop_back();
+		if ( line.rfind( "@PANEL ", 0 ) == 0 ) { inPanel = true; continue; }
+		if ( inPanel && !line.empty() && line[0] == '@' ) { inPanel = false; continue; }
+		if ( !inPanel ) continue;
+		const size_t q1 = line.find( '"' );
+		if ( q1 == std::string::npos ) continue;
+		const size_t q2 = line.find( '"', q1 + 1 );
+		if ( q2 == std::string::npos ) continue;
+		const std::string name = line.substr( q1 + 1, q2 - q1 - 1 );
+		const std::string val = line.substr( q2 + 1 );
+
+		// O6 GPC switches: line 0 power, line 4 HALT, line 5 RUN, line 1 BACKUP, line 2 TERMINATE (same as Shuttle::GpcSwitches and NominalPanels)
+		for ( int g = 1; g <= 5; g++ )
+		{
+			char bname[16];
+			sprintf_s( bname, sizeof( bname ), "O6_GPC%d", g );
+			char pwr[16], mod[16], out[16];
+			sprintf_s( pwr, sizeof( pwr ), "GPC POWER %d", g );
+			sprintf_s( mod, sizeof( mod ), "GPC MODE %d", g );
+			sprintf_s( out, sizeof( out ), "GPC OUTPUT %d", g );
+			if ( name == pwr ) { s.Set( bname, 0, val.find( "ON" ) != std::string::npos ); applied++; }
+			else if ( name == mod )
+			{
+				s.Set( bname, 4, val.find( "HALT" ) != std::string::npos );
+				s.Set( bname, 5, val.find( "RUN" ) != std::string::npos );
+				applied += 2;
+			}
+			else if ( name == out )
+			{
+				s.Set( bname, 1, val.find( "BACKUP" ) != std::string::npos );
+				s.Set( bname, 2, val.find( "TERMINATE" ) != std::string::npos );
+				applied += 2;
+			}
+		}
+		// IDP power switches (C2 and A12A2/R11L): lines 0..3 of C2_A12A1_A12A2_IDP
+		for ( int idp = 1; idp <= 4; idp++ )
+		{
+			char k[24];
+			sprintf_s( k, sizeof( k ), "IDP/CRT %d POWER", idp );
+			if ( name == k ) setLine( "C2_A12A1_A12A2_IDP", static_cast<unsigned short>( idp - 1 ), val.find( "ON" ) != std::string::npos );
+		}
+		// R14 MDU and ADC breakers by their real labels (lines = MDUID indices, same as PanelR14)
+		static const struct { const char* label; int line; } r14cb[] = {
+			{"MN A MDU MFD 2", 9}, {"MN A MDU PLT 1", 2}, {"MN B MDU MFD 1", 8}, {"MN B MDU CDR 2", 1},
+			{"MN C MDU CDR 1", 0}, {"MN C MDU PLT 2", 3}, {"MN C MDU AFD 1", 10}
+		};
+		for ( const auto& cb : r14cb ) if ( name == cb.label ) setLine( "R14_MDU_CB", static_cast<unsigned short>( cb.line ), val.find( "CLOSED" ) != std::string::npos );
+		if ( name == "MN A ADC 1A/2A" ) setLine( "R14_ADC_CB", 0, val.find( "CLOSED" ) != std::string::npos );
+		if ( name == "MN B ADC 1B/2B" ) setLine( "R14_ADC_CB", 1, val.find( "CLOSED" ) != std::string::npos );
+	}
+	return applied;
+}
+
+static std::string ReadScenarioText( const std::filesystem::path& file )
+{
+	std::ifstream f( file, std::ios::binary );
+	std::string text( ( std::istreambuf_iterator<char>( f ) ), std::istreambuf_iterator<char>() );
+	text.erase( std::remove( text.begin(), text.end(), '\r' ), text.end() );
+	return text;
+}
+
+static void test_acc2_mdu_supply_reasons_and_auto_port( void )
+{
+	using namespace displaypower;
+	const bool crt = true, nonCrt = false;
+	CHECK( MduSupplyState( true, nonCrt, 28.0, true, true ) == MDU_SUPPLY_OK );
+	CHECK( MduSupplyState( false, nonCrt, 28.0, true, true ) == MDU_SUPPLY_KNOB_OFF );// own power knob off (dark MDU)
+	CHECK( MduSupplyState( true, nonCrt, 0.0, true, true ) == MDU_SUPPLY_BREAKER_OPEN );// R14 breaker out
+	CHECK( MduSupplyState( true, crt, 0.0, true, true ) == MDU_SUPPLY_OK );// CRT unit has no separate R14 MDU breaker
+	CHECK( MduSupplyState( true, nonCrt, 28.0, false, true ) == MDU_SUPPLY_BUS_LOST );// main bus lost
+	CHECK( MduSupplyState( true, nonCrt, 28.0, true, false ) == MDU_SUPPLY_IDP_OFF );// driving IDP unpowered
+	// priority of causes is deterministic and no state looks like a blue "data" screen
+	CHECK( MduSupplyState( false, nonCrt, 0.0, false, false ) == MDU_SUPPLY_KNOB_OFF );
+
+	// auto-port switching (DPS Workbook 2.5.4): AUTO only, only if other IDP has power
+	CHECK( MduShouldAutoSwitchPort( false, false, true ) );
+	CHECK( !MduShouldAutoSwitchPort( true, false, true ) );// manual port selection is never overridden
+	CHECK( !MduShouldAutoSwitchPort( false, false, false ) );// other IDP also unpowered: stays, screen black
+	CHECK( !MduShouldAutoSwitchPort( false, true, true ) );// current IDP still powered: no spurious switch
+
+	// rate limiter window: exact normal formula inside limits, ordered and bounded recovery when feedback outside outer limits
+	CHECK_NEAR( dps::RateLimitWindow( 10.0, 0.0, 1.0, 1.0, -36.5, 21.3 ), 1.0, 1e-12 );// rate limit +1 deg/s * 1 s
+	CHECK_NEAR( dps::RateLimitWindow( 10.5, 10.0, 1.0, 1.0, -36.5, 21.3 ), 10.5, 1e-12 );// target inside window [9, 11] passes through
+	CHECK_NEAR( dps::RateLimitWindow( 5.0, 10.0, 1.0, 1.0, -36.5, 21.3 ), 9.0, 1e-12 );// target below window clamped to rate step fdbk - dDn = 9
+	CHECK_NEAR( dps::RateLimitWindow( 20.0, 35.0, 1.0, 1.0, -36.5, 21.3 ), 21.3, 1e-12 );// fdbk above outer max: lower window bound is outer max 21.3
+	CHECK_NEAR( dps::RateLimitWindow( 40.0, 35.0, 1.0, 1.0, -36.5, 21.3 ), 34.0, 1e-12 );// high target clamped to fdbk - dDn (34, moving back in)
+	CHECK_NEAR( dps::RateLimitWindow( -50.0, -40.0, 1.0, 1.0, -36.5, 21.3 ), -39.0, 1e-12 );// fdbk below min moves toward min at rate: fdbk + dUp = -39
+	for ( int k = -50; k <= 50; k++ )
+	{
+		const double v = dps::RateLimitWindow( k * 3.0, k, 0.3, 0.5, -36.5, 21.3 );
+		CHECK( ( v >= -36.5 ) && ( v <= 21.3 ) || ( k > 21.3 && v <= k ) || ( k < -36.5 && v >= k ) );
+	}
+}
+
+static void PowerRmsOnStations( Shuttle& s )
+{
+	// RMSSelect on RMS bundle line 6, PowerPrimary on RMS_PANEL line 4, PowerOff on RMS_PANEL line 6 (lines from RMS::Realize)
+	s.Set( "RMS", 6, true );
+	s.Set( "RMS_PANEL", 4, true );
+	s.Set( "RMS_PANEL", 5, false );
+	s.Set( "RMS_PANEL", 6, false );
+}
+
+static void test_acc2_sts31_orbit_init_mdu_idp_bfs_rms( void )
+{
+	CHECK( g_root != NULL );
+	const std::filesystem::path file = std::filesystem::path( g_root ) / "Scenarios" / "Space Shuttle Vessel" / "Historic missions" / "STS-31" / "STS-31 In orbit.scn";
+	CHECK( std::filesystem::exists( file ) );
+	const std::string text = ReadScenarioText( file );
+	CHECK( text.find( "MODE 5" ) != std::string::npos );
+
+	Shuttle s;
+	s.AddVessel();
+	s.AddRMS();
+	LoadScenario( s, text );// real subsystem scenario state first
+	s.Realize();
+	const int applied = ApplyScenarioPanelLinesForTest( s, text );// then scenario panel state on bundle lines
+	CHECK( applied >= 15 );
+	s.Run( 3.0 );
+
+	// all four IDPs powered from the scenario IDP POWER switches (not hardcoded ideals)
+	for ( int i = 0; i < 4; i++ ) CHECK( s.wiring.idp[i]->IsPowered() );
+	// all four PASS GPCs running per scenario, GPC 5 (BFS) HALT per orbital COM procedure and NOT engaged
+	for ( int u = 1; u <= 4; u++ ) CHECK( s.gpcHardware()->Running( u ) );
+	CHECK( !s.bfsGpc->Alive() );
+	CHECK( !s.gpcHardware()->BFSEngaged() );
+	// BFC lights on F2/F4 never flash (checked at 50 ms over 2 s: a 1 Hz flash would cross the threshold)
+	for ( int k = 0; k < 40; k++ )
+	{
+		s.Step( 0.05 );
+		CHECK( s.Get( "ACA1_5", 8 ) < 2.5f && s.Get( "ACA3_3", 14 ) < 2.5f );
+		CHECK( s.Get( "ACA1_5", 9 ) < 2.5f && s.Get( "ACA3_3", 15 ) < 2.5f );
+	}
+	// main buses are at nominal voltage, R14 MDU breakers lines energized
+	for ( int b = 0; b < 3; b++ ) CHECK( s.wiring.power->BusVoltage( epsmodel::N_MNA + b ) > 26.0 );
+	for ( int m = 0; m < 11; m++ )
+		if ( m < 4 || m > 7 ) CHECK( s.Get( "R14_MDU_CB", static_cast<unsigned short>( m ) ) > 2.5f );
+
+	// RMS in its cradled/stowed angles (0 deg in model convention): powering the arm gives no false REACH LIM or master alarm
+	PowerRmsOnStations( s );
+	s.Run( 2.0 );
+	CHECK( s.Get( "RMS_CWLIGHTS_TB", 9 ) < 2.5f );
+	CHECK( s.Get( "RMS_CWLIGHTS_TB", 11 ) < 2.5f );
+
+	// physical reach limits are NOT disabled: an uncradled joint outside the reach limit still lights REACH LIM
+	Shuttle bad;
+	bad.AddVessel();
+	bad.AddRMS();
+	std::string overText = text;
+	const size_t rpos = overText.find( "@SUBSYSTEM PORT_RMS" );
+	CHECK( rpos != std::string::npos );
+	const size_t a1 = overText.find( "ANGLES ", rpos );
+	const size_t a2 = overText.find( "\n", a1 );
+	overText.replace( a1, a2 - a1, "ANGLES 0.0 1.0 0.0 0.0 0.0 0.0" );// shoulder pitch 1 deg (< +2.6 reach limit), not ArmStowed
+	LoadScenario( bad, overText );
+	bad.Realize();
+	PowerRmsOnStations( bad );
+	bad.Run( 2.0 );
+	RMS::PDRSStatus badSt{};
+	bad.rms->GetPDRSStatus( badSt );
+	if ( bad.Get( "RMS_CWLIGHTS_TB", 9 ) <= 2.5f ) printf( "RMS out-of-limit test state: power=%d ja1=%.3f reach1=%d light9=%.2f\n", badSt.power, badSt.jointangle[1], badSt.reachlimit[1], bad.Get( "RMS_CWLIGHTS_TB", 9 ) );
+	CHECK( bad.Get( "RMS_CWLIGHTS_TB", 9 ) > 2.5f );// limit warning genuinely active outside stow
+
+	// uncradled pose INSIDE the PDRS reach limits (shoulder 25, elbow -25): no reach limit alarm
+	Shuttle okArm;
+	okArm.AddVessel();
+	okArm.AddRMS();
+	std::string okText = text;
+	const size_t b1 = okText.find( "ANGLES ", okText.find( "@SUBSYSTEM PORT_RMS" ) );
+	const size_t b2 = okText.find( "\n", b1 );
+	okText.replace( b1, b2 - b1, "  ANGLES 0.0 25.0 -25.0 5.0 0.0 0.0" );
+	LoadScenario( okArm, okText );
+	okArm.Realize();
+	PowerRmsOnStations( okArm );
+	okArm.Run( 2.0 );
+	CHECK( okArm.Get( "RMS_CWLIGHTS_TB", 9 ) < 2.5f );
+}
+
+// every on-orbit scenario (PASS MM group 2) puts BFS GPC 5 in HALT per COM and leaves BFC lamps unlit after real scenario load
+static void test_acc2_orbital_scenarios_bfs_no_flash( void )
+{
+	CHECK( g_root != NULL );
+	const std::filesystem::path folder = std::filesystem::path( g_root ) / "Scenarios";
+	std::vector<std::filesystem::path> orbitFiles;
+	std::error_code ec;
+	for ( const auto& entry : std::filesystem::recursive_directory_iterator( folder, ec ) )
+	{
+		if ( !entry.is_regular_file() || ( entry.path().extension() != ".scn" ) ) continue;
+		const std::string text = ReadScenarioText( entry.path() );
+		const size_t s1 = text.find( "@SUBSYSTEM SimpleGPC1" );
+		if ( s1 == std::string::npos ) continue;
+		const size_t e1 = text.find( "@ENDSUBSYSTEM", s1 );
+		const std::string blk = text.substr( s1, e1 - s1 );
+		const size_t mpos = blk.find( "\n  MM " );
+		if ( mpos == std::string::npos ) continue;
+		const int mm = atoi( blk.c_str() + mpos + 6 );
+		if ( ( mm / 100 ) == 2 ) orbitFiles.push_back( entry.path() );
+	}
+	CHECK( orbitFiles.size() >= 10 );
+	for ( const auto& file : orbitFiles )
+	{
+		const std::string text = ReadScenarioText( file );
+		Shuttle s;
+		s.AddVessel();
+		LoadScenario( s, text );
+		s.Realize();
+		ApplyScenarioPanelLinesForTest( s, text );
+		for ( int k = 0; k < 40; k++ )
+		{
+			s.Step( 0.05 );
+			if ( ( s.Get( "ACA1_5", 8 ) > 2.5f ) || ( s.Get( "ACA3_3", 14 ) > 2.5f ) || ( s.Get( "ACA1_5", 9 ) > 2.5f ) )
+			{
+				printf( "  orbital scenario %s still flashes BFC\n", file.filename().string().c_str() );
+				CHECK( false );
+			}
+		}
+		CHECK( !s.gpcHardware()->BFSEngaged() );
+	}
 }
 
 // DISP 6 GPC/BUS STATUS layout and live model values in the pure grid builder (5 GPC modes/power/output/votes,
@@ -8307,6 +8540,9 @@ static const TestCase TESTS[] = {
 		{"gpc_fail_votes_light_the_cam_and_the_gpc_lamp", test_gpc_fail_votes_light_the_cam_and_the_gpc_lamp},
 		{"gpc4_stop_lights_cam_gpc_lamp_and_message", test_gpc4_stop_lights_cam_gpc_lamp_and_message},
 		{"bfs_gpc5_modes_and_no_cam_votes", test_bfs_gpc5_modes_and_no_cam_votes},
+		{"acc2_mdu_supply_reasons_and_auto_port", test_acc2_mdu_supply_reasons_and_auto_port},
+		{"acc2_sts31_orbit_init_mdu_idp_bfs_rms", test_acc2_sts31_orbit_init_mdu_idp_bfs_rms},
+		{"acc2_orbital_scenarios_bfs_no_flash", test_acc2_orbital_scenarios_bfs_no_flash},
 		{"disp6_page_grid_real_states", test_disp6_page_grid_real_states},
 		{"sm_sys_summ2_live_and_spec0_spec19_checks", test_sm_sys_summ2_live_and_spec0_spec19_checks},
 		{"bfs_tracking_bfccrt_and_pages", test_bfs_tracking_bfccrt_and_pages},

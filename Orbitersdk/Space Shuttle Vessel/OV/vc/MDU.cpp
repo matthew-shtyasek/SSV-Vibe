@@ -225,10 +225,11 @@ namespace vc
 		// an IDP that has no power: the MDU goes to its other IDP by itself (port moding), unless the port was chosen by hand
 		// (DPS Workbook 2.5.4). Done in the simulation step, before IsDisplayPowered() gates painting and on every page, so a
 		// screen whose primary IDP lost power still lights up on its powered secondary IDP (and the switch is not driven by external paint).
-		if ( !bPortConfigMan && (GetIDP() != NULL) && !GetIDP()->IsPowered() )
+		const dps::IDP* cur = GetIDP();
+		const dps::IDP* other = bUseSecondaryPort ? prim_idp : sec_idp;
+		if ( displaypower::MduShouldAutoSwitchPort( bPortConfigMan, cur != NULL && cur->IsPowered(), other != NULL && other->IsPowered() ) )
 		{
-			const dps::IDP* other = bUseSecondaryPort ? prim_idp : sec_idp;
-			if ( (other != NULL) && other->IsPowered() ) TogglePort();
+			TogglePort();
 		}
 		if ( bPowerKnob ) knobOffOut.ResetLine();
 		else knobOffOut.SetLine();
@@ -417,13 +418,17 @@ namespace vc
 		// the display also needs the IDP that drives it (the CRTs are powered through their IDP, DPS Workbook 2.5.2): without power in it nothing is shown
 		const dps::IDP* driver = GetIDP();
 		// the breaker of the MDU (panel R14; the CRT units have none) and the power knob of the bezel
-		bool breakerIn = true;
-		if ((usMDUID != MDUID_CRT1) && (usMDUID != MDUID_CRT2) && (usMDUID != MDUID_CRT3) && (usMDUID != MDUID_CRT4))
+		const bool isCrt = (usMDUID == MDUID_CRT1) || (usMDUID == MDUID_CRT2) || (usMDUID == MDUID_CRT3) || (usMDUID == MDUID_CRT4);
+		double breakerVolts = 28.0;
+		if (!isCrt)
 		{
 			const discsignals::DiscreteBundle* pBreakers = STS()->BundleManager()->FindBundle( MDU_BREAKER_BUNDLE );
-			if (pBreakers != NULL) breakerIn = (pBreakers->GetVoltage( static_cast<unsigned short>(usMDUID) ) > 2.5f);
+			breakerVolts = (pBreakers != NULL) ? pBreakers->GetVoltage( static_cast<unsigned short>(usMDUID) ) : 0.0;
 		}
-		return bPowerKnob && breakerIn && ((ps == NULL) || ps->BusElectronicsPowered( epsmodel::N_MNA + MDU_MAIN_BUS[usMDUID] )) && ((driver == NULL) || driver->IsPowered());
+		const bool busOk = (ps == NULL) || ps->BusElectronicsPowered( epsmodel::N_MNA + MDU_MAIN_BUS[usMDUID] );
+		const bool idpOk = (driver != NULL) && driver->IsPowered();
+		// any loss of supply (knob, R14 breaker, main bus, driving IDP) gives a dark black screen (never Orbiter's blue default MFD background)
+		return displaypower::MduSupplyState( bPowerKnob, isCrt, breakerVolts, busOk, idpOk ) == displaypower::MDU_SUPPLY_OK;
 	}
 
 	bool MDU::UseSketchpad( void ) const

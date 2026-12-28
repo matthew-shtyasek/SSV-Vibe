@@ -31,7 +31,7 @@ CRT::CRT( DWORD w, DWORD h, VESSEL *vessel, int MDUID )
 
 	Atlantis* sts = static_cast<Atlantis*>(pV);
 
-	mdu = sts->GetMDU( MDUID );
+	mdu = ((MDUID >= 0) && (MDUID < 11)) ? sts->GetMDU( static_cast<unsigned short>( MDUID ) ) : NULL;
 	return;
 }
 
@@ -44,8 +44,8 @@ bool CRT::Update( oapi::Sketchpad* skp )
 {
 	try
 	{
-		if (mdu) mdu->PaintDisplay( skp );
-		else return false;
+		if (!mdu) return true;// slots of MDUs are bound to existing MDUs at clbkLoadVC
+		mdu->PaintDisplay( skp );// PaintDisplay always paints black when the MDU supply is off (never the default blue MFD background)
 		return true;
 	}
 	catch (std::exception &e)
@@ -154,10 +154,16 @@ int CRT::MsgProc (UINT msg, UINT mfd, WPARAM wparam, LPARAM lparam)
 	try
 	{
 		switch (msg) {
+		case OAPI_MSG_MFD_OPENEDEX:
+			{
+				// modern Orbiter open message: wparam is MFDMODEOPENSPEC*, mfd is the MFD slot identifier (MFD_LEFT .. MFD_USER*)
+				const MFDMODEOPENSPEC* os = reinterpret_cast<const MFDMODEOPENSPEC*>( wparam );
+				if (os == NULL) return 0;
+				return (OAPI_MSGTYPE)( new CRT( os->w, os->h, (VESSEL*)lparam, static_cast<int>( mfd ) ) );
+			}
 		case OAPI_MSG_MFD_OPENED:
-			// Our new MFD mode has been selected, so we create the MFD and
-			// return a pointer to it.
-			return (int)(new CRT (LOWORD(wparam), HIWORD(wparam), (VESSEL*)lparam, mfd));
+			// legacy open message: LOWORD/HIWORD of wparam are width and height; mfd is the MFD slot identifier
+			return (OAPI_MSGTYPE)( new CRT( LOWORD(wparam), HIWORD(wparam), (VESSEL*)lparam, static_cast<int>( mfd ) ) );
 		}
 		return 0;
 	}

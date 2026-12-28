@@ -457,6 +457,7 @@ namespace dps
 		double NZMAX = 0.0;
 		double GAMMA_DOT_MAX = 0.0;
 		double GAMMA_DOT_LM = 0.0;// limited GAMMA_DOT
+		double vLimDenom = 1.0, rLimDenom = 1.0;
 		double TTD1 = 0.0;
 		double TTD2 = 0.0;// [fps]
 		double H_REF_DOT = 0.0;
@@ -503,12 +504,15 @@ namespace dps
 				}
 				else NZ_C4 = 0.0;
 
-				GAMMA_AIRDOT_SYNC = asin( range( -1.0, H_DOT / V_T_FILT, 1.0 ) ) * DEG;
+				// airspeed can be 0 on landing rollout (scenario at touchdown / rollout): avoid division by zero giving NaN bounds
+				vLimDenom = ( fabs( V_T_FILT ) > 1.0 ) ? V_T_FILT : ( ( V_T_FILT < 0.0 ) ? -1.0 : 1.0 );// [fps] 1 fps floor on denominator only
+				rLimDenom = ( fabs( R ) > 1.0 ) ? R : 1.0;// pull-up radius [ft], guard 0 on unloaded COMPOOL
+				GAMMA_AIRDOT_SYNC = asin( range( -1.0, H_DOT / vLimDenom, 1.0 ) ) * DEG;
 
 				// HACK disabled integrator feedback, as it tracks pull-up circle better without it
 				TGM = (GAMMA_REF_2 - GAMMA_AIRDOT_SYNC/* - GAMMA_C3*/) / TAU_GAMMA;
-				NZMAX = V_T_FILT * V_T_FILT / R;
-				GAMMA_DOT_MAX = (NZMAX * /*57.3*/DEG) / V_T_FILT;
+				NZMAX = V_T_FILT * V_T_FILT / rLimDenom;
+				GAMMA_DOT_MAX = fabs( (NZMAX * /*57.3*/DEG) / vLimDenom );// magnitude of the limit (>= 0)
 				GAMMA_DOT_LM = range( -GAMMA_DOT_MAX, TGM, GAMMA_DOT_MAX );
 
 				fltrGAMMA_C3->SetGains( dt * 0.5, dt * 0.5, -1.0 );

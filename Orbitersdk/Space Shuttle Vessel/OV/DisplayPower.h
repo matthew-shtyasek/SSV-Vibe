@@ -43,6 +43,33 @@ namespace displaypower
 	 * ADC_BREAKER_BUNDLE: line 0 = R14 breaker ADC 1A/2A (MN A), line 1 = ADC 1B/2B (MN B), set = closed. */
 	inline constexpr char MDU_KNOB_BUNDLE[] = "MDU_KNOB_OFF";
 	inline constexpr char ADC_BREAKER_BUNDLE[] = "R14_ADC_CB";
+	/** Distinct reasons a MEDS MDU screen is dark (MEDS: a powered-off MDU is black, not blue; power loss, breaker, bus and driving IDP are distinct causes). */
+	enum MduSupplyReason
+	{
+		MDU_SUPPLY_OK = 0,
+		MDU_SUPPLY_KNOB_OFF,
+		MDU_SUPPLY_BREAKER_OPEN,
+		MDU_SUPPLY_BUS_LOST,
+		MDU_SUPPLY_IDP_OFF
+	};
+
+	/** Pure evaluation of the MDU supply chain. isCrtUnit: CRT units of IDPs have no separate R14 breaker (their IDP switch powers them);
+	 *  breakerVolts: R14 MDU breaker bundle line voltage; busElectronicsPowered: main bus electronics supply of the MDU; driverIdpPowered: driving IDP has power. */
+	inline int MduSupplyState( bool knobOn, bool isCrtUnit, double breakerVolts, bool busElectronicsPowered, bool driverIdpPowered )
+	{
+		if (!knobOn) return MDU_SUPPLY_KNOB_OFF;
+		if (!isCrtUnit && (breakerVolts <= 2.5)) return MDU_SUPPLY_BREAKER_OPEN;
+		if (!busElectronicsPowered) return MDU_SUPPLY_BUS_LOST;
+		if (!driverIdpPowered) return MDU_SUPPLY_IDP_OFF;
+		return MDU_SUPPLY_OK;
+	}
+
+	/** Pure auto-port rule (DPS Workbook 2.5.4): in AUTO port configuration a MDU whose driving IDP lost power switches to the other IDP only if that one is powered. */
+	inline bool MduShouldAutoSwitchPort( bool portConfigMan, bool currentIdpPowered, bool otherIdpPowered )
+	{
+		return !portConfigMan && !currentIdpPowered && otherIdpPowered;
+	}
+
 	/** The old cockpit: the display electronics unit, the CRT and the keyboard of each of the four IDPs: 610 W together (Spacelab 1, NTRS 19760025144, table 4.1-II) [E] shared equally. */
 	inline constexpr double CRT_UNIT_W = 610.0 / IDP_COUNT;
 }

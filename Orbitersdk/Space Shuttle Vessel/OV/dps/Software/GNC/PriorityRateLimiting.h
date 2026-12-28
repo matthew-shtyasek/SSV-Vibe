@@ -67,6 +67,21 @@ Date         Developer
 
 namespace dps
 {
+	/** Rate-limited command for one GPC cycle: clamps target to [max(outMin, fdbk-dDn), min(outMax, fdbk+dUp)] intersected with outer limits.
+	 *  If feedback is already outside outer limits (e.g. a rollout position loaded from scenario), lo and hi of the raw window invert;
+	 *  the recovery window below is always ordered (lo <= hi) and moves the command back toward the outer limit at the allowed rate. */
+	inline double RateLimitWindow( double target, double fdbk, double dUp, double dDn, double outMin, double outMax )
+	{
+		double lo = ( fdbk - dDn > outMin ) ? ( fdbk - dDn ) : outMin;
+		double hi = ( fdbk + dUp < outMax ) ? ( fdbk + dUp ) : outMax;
+		if ( lo > hi )
+		{
+			if ( fdbk > outMax ) { lo = outMax; hi = ( fdbk - dDn > outMax ) ? ( fdbk - dDn ) : outMax; }
+			else { lo = ( fdbk + dUp < outMin ) ? ( fdbk + dUp ) : outMin; hi = outMin; }
+		}
+		return ( target < lo ) ? lo : ( ( target > hi ) ? hi : target );
+	}
+
 	/**
 	 * @brief	Implementation of the Priority Rate Limiting software that runs in the GPCs.
 	 *

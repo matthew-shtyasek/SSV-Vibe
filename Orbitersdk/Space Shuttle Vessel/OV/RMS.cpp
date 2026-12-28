@@ -955,14 +955,18 @@ void RMS::OnPostStep(double simt, double simdt, double mjd)
 	{
 		if(Eq(shoulder_brace, 0.0, 0.01)) ShoulderBraceReleased.SetLine();
 
-		// check reach limits
+		// check reach limits for an arm out of its cradle; the folded stow pose (all joints 0 deg) sits outside the software operating
+		// envelope (+2.6..+140.4 SP, -155.6..-2.4 EP) while latched on the cradle and must not raise a false caution/master alarm (PDRS limits unchanged)
 		bool tmp = false;
-		for (int i = SHOULDER_YAW; i <= WRIST_ROLL; i++)
+		if (!ArmStowed())
 		{
-			if ((joint_angle[i] < RMS_JOINT_REACHLIMITS[0][i]) || (joint_angle[i] > RMS_JOINT_REACHLIMITS[1][i]))
+			for (int i = SHOULDER_YAW; i <= WRIST_ROLL; i++)
 			{
-				tmp = true;
-				break;
+				if ((joint_angle[i] < RMS_JOINT_REACHLIMITS[0][i]) || (joint_angle[i] > RMS_JOINT_REACHLIMITS[1][i]))
+				{
+					tmp = true;
+					break;
+				}
 			}
 		}
 
@@ -1418,8 +1422,11 @@ void RMS::GetPDRSStatus( PDRSStatus& st ) const
 	{
 		st.jointangle[i] = joint_angle[i];
 		st.reachlimit[i] = 0;
-		if (joint_angle[i] < RMS_JOINT_REACHLIMITS[0][i]) st.reachlimit[i] = -1;
-		else if (joint_angle[i] > RMS_JOINT_REACHLIMITS[1][i]) st.reachlimit[i] = 1;
+		if (!ArmStowed())
+		{
+			if (joint_angle[i] < RMS_JOINT_REACHLIMITS[0][i]) st.reachlimit[i] = -1;
+			else if (joint_angle[i] > RMS_JOINT_REACHLIMITS[1][i]) st.reachlimit[i] = 1;
+		}
 	}
 	st.jointangle[SHOULDER_YAW] = -st.jointangle[SHOULDER_YAW];// HACK the sign of the shoulder yaw joint is inverted (see CalcVectors)
 
