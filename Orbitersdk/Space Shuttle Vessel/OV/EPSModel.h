@@ -1408,6 +1408,21 @@ class Eps
 			if (gseOn) for (int k = 0; k < 3; k++) { const double vb = v[N_MNA + k]; const double s = -(AuxCurrent( gseBr[k], gseV, vb + 1.0e-5 ) - AuxCurrent( gseBr[k], gseV, vb )) / 1.0e-5; if (s > 0.0) J[N_MNA + k][N_MNA + k] += s; }
 			for (int k = 0; k < loadCount; k++) J[load[k].node][load[k].node] += LoadSlope( load[k], v[load[k].node] );
 			for (int n = 0; n < NODE_COUNT; n++) J[n][n] += J_REG;
+			// a node with no closed branch and no drawing load (and no GSE feed) has the single exact residual equation GMIN*v[n] = 0:
+			// its exact Newton diagonal is GMIN (extra J_REG would leave a slow geometric tail that blocks convergence and start selection)
+			if (!gseOn)
+			{
+				for (int n = 0; n < NODE_COUNT; n++)
+				{
+					bool connected = false;
+					for (int k = 0; k < BRANCH_COUNT; k++)
+						if (br[k].closed && ((br[k].a == n) || (br[k].b == n))) { connected = true; break; }
+					if (!connected)
+						for (int k = 0; k < loadCount; k++)
+							if ((load[k].node == n) && load[k].used && load[k].on && !load[k].tripped) { connected = true; break; }
+					if (!connected) J[n][n] = GMIN;
+				}
+			}
 		}
 
 		/**
