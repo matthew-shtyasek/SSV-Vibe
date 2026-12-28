@@ -169,6 +169,11 @@ namespace eps
 			void ConsumeReactants( double o2kg, double h2kg );
 			/** Both reactants are in the tanks. */
 			bool HasReactants( void ) const;
+			/** Number of cryogenic tank pairs modeled (size of the tank vectors). */
+			unsigned short GetTankPairCount( void ) const { return static_cast<unsigned short>(O2press.size()); }
+			/** Real modeled tank pressures [psi] for tank index 0..GetTankPairCount()-1, -1 for out-of-range index. */
+			double GetO2TankPressurePsi( int index ) const;
+			double GetH2TankPressurePsi( int index ) const;
 
 			void GetPLBInfo( unsigned short& PLID, bool& Reversed, unsigned short& pallet ) const;
 	};

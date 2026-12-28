@@ -5,6 +5,10 @@
 #include "../../../RMS.h"
 #include "../../../APU.h"
 #include "../../../eps/PowerSystem.h"
+#include "../../../eps/PRSD.h"
+#include "../../../AtlantisSubsystemDirector.h"
+#include "../PageGrid.h"
+#include "../DPSPageBuilders.h"
 #include <cstdio>
 
 
@@ -241,6 +245,11 @@ namespace dps
 			else OnPaint_SM_DISP78( pMDU );
 			return true;
 		}
+		if (spec == 79)
+		{
+			OnPaint_SM_DISP79( pMDU );
+			return true;
+		}
 
 		switch (GetMajorMode() / 100)
 		{
@@ -408,7 +417,7 @@ namespace dps
 		pMDU->mvprint( 21, 4, "FC" );
 		pMDU->mvprint( 21, 5, "MAIN" );
 		pMDU->mvprint( 21, 6, "ESS" );
-		pMDU->mvprint( 33, 7, " AB   BC   CA" );// [E] the columns of the control buses follow their names
+		pMDU->mvprint( 33, 7, " AB   BC   CA" );// pair groups AB, BC, CA; row j/3 = pair index of ControlBusVoltage(3*k+r)
 		pMDU->mvprint( 21, 8, "CNTL 1" );
 		pMDU->mvprint( 27, 9, "2" );
 		pMDU->mvprint( 27, 10, "3" );
@@ -427,6 +436,24 @@ namespace dps
 		pMDU->mvprint( 21, 24, "COOL P" );
 		pMDU->mvprint( 1, 22, "TOTAL AMPS" );
 		pMDU->mvprint( 1, 23, "KW" );
+		// left ECLSS labels (COM SM SYS SUMM 1 layout): smoke/cabin/av bay sensors not modeled yet, labels shown without invented values
+		pMDU->mvprint( 0, 3, "SMOKE" );
+		pMDU->mvprint( 0, 4, "CABIN" );
+		pMDU->mvprint( 0, 5, "L/R FD" );
+		pMDU->mvprint( 0, 6, "AV BAY" );
+		pMDU->mvprint( 4, 7, "2" );
+		pMDU->mvprint( 4, 8, "3" );
+		pMDU->mvprint( 0, 10, "PRESS" );
+		pMDU->mvprint( 0, 11, "dP/dT" );
+		pMDU->mvprint( 0, 12, "PPO2" );
+		pMDU->mvprint( 0, 13, "FAN DP" );
+		pMDU->mvprint( 0, 14, "HX OUT" );
+		pMDU->mvprint( 0, 15, "O2 FLOW" );
+		pMDU->mvprint( 0, 16, "N2 FLOW" );
+		pMDU->mvprint( 0, 17, "IMU FAN" );
+		pMDU->mvprint( 0, 18, "SS1" );
+		pMDU->mvprint( 0, 19, "SS2" );
+		pMDU->mvprint( 0, 20, "SS3" );
 
 		char cbuf[32];
 		// a star before a value: the bus is below the minimum voltage of the equipment
@@ -444,12 +471,7 @@ namespace dps
 			volts( x, 4, f.on ? f.voltage : 0.0 );
 			volts( x, 5, m.volt[epsmodel::N_MNA + k] );
 			volts( x, 6, m.volt[epsmodel::N_ESS1BC + k] );
-			// control buses: from the two main buses of their name through RPCs and diodes (JSC); the drop of the diode and the RPC is estimated [E]
-			const double mnA = m.volt[epsmodel::N_MNA], mnB = m.volt[epsmodel::N_MNB], mnC = m.volt[epsmodel::N_MNC];
-			double cn = (k == 0) ? ((mnA > mnB) ? mnA : mnB) : ((k == 1) ? ((mnB > mnC) ? mnB : mnC) : ((mnC > mnA) ? mnC : mnA));
-			cn -= 1.1;
-			if (cn < 0.0) cn = 0.0;
-			for (int r = 0; r < 3; r++) volts( x, static_cast<unsigned short>(8 + r), cn );
+			// CNTL block cells (values and stars) are filled by BuildSmSumm1Cntl after the loop
 			for (int p = 0; p < 3; p++)
 			{
 				const epsmodel::Inverter& iv = m.inv[(3 * k) + p];
@@ -476,7 +498,43 @@ namespace dps
 		pMDU->mvprint( 12, 22, cbuf );
 		sprintf_s( cbuf, sizeof( cbuf ), "%4.0f", m.GeneratedPower() * 1.0e-3 );
 		pMDU->mvprint( 12, 23, cbuf );
+		// control buses from the shared pure builder (columns AB/BC/CA, rows CNTL 1..3, '*' left of a bus below 24.5 V)
+		dps::PageGrid cg;
+		dps::dpspages::BuildSmSumm1Cntl( cg, m );
+		for (int r = 0; r < 3; r++)
+		{
+			char seg[20];
+			memcpy( seg, &cg.r[8 + r][32], 19 );
+			seg[19] = '\0';
+			pMDU->mvprint( 32, static_cast<unsigned short>(8 + r), seg );
+		}
 		return;
+	}
+
+	void SMDisplays::OnPaint_SM_DISP79( vc::MDU* pMDU ) const
+	{
+		// layout per COM USA007587 figure usa007587_051r1; only model-backed fields are filled (see DPSPageBuilders.h)
+		PrintCommonHeader( " SM SYS SUMM 2", pMDU );
+		const eps::PRSD* prsd = STS()->GetPRSD();
+		if (prsd == NULL) prsd = dynamic_cast<const eps::PRSD*>(STS()->SubsystemDirector()->GetSubsystemByName( "PRSD" ));
+		const APU* apus[3] = {
+			dynamic_cast<const APU*>(STS()->SubsystemDirector()->GetSubsystemByName( "APU1" )),
+			dynamic_cast<const APU*>(STS()->SubsystemDirector()->GetSubsystemByName( "APU2" )),
+			dynamic_cast<const APU*>(STS()->SubsystemDirector()->GetSubsystemByName( "APU3" ))
+		};
+		dps::PageGrid g;
+		dps::dpspages::BuildSmSumm2( g, prsd, apus );
+		for (int y = 2; y < 26; y++)
+		{
+			char line[52];
+			memcpy( line, g.r[y], 51 );
+			line[51] = '\0';
+			int last = 50;
+			while ((last >= 0) && (line[last] == ' ')) last--;
+			if (last < 0) continue;
+			line[last + 1] = '\0';
+			pMDU->mvprint( 0, static_cast<unsigned short>(y), line );
+		}
 	}
 
 	void SMDisplays::OnPaint_SM_SPEC94_PASS( vc::MDU* pMDU ) const

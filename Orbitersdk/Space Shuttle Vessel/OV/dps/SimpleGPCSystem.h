@@ -198,6 +198,8 @@ public:
 
 	/** @return true if the computer processes software: its unit is powered, in RUN and under software control (no hardware: always) */
 	bool Alive( void ) const;
+	/** Hardware model of the GPCs (power, modes, MMU readiness and BFS engage latch), NULL before Realize. */
+	GPCHardware* GetHardware( void ) const {return pHW;}
 	/** True for the BFS software instance on physical GPC 5. */
 	bool IsBFS( void ) const {return bfsMode;}
 	/** Pre-engage BFS tracking PASS: in sync and listening to at least two healthy FC strings in OPS 1/3/6. */

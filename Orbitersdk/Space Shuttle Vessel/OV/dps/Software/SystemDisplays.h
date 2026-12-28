@@ -98,6 +98,7 @@ namespace dps
 			bool timer2before;
 
 			void OnPaint_GPCMEMORY_PASS( vc::MDU* pMDU ) const;
+	void OnPaint_DISP6( vc::MDU* pMDU ) const;
 			void OnPaint_SPEC1_PASS( vc::MDU* pMDU ) const;
 			void OnPaint_SPEC2_PASS( vc::MDU* pMDU ) const;
 			void OnPaint_DISP99_PASS( vc::MDU* pMDU ) const;

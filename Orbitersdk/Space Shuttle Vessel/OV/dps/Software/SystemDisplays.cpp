@@ -38,6 +38,9 @@ Date         Developer
 #include "../SimpleShuttleBus.h"
 #include "../../AtlantisSubsystemDirector.h"
 #include "../../vc/MDU.h"
+#include "../GPCHardware.h"
+#include "PageGrid.h"
+#include "DPSPageBuilders.h"
 #include <EngConst.h>
 
 
@@ -296,6 +299,8 @@ namespace dps
 
 	bool SystemDisplays::OnPaint( int spec, vc::MDU* pMDU ) const
 	{
+		// GPC/BUS STATUS (DISP 6) is shared by PASS GNC, PASS SM and BFS and paints before user display pages
+		if (spec == 6) { OnPaint_DISP6( pMDU ); return true; }
 		// BFS TIME page is available whenever its SPEC 2 item is valid (SystemDisplays OPS switch only maps SPEC 2 in SM/selected GNC OPS)
 		if (GetGPC()->IsBFS() && (spec == 2)) { OnPaint_SPEC2_PASS( pMDU ); return true; }
 		switch (GetMajorMode() / 100)
@@ -427,6 +432,26 @@ namespace dps
 				return false;
 		}
 		return false;
+	}
+
+	void SystemDisplays::OnPaint_DISP6( vc::MDU* pMDU ) const
+	{
+		PrintCommonHeader( " GPC/BUS STATUS", pMDU );
+		dps::PageGrid g;
+		IDP* idps[4] = { STS()->GetIDP( 1 ), STS()->GetIDP( 2 ), STS()->GetIDP( 3 ), STS()->GetIDP( 4 ) };
+		SimpleGPCSystem* bfs = dynamic_cast<SimpleGPCSystem*>(STS()->SubsystemDirector()->GetSubsystemByName( "SimpleGPC5" ));
+		dps::dpspages::BuildDisp6( g, GetGPC()->GetHardware(), GetGPC()->GetDataBus(), bfs, GetGPC(), idps );
+		for (int y = 2; y < 26; y++)
+		{
+			char line[52];
+			memcpy( line, g.r[y], 51 );
+			line[51] = '\0';
+			int last = 50;
+			while ((last >= 0) && (line[last] == ' ')) last--;
+			if (last < 0) continue;
+			line[last + 1] = '\0';
+			pMDU->mvprint( 0, static_cast<unsigned short>(y), line );
+		}
 	}
 
 	void SystemDisplays::OnPaint_GPCMEMORY_PASS( vc::MDU* pMDU ) const

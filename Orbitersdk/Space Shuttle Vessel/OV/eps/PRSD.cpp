@@ -140,7 +140,19 @@ namespace eps
 		delete H2ManifPress[1];
 	}
 
-	void PRSD::Realize( void )
+	double PRSD::GetO2TankPressurePsi( int index ) const
+{
+	if ((index < 0) || (static_cast<size_t>(index) >= O2press.size())) return -1.0;
+	return O2press[index] / PSI2PA;
+}
+
+double PRSD::GetH2TankPressurePsi( int index ) const
+{
+	if ((index < 0) || (static_cast<size_t>(index) >= H2press.size())) return -1.0;
+	return H2press[index] / PSI2PA;
+}
+
+void PRSD::Realize( void )
 	{
 		DiscreteBundle* pBundle = BundleManager()->CreateBundle( "PRSD_ValveComands", 16 );
 		O2Manif[0]->ConnectInput( 0, false, pBundle, 0 );

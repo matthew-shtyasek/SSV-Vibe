@@ -766,10 +766,13 @@ bool SimpleGPCSystem::IsValidDISP_GNC( unsigned short disp ) const
 	{
 		case 18:// GNC SYS SUMM 1
 			return true;
-		case 19:// GNC SYS SUMM 2
+		case 19:// GNC SYS SUMM 2 (COM 2.6: available in GNC OPS 1, 6, 2, 8 and 3)
 			switch (ReadCOMPOOL_IS( SCP_MM ) / 100)
 			{
+				case 1:
 				case 2:
+				case 3:
+				case 6:
 				case 8:
 					return true;
 				default:

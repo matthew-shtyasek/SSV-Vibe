@@ -38,6 +38,7 @@ Date         Developer
 2023/01/02   GLS
 2026/04/05   indy91
 ********************************************/
+#include "../DPSPageBuilders.h"
 #include "GNCDisplays.h"
 #include "../../../Atlantis.h"
 #include "../../IDP.h"
@@ -653,6 +654,9 @@ namespace dps
 						case 18:
 							OnPaint_DISP18_PASS( pMDU );// GNC SYS SUMM 1
 							return true;
+						case 19:
+							OnPaint_DISP19_PASS( pMDU );// GNC SYS SUMM 2
+							return true;
 						case 50:
 							OnPaint_SPEC50_PASS( pMDU );// HORIZ SIT
 							return true;
@@ -733,6 +737,9 @@ namespace dps
 						case 18:
 							OnPaint_DISP18_PASS( pMDU );// GNC SYS SUMM 1
 							return true;
+						case 19:
+							OnPaint_DISP19_PASS( pMDU );// GNC SYS SUMM 2
+							return true;
 						case 50:
 							OnPaint_SPEC50_PASS( pMDU );// HORIZ SIT
 							return true;
@@ -782,6 +789,9 @@ namespace dps
 					{
 						case 18:
 							OnPaint_DISP18_PASS( pMDU );// GNC SYS SUMM 1
+							return true;
+						case 19:
+							OnPaint_DISP19_PASS( pMDU );// GNC SYS SUMM 2
 							return true;
 						case 50:
 							OnPaint_SPEC50_PASS( pMDU );// HORIZ SIT
@@ -1093,6 +1103,10 @@ namespace dps
 		if (commfaultFA2) pMDU->DownArrow( 43, 6, dps::DEUATT_OVERBRIGHT );// FA2
 		if (commfaultFA3) pMDU->DownArrow( 45, 6, dps::DEUATT_OVERBRIGHT );// FA3
 		if (commfaultFA4) pMDU->DownArrow( 47, 6, dps::DEUATT_OVERBRIGHT );// FA4
+		// GPC 1..5 indicators on the GPC row (row 4 under the DPS 1..5 header numbers at columns 41, 43, 45, 47, 49)
+		const GPCHardware* ghw = GetGPC()->GetHardware();
+		for (int u = 1; u <= 5; u++)
+			if (dps::dpspages::GpcDownOnSumm( ghw, u )) pMDU->DownArrow( static_cast<unsigned int>(41 + (2 * (u - 1))), 4, dps::DEUATT_OVERBRIGHT );
 
 		// FCS
 

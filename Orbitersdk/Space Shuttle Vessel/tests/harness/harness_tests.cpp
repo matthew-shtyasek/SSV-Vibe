@@ -15,6 +15,7 @@
 #include "../../OV/APUModel.h"
 #include "../../OV/dps/SimpleMDM.h"
 #include "../../OV/dps/Software/SimpleFCOS_IO.h"
+#include "../../OV/dps/Software/DPSPageBuilders.h"
 #include "../../OV/dps/MasterTimingUnit.h"
 #include "../../OV/dps/ChecklistCommand.h"
 #include "../../OV/dps/ADC.h"
@@ -3801,6 +3802,174 @@ static void test_mtu_power_breakers_freeze_and_roundtrip( void )
 	bmtu->OnParseLine( "GMT0", "25000000.125" );
 	bmtu->OnPropagate( 0.0, 0.0, 0.0 );
 	CHECK( bmtu->GetGMTMilli( 0 ) == 125 );
+}
+
+// DISP 6 GPC/BUS STATUS layout and live model values in the pure grid builder (5 GPC modes/power/output/votes,
+// FC/PL bus failures, port select P/S, MMU status incl. data bus fault, BFS state, IDP power and MDM commfault words)
+static void test_disp6_page_grid_real_states( void )
+{
+	Shuttle s;
+	PoweredVessel( s );
+	dps::GPCHardware* hw = s.gpcHardware();
+	dps::SimpleShuttleBus* bus = s.gncGpc->GetDataBus();
+	dps::IDP* idps[4] = { s.wiring.idp[0], s.wiring.idp[1], s.wiring.idp[2], s.wiring.idp[3] };
+	auto build = [&]() { dps::PageGrid g; dps::dpspages::BuildDisp6( g, hw, bus, s.bfsGpc, s.gncGpc, idps ); return g; };
+
+	dps::PageGrid g0 = build();
+	for (int u = 0; u < 5; u++) CHECK( strncmp( &g0.r[4][7 + (5 * u)], "RUN", 3 ) == 0 );// all five running
+	CHECK( strstr( g0.r[9], "OK" ) != NULL );
+	CHECK( strncmp( &g0.r[10][27], "RDY", 3 ) == 0 && strncmp( &g0.r[10][39], "RDY", 3 ) == 0 );// MMU1 and MMU2 RDY
+
+	// GPC 4 HALT shows HALT in column 4 only and the pure SUMM indicator flags unit 4 not unit 1
+	s.GpcSwitches( 4, true, Shuttle::GPC_MODE_HALT );
+	s.Run( 1.0 );
+	dps::PageGrid g1 = build();
+	CHECK( strncmp( &g1.r[4][7 + (5 * 3)], "HALT", 4 ) == 0 );
+	CHECK( strncmp( &g1.r[4][7], "RUN", 3 ) == 0 );
+	CHECK( dps::dpspages::GpcDownOnSumm( hw, 4 ) && !dps::dpspages::GpcDownOnSumm( hw, 1 ) && !dps::dpspages::GpcDownOnSumm( hw, 5 ) );
+
+	// FC bus 1 failure shows FL in FC1 cell, FC2 stays OK
+	bus->SetBusFailed( 1, true );
+	dps::PageGrid g2 = build();
+	CHECK( strncmp( &g2.r[9][7], "FL", 2 ) == 0 && strncmp( &g2.r[9][11], "OK", 2 ) == 0 );
+	bus->SetBusFailed( 1, false );
+	// PL1 (bus 9) and PL2 (bus 10) failures show FL in their own cells
+	bus->SetBusFailed( 9, true ); bus->SetBusFailed( 10, true );
+	dps::PageGrid gpl = build();
+	CHECK( strncmp( &gpl.r[10][5], "FL", 2 ) == 0 && strncmp( &gpl.r[10][16], "FL", 2 ) == 0 );
+	bus->SetBusFailed( 9, false ); bus->SetBusFailed( 10, false );
+	// GPC 1 OUT = EN when output normal enabled; GPC 5 OUT = -- pre-engage with O6 GPC 5 BACKUP; VOTES '-' for BFS and numeric for PASS
+	CHECK( strncmp( &g0.r[5][7], "EN", 2 ) == 0 && strncmp( &g0.r[5][27], "--", 2 ) == 0 );
+	CHECK( g0.r[6][7] >= '0' && g0.r[6][7] <= '9' && g0.r[6][27] == '-' );
+
+	// MMU 1 data bus failure shows FLT instead of RDY
+	hw->SetMMUDataBusFailed( 1, true );
+	dps::PageGrid g3 = build();
+	CHECK( strncmp( &g3.r[10][27], "FLT", 3 ) == 0 );
+	hw->SetMMUDataBusFailed( 1, false );
+
+	// port mode string 2 secondary -> 'S', string 1 stays 'P'
+	bus->SetPortMode( 2, true );
+	dps::PageGrid g4 = build();
+	CHECK( g4.r[13][7] == 'P' && g4.r[13][11] == 'S' );
+	bus->SetPortMode( 2, false );
+
+	// IDP 2 power off (switch line 1) -> IDP 2 PWR cell '--', IDP 1 still 'ON'
+	s.Set( "C2_A12A1_A12A2_IDP", 1, false );
+	s.Run( 0.3 );
+	dps::PageGrid g5 = build();
+	CHECK( strncmp( &g5.r[18][7], "ON", 2 ) == 0 && strncmp( &g5.r[18][11], "--", 2 ) == 0 );
+	s.Set( "C2_A12A1_A12A2_IDP", 1, true );
+
+	// MDM FF1 commfault bit in the GPC's COMPOOL word 1 -> MDM FF cell 1 FL
+	const unsigned int savedW1 = s.gncGpc->ReadCOMPOOL_ID( SCP_COMMFAULT_WORD_1 );
+	s.gncGpc->WriteCOMPOOL_ID( SCP_COMMFAULT_WORD_1, (savedW1 & ~0x1001u) | 0x1u );
+	dps::PageGrid g6 = build();
+	CHECK( strncmp( &g6.r[20][9], "FL", 2 ) == 0 );
+	s.gncGpc->WriteCOMPOOL_ID( SCP_COMMFAULT_WORD_1, (savedW1 & ~0x1001u) | 0x1000u );
+	dps::PageGrid gfa = build();
+	CHECK( strncmp( &gfa.r[21][9], "FL", 2 ) == 0 && strncmp( &gfa.r[20][9], "OK", 2 ) == 0 );
+	s.gncGpc->WriteCOMPOOL_ID( SCP_COMMFAULT_WORD_1, savedW1 );
+
+	// BFS state cell: OFF while GPC 5 is in HALT (Alive() false), then ON/TRK once back in STBY with retained memory
+	s.GpcSwitches( 5, true, Shuttle::GPC_MODE_HALT );
+	s.Run( 0.5 );
+	dps::PageGrid gbOff = build();
+	CHECK( strncmp( &gbOff.r[15][6], "OFF", 3 ) == 0 );
+	s.GpcSwitches( 5, true, Shuttle::GPC_MODE_STBY );
+	s.Set( "O6_GPC5", 1, true );
+	s.Run( 1.0 );
+	dps::PageGrid gbOn = build();
+	if ( hw->BFSEngaged() ) CHECK( strncmp( &gbOn.r[15][6], "ENG", 3 ) == 0 );
+	else if ( s.bfsGpc->BfsTracking() ) CHECK( strncmp( &gbOn.r[15][6], "TRK", 3 ) == 0 );
+	else CHECK( strncmp( &gbOn.r[15][6], "ON", 2 ) == 0 );
+}
+
+// SM SYS SUMM 2 (DISP 79) fills only real model values (PRSD tank psi, APU injector temp/speed %/fuel %, HYD pump pressure),
+// leaves unmodeled EGT and ECLSS cells blank; DISP 19 selectable in OPS 3 per COM; SPEC 0 GPC MEMORY items verified
+static void test_sm_sys_summ2_live_and_spec0_spec19_checks( void )
+{
+	Shuttle s;
+	PoweredVessel( s );
+	const eps::PRSD* prsd = (s.wiring.prsd != NULL) ? s.wiring.prsd : dynamic_cast<eps::PRSD*>(s.director->GetSubsystemByName( "PRSD" ));
+	CHECK( prsd != NULL );
+	const APU* apus[3] = { s.wiring.apu[0], s.wiring.apu[1], s.wiring.apu[2] };
+	CHECK( (apus[0] != NULL) && (apus[1] != NULL) && (apus[2] != NULL) );
+
+	dps::PageGrid g;
+	dps::dpspages::BuildSmSumm2( g, prsd, apus );
+	char expect[24];
+	const int ntk = prsd->GetTankPairCount();
+	CHECK( ntk >= 1 );// at least one PRSD tank pair modeled
+	for (int t = 0; t < ntk && t < 5; t++)
+	{
+		sprintf_s( expect, sizeof( expect ), "%4.0f", prsd->GetH2TankPressurePsi( t ) );
+		CHECK( strncmp( &g.r[3][27 + (5 * t)], expect, 4 ) == 0 );
+		sprintf_s( expect, sizeof( expect ), "%4.0f", prsd->GetO2TankPressurePsi( t ) );
+		CHECK( strncmp( &g.r[4][27 + (5 * t)], expect, 4 ) == 0 );
+	}
+	for (int k = 0; k < 3; k++)
+	{
+		sprintf_s( expect, sizeof( expect ), "%4.0f", apus[k]->GetInjectorTemperature() );
+		CHECK( strncmp( &g.r[22][9 + (5 * k)], expect, 4 ) == 0 );
+		sprintf_s( expect, sizeof( expect ), "%4.0f", apus[k]->GetAPUSpeed() );
+		CHECK( strncmp( &g.r[23][9 + (5 * k)], expect, 4 ) == 0 );
+		sprintf_s( expect, sizeof( expect ), "%4.0f", (apus[k]->GetFuelLevel() / APU_FUEL_TANK_MASS) * 100.0 );
+		CHECK( strncmp( &g.r[24][9 + (5 * k)], expect, 4 ) == 0 );
+		sprintf_s( expect, sizeof( expect ), "%4.0f", apus[k]->GetHydraulicPressure() );
+		CHECK( strncmp( &g.r[17][33 + (5 * k)], expect, 4 ) == 0 );
+		// EGT row value cells stay blank: not relabeled from other temperatures
+		for (int d = 0; d < 4; d++) CHECK( g.r[17][9 + (5 * k) + d] == ' ' );
+	}
+	// ECLSS labels present but value cells not filled with invented pressures
+	CHECK( strstr( g.r[8], "PRESS" ) != NULL );
+	CHECK( strstr( g.r[17], "EGT" ) != NULL );
+
+	// real CNTL bus voltages in EPS model feed DISP 78 (no NaN, nominal ~28 V when all feeds healthy)
+	epsmodel::Eps& m = s.wiring.power->Model();
+	for (int u = 0; u < 9; u++) CHECK( m.ControlBusVoltage( u ) > 24.5 );
+	// DISP 78 CNTL cells via the shared pure builder: nominal values without stars; overloaded CNTL AB1 below 24.5 V gets '*'
+	dps::PageGrid cn0;
+	dps::dpspages::BuildSmSumm1Cntl( cn0, m );
+	for (int k = 0; k < 3; k++)
+		for (int r = 0; r < 3; r++)
+		{
+			char cv[16];
+			sprintf_s( cv, sizeof( cv ), "%4.1f", m.ControlBusVoltage( (3 * k) + r ) );
+			CHECK( strncmp( &cn0.r[8 + r][34 + (5 * k)], cv, 4 ) == 0 && cn0.r[8 + r][33 + (5 * k)] == ' ' );
+		}
+	const double savedLoad = m.cntlLoadW[0];
+	m.cntlLoadW[0] = 1500.0;
+	double w = 0.0;
+	while ((m.ControlBusVoltage( 0 ) >= epsmodel::CNTL_SM_ALERT) && (w < 40.0)) { s.Run( 0.5 ); w += 0.5; }
+	m.cntlLoadW[0] = savedLoad;
+	CHECK( m.ControlBusVoltage( 0 ) < epsmodel::CNTL_SM_ALERT );
+	dps::PageGrid cn1;
+	dps::dpspages::BuildSmSumm1Cntl( cn1, m );
+	CHECK( cn1.r[8][33] == '*' );
+	for (int u = 1; u < 9; u++)
+		if (m.ControlBusVoltage( u ) >= epsmodel::CNTL_SM_ALERT) CHECK( cn1.r[8 + (u % 3)][33 + (5 * (u / 3))] == ' ' );
+
+	// DISP 19 valid in GNC OPS 3 per COM 2.6, and SPEC 0 works on PASS and BFS
+	s.gncGpc->SetMajorMode( 301 );
+	s.Run( 0.5 );
+	CHECK( s.gncGpc->GetMajorMode() == 301 );
+	CHECK( s.gncGpc->SetSPECDISP( 19, 1 ) == 2 );// DISP 19 selected in OPS 3
+	s.gncGpc->SetMajorMode( 201 );
+	s.Run( 0.5 );
+	CHECK( s.gncGpc->SetSPECDISP( 19, 1 ) == 2 );// still valid in OPS 2
+
+	// SPEC 0 GPC MEMORY implemented items (26 ENG UNITS range, 27 HEX reset, 28 ADD ID hex) accept valid and reject invalid entries
+	CHECK( s.gncGpc->SetSPECDISP( 0, 1 ) == 1 );
+	CHECK( s.gncGpc->ItemInput( 0, 26, "105", 1 ) );
+	CHECK( !s.gncGpc->ItemInput( 0, 26, "99", 1 ) );
+	CHECK( !s.gncGpc->ItemInput( 0, 26, "150", 1 ) );
+	CHECK( s.gncGpc->ItemInput( 0, 28, "10", 1 ) );// hex 0x10 valid COMPOOL address
+	CHECK( !s.gncGpc->ItemInput( 0, 28, "ZZ", 1 ) );// not hex
+	CHECK( s.gncGpc->ItemInput( 0, 27, "", 1 ) );
+	CHECK( !s.gncGpc->ItemInput( 0, 25, "1", 1 ) );// unmodeled item rejected honestly, not fake-accepted
+	// BFS SPEC 0 also selects its memory page (painted as BFS MEMORY with BFS header marker)
+	CHECK( s.bfsGpc->SetSPECDISP( 0, 1 ) == 1 );
 }
 
 // GPC 5 BFS hardware: software executes in STBY and RUN (MODE talkback RUN in both), HALT stops it (barberpole),
@@ -8138,6 +8307,8 @@ static const TestCase TESTS[] = {
 		{"gpc_fail_votes_light_the_cam_and_the_gpc_lamp", test_gpc_fail_votes_light_the_cam_and_the_gpc_lamp},
 		{"gpc4_stop_lights_cam_gpc_lamp_and_message", test_gpc4_stop_lights_cam_gpc_lamp_and_message},
 		{"bfs_gpc5_modes_and_no_cam_votes", test_bfs_gpc5_modes_and_no_cam_votes},
+		{"disp6_page_grid_real_states", test_disp6_page_grid_real_states},
+		{"sm_sys_summ2_live_and_spec0_spec19_checks", test_sm_sys_summ2_live_and_spec0_spec19_checks},
 		{"bfs_tracking_bfccrt_and_pages", test_bfs_tracking_bfccrt_and_pages},
 		{"bfs_engage_handoff_and_disengage", test_bfs_engage_handoff_and_disengage},
 		{"gpc_halt_keeps_memory_and_needs_no_ipl", test_gpc_halt_keeps_memory_and_needs_no_ipl},
