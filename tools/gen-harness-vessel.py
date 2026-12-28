@@ -25,6 +25,7 @@ WIRING = [
     (r'pIDP\[(\d)\]', r'wiring.idp[\1]'),
     (r'pMTU', 'wiring.mtu'),
     (r'pSimpleGPC2', 'smGpc'),
+    (r'pSimpleGPC5', 'bfsGpc'),
     (r'pSimpleGPC', 'gncGpc'),
 ]
 
@@ -37,7 +38,7 @@ LOCALS = [
 # the classes whose header has another name
 HEADER_OF = {'RadarAltimeter': 'RA'}
 
-BUS = [("SimpleGPC1", 1), ("SimpleGPC2", 2), ("EIU1", 17), ("EIU2", 23), ("EIU3", 24), ("HUD1", 6), ("HUD2", 9),
+BUS = [("SimpleGPC1", 1), ("SimpleGPC2", 2), ("SimpleGPC5", 5), ("EIU1", 17), ("EIU2", 23), ("EIU3", 24), ("HUD1", 6), ("HUD2", 9),
        ("SimpleMDM_FF1", 25), ("SimpleMDM_FF2", 26), ("SimpleMDM_FF3", 27), ("SimpleMDM_FF4", 28),
        ("SimpleMDM_FA1", 19), ("SimpleMDM_FA2", 20), ("SimpleMDM_FA3", 21), ("SimpleMDM_FA4", 22),
        ("SimpleMDM_PF1", 29), ("SimpleMDM_PF2", 30),
