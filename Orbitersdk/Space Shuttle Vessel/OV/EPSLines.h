@@ -59,7 +59,10 @@ namespace epslines
 		SW_PL_AUX = 62,// PAYLOAD AUX ON (position 1)
 		SW_PL_AFT_MNB = 63,// PAYLOAD AFT MN B ON (position 1)
 		SW_PL_AFT_MNC = 64,// PAYLOAD AFT MN C ON (position 1)
-		SW_LINES = 65
+		SW_PL_PRI_MNB_OFF = 65,// PAYLOAD PRI MN B OFF (position 0 of momentary switch; contactor opens on command)
+		SW_PL_PRI_FC3_OFF = 66,// PAYLOAD PRI FC 3 OFF (position 0)
+		SW_PL_PRI_MNC_OFF = 67,// PAYLOAD PRI MN C OFF (position 0)
+		SW_LINES = 68
 	};
 
 	// talkbacks: the line of the first unit of each group

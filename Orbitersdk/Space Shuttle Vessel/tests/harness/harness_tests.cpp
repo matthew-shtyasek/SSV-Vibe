@@ -761,35 +761,42 @@ static void test_eps_r1_payload_and_control_buses( void )
 	CHECK( e->PriPlSource() == -1 );
 	CHECK( !EpsTalkback( s, epslines::TBL_PRI_MNB ) && !EpsTalkback( s, epslines::TBL_PRI_FC3 ) && !EpsTalkback( s, epslines::TBL_PRI_MNC ) );
 
-	// backdoor bus tie prevention on PRI PL: FC 3 preferred over MN B over MN C, only its flag live
-	EpsSwitch( s, epslines::SW_PL_PRI_MNB, true );
-	EpsSwitch( s, epslines::SW_PL_PRI_MNC, true );
-	EpsSwitch( s, epslines::SW_PL_PRI_FC3, true );
-	s.Run( 1.0 );
-	CHECK( e->PriPlSource() == 0 );
-	CHECK( EpsTalkback( s, epslines::TBL_PRI_FC3 ) && !EpsTalkback( s, epslines::TBL_PRI_MNB ) && !EpsTalkback( s, epslines::TBL_PRI_MNC ) );
-	EpsSwitch( s, epslines::SW_PL_PRI_FC3, false );
-	s.Run( 1.0 );
-	CHECK( e->PriPlSource() == 1 && EpsTalkback( s, epslines::TBL_PRI_MNB ) && !EpsTalkback( s, epslines::TBL_PRI_FC3 ) );
-	EpsSwitch( s, epslines::SW_PL_PRI_MNB, false );
-	EpsSwitch( s, epslines::SW_PL_PRI_MNC, false );
-	s.Run( 1.0 );
-	CHECK( e->PriPlSource() == -1 && !EpsTalkback( s, epslines::TBL_PRI_MNC ) );
+	// USA005437 4.6.1.6: momentary spring-loaded PRI PL switches latch contactors; multiple sources may be connected (back-door tie allowed)
+	auto pressPri = [&]( int onLine, int offLine, bool pressOn ) {
+		const int line = pressOn ? onLine : offLine;
+		EpsSwitch( s, line, true ); s.Run( 0.3 );
+		EpsSwitch( s, line, false ); s.Run( 0.3 );// switch springs back to center: both lines off
+	};
+	// press MN B ON then release: contactor stays closed after release
+	pressPri( epslines::SW_PL_PRI_MNB, epslines::SW_PL_PRI_MNB_OFF, true );
+	CHECK( e->PriPlContactorClosed( 1 ) && EpsTalkback( s, epslines::TBL_PRI_MNB ) );
+	CHECK( !EpsTalkback( s, epslines::TBL_PRI_FC3 ) && !EpsTalkback( s, epslines::TBL_PRI_MNC ) );
+	// connect FC 3 and MN C as well: all three contactors closed simultaneously, each with its own talkback
+	pressPri( epslines::SW_PL_PRI_FC3, epslines::SW_PL_PRI_FC3_OFF, true );
+	pressPri( epslines::SW_PL_PRI_MNC, epslines::SW_PL_PRI_MNC_OFF, true );
+	s.Run( 2.0 );
+	CHECK( e->PriPlClosedMask() == 7 );
+	CHECK( EpsTalkback( s, epslines::TBL_PRI_MNB ) && EpsTalkback( s, epslines::TBL_PRI_FC3 ) && EpsTalkback( s, epslines::TBL_PRI_MNC ) );
+	// OFF command on FC 3 opens only FC 3; MNB and MNC stay closed
+	pressPri( epslines::SW_PL_PRI_FC3, epslines::SW_PL_PRI_FC3_OFF, false );
+	CHECK( ( e->PriPlClosedMask() == 6 ) );
+	pressPri( epslines::SW_PL_PRI_MNB, epslines::SW_PL_PRI_MNB_OFF, false );
+	pressPri( epslines::SW_PL_PRI_MNC, epslines::SW_PL_PRI_MNC_OFF, false );
+	CHECK( e->PriPlClosedMask() == 0 && !EpsTalkback( s, epslines::TBL_PRI_MNC ) );
 
-	// PRI interface protection trips on overload and recovers after cycling the source switch OFF -> ON
-	e->Model().plLoadW[epsmodel::PL_PRI] = 9500.0;// above 5 kW / 8 kW MN B rating, FC 3 off so MN B selected
-	EpsSwitch( s, epslines::SW_PL_PRI_MNB, true );
-	s.Run( 30.0 );
-	CHECK( e->PriPlSource() == -1 );// interface protection tripped
+	// PRI interface protection trips on overload and recovers after OFF -> ON cycle of the source switch
+	e->Model().plLoadW[epsmodel::PL_PRI] = 9500.0;// above MNB rating, only MN B closed
+	pressPri( epslines::SW_PL_PRI_MNB, epslines::SW_PL_PRI_MNB_OFF, true );
+	for ( double t = 0.0; ( t < 60.0 ) && e->PriPlContactorClosed( 1 ); t += 1.0 ) s.Run( 1.0 );
+	CHECK( !e->PriPlContactorClosed( 1 ) );// interface protection tripped and contactor latched open
 	CHECK( !EpsTalkback( s, epslines::TBL_PRI_MNB ) );
 	e->Model().plLoadW[epsmodel::PL_PRI] = 0.0;
-	EpsSwitch( s, epslines::SW_PL_PRI_MNB, false );
-	s.Run( 0.5 );
-	EpsSwitch( s, epslines::SW_PL_PRI_MNB, true );
 	s.Run( 2.0 );
-	CHECK( e->PriPlSource() == 1 && EpsTalkback( s, epslines::TBL_PRI_MNB ) );
-	EpsSwitch( s, epslines::SW_PL_PRI_MNB, false );
-	s.Run( 0.5 );
+	CHECK( !e->PriPlContactorClosed( 1 ) );// overload gone but contactor does not self-reclose
+	pressPri( epslines::SW_PL_PRI_MNB, epslines::SW_PL_PRI_MNB_OFF, false );
+	pressPri( epslines::SW_PL_PRI_MNB, epslines::SW_PL_PRI_MNB_OFF, true );
+	CHECK( e->PriPlContactorClosed( 1 ) && EpsTalkback( s, epslines::TBL_PRI_MNB ) );
+	pressPri( epslines::SW_PL_PRI_MNB, epslines::SW_PL_PRI_MNB_OFF, false );
 
 	// AFT, CABIN and AUX payload buses switch on their R1 controls
 	CHECK( e->Model().PayloadVoltage( epsmodel::PL_AFT_B ) < 1.0 );
@@ -855,7 +862,8 @@ static void test_eps_r1_and_powerdown_roundtrip( void )
 		eps::PowerSystem* ea = a.AddEPS();
 		a.Realize();
 		for (int k = 0; k < 3; k++) { EpsSwitch( a, epslines::SW_ESS_FC + k, true ); EpsSwitch( a, epslines::SW_ESS_MN + k, true ); }
-		EpsSwitch( a, epslines::SW_PL_PRI_FC3, true );
+		a.Run( 1.0 );// simulation stepping before momentary switch press (first-step edge guard initializes swPrev)
+		EpsSwitch( a, epslines::SW_PL_PRI_FC3, true ); a.Run( 0.3 ); EpsSwitch( a, epslines::SW_PL_PRI_FC3, false );// spring release back to center
 		EpsSwitch( a, epslines::SW_PL_AFT_MNC, true );
 		EpsSwitch( a, epslines::SW_PL_CABIN_A, true );
 		ea->SetPowerdownGroup( 0, true );
@@ -879,7 +887,7 @@ static void test_eps_r1_and_powerdown_roundtrip( void )
 	b.Realize();
 	// restore the panel switch positions (PanelR1 restores BasicSwitch positions and their lines on scenario load)
 	for (int k = 0; k < 3; k++) { EpsSwitch( b, epslines::SW_ESS_FC + k, true ); EpsSwitch( b, epslines::SW_ESS_MN + k, true ); }
-	EpsSwitch( b, epslines::SW_PL_PRI_FC3, true );
+	// PRI PL momentary switch intentionally NOT pressed on reload: contactor must restore its latched closed state from PRIPL_ST
 	EpsSwitch( b, epslines::SW_PL_AFT_MNC, true );
 	EpsSwitch( b, epslines::SW_PL_CABIN_A, true );
 	b.Run( 3.0 );
@@ -901,6 +909,59 @@ static void test_eps_r1_and_powerdown_roundtrip( void )
 	c.Run( 3.0 );
 	CHECK( !ec->AnyEssentialBusPowered() );// ESS switch control power genuinely absent after settling
 	CHECK( ec->PriPlSource() == 0 );
+}
+
+// PRI PL real discrete edge sequence through PowerSystem: spring release retention, parallel contactors, back-door tie current and save/load
+static void test_acc2_pri_pl_impulse_backdoor_and_save( void )
+{
+	using namespace epsmodel;
+	Shuttle s;
+	s.AddSystems();
+	eps::PowerSystem* e = s.AddEPS();
+	s.Realize();
+	for ( int k = 0; k < 3; k++ ) { EpsSwitch( s, epslines::SW_ESS_FC + k, true ); EpsSwitch( s, epslines::SW_ESS_MN + k, true ); }
+	s.Run( 5.0 );
+
+	auto pulse = [&]( int line ) { EpsSwitch( s, line, true ); s.Run( 0.4 ); EpsSwitch( s, line, false ); s.Run( 0.4 ); };
+	// pulse MNB ON, release -> contactor stays latched for 20 s without any switch held
+	pulse( epslines::SW_PL_PRI_MNB );
+	s.Run( 20.0 );
+	CHECK( e->PriPlContactorClosed( 1 ) && EpsTalkback( s, epslines::TBL_PRI_MNB ) );
+
+	// parallel with MNC: both closed and both talkbacks lit
+	pulse( epslines::SW_PL_PRI_MNC );
+	CHECK( e->PriPlContactorClosed( 1 ) && e->PriPlContactorClosed( 2 ) && ( e->PriPlClosedMask() == 6 ) );
+	CHECK( EpsTalkback( s, epslines::TBL_PRI_MNB ) && EpsTalkback( s, epslines::TBL_PRI_MNC ) );
+
+	// back-door bus tie: open MNB main feed with its R1 switch (FC/MAIN BUS B OFF) and add a load on MNB -> MNC feeds MNB through PRI PL
+	e->Model().AddLoad( N_MNB, 8000.0, 0.0 );// 8 kW consumer on MNB after main bus separated (plain load, no RPC trip on this stand)
+	EpsSwitch( s, epslines::SW_FCBUS_OFF + 1, true ); s.Run( 0.3 ); EpsSwitch( s, epslines::SW_FCBUS_OFF + 1, false );
+	e->Model().Settle( 40 );// settle voltages with tie open vs tie closed below
+	const double mnBBefore = e->Model().volt[N_MNB];
+	// momentarily open MNB contactor to measure MNB bus without tie, then re-close MNB for tie measurement
+	pulse( epslines::SW_PL_PRI_MNB_OFF );
+	e->Model().Settle( 40 );
+	const double mnBOpen = e->Model().volt[N_MNB];
+	pulse( epslines::SW_PL_PRI_MNB );
+	s.Run( 1.0 );
+	const double mnBTied = e->Model().volt[N_MNB];
+	CHECK( mnBOpen < mnBBefore + 1.0 );
+	// branch BR_PL_MNB current direction is N_MNB -> N_PLPRI: negative current = current from PRI PL into MNB bus (back-door feed)
+	const double tieCurrent = e->Model().br[epsmodel::BR_PL_MNB].current;
+	CHECK( tieCurrent < -5.0 || mnBTied > mnBOpen + 0.5 );
+	CHECK( e->Model().converged );
+
+	// save/load preserves parallel contactors and tripped/open latch without any switch lines held on reload
+	std::string saved = SaveScenario( s );
+	CHECK( saved.find( "PRIPL_ST " ) != std::string::npos );
+	Shuttle r;
+	r.AddSystems();
+	eps::PowerSystem* er = r.AddEPS();
+	LoadScenario( r, saved );
+	CHECK( er->PriPlContactorClosed( 1 ) && er->PriPlContactorClosed( 2 ) );
+	r.Realize();
+	r.Run( 3.0 );// switch lines not pressed (all zero): latched positions survive on reloaded vessel
+	CHECK( er->PriPlContactorClosed( 1 ) && er->PriPlContactorClosed( 2 ) );
 }
 
 // switchable NASA powerdown groups A, B, C (Willsey & Bailey NTRS 20110000783) with real load effects on modelled consumers
@@ -8489,6 +8550,7 @@ static const TestCase TESTS[] = {
 		{"eps_ac_valves_need_ac_power_and_resume", test_eps_ac_valves_need_ac_power_and_resume},
 		{"eps_lighting_demand_independent_of_dimming", test_eps_lighting_demand_independent_of_dimming},
 		{"eps_r1_payload_and_control_buses", test_eps_r1_payload_and_control_buses},
+		{"acc2_pri_pl_impulse_backdoor_and_save", test_acc2_pri_pl_impulse_backdoor_and_save},
 		{"eps_r1_and_powerdown_roundtrip", test_eps_r1_and_powerdown_roundtrip},
 		{"eps_powerdown_groups_switchable", test_eps_powerdown_groups_switchable},
 		{"eps_srb_et_mec_stage_power", test_eps_srb_et_mec_stage_power},

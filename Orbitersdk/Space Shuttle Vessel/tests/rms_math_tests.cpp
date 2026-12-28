@@ -5041,42 +5041,70 @@ static void test_eps_payload_interfaces( void )
 	{
 		Eps e;
 		e.StartNominal();
-		e.plPriMnb = e.plPriFc3 = e.plPriMnc = true;
-		e.Settle( 10 );
-		CHECK( e.PriPlSource() == 0 );
-		e.plPriFc3 = false;
-		e.Settle( 5 );
-		CHECK( e.PriPlSource() == 1 );
-		e.plPriMnb = false;
-		e.Settle( 5 );
-		CHECK( e.PriPlSource() == 2 );
-		e.plPriMnc = false;
-		e.Settle( 5 );
-		CHECK( e.PriPlSource() == -1 );
+		auto pressOn = [&]( int k ) { e.plPriOnCmd[k] = true; e.Step( 0.05 ); e.plPriOnCmd[k] = false; e.Settle( 3 ); };
+		auto pressOff = [&]( int k ) { e.plPriOffCmd[k] = true; e.Step( 0.05 ); e.plPriOffCmd[k] = false; e.Settle( 3 ); };
+		// indices: 0 = FC 3, 1 = MN B, 2 = MN C; momentary commands latch independent contactors after release (USA005437 4.6.1.6)
+		CHECK( e.PriPlClosedMask() == 0 );
+		pressOn( 0 );
+		CHECK( e.PriPlContactorClosed( 0 ) && (e.PriPlClosedMask() == 1) );
+		e.Settle( 50 );// switch long released: contactor stays closed
+		CHECK( e.PriPlContactorClosed( 0 ) && (e.PayloadVoltage( PL_PRI ) > 27.0) );
 
-		// FC 3 interface: 7 kW continuous fine, sustained overload above 12 kW trips contactor
-		e.plLoadW[PL_PRI] = 7000.0;
-		e.plPriFc3 = e.plPriMnb = true;
-		e.Settle( 60 );
-		CHECK( e.PriPlSource() == 0 );
+		// parallel connection of multiple sources is allowed (no single-source interlock)
+		pressOn( 1 ); CHECK( e.PriPlClosedMask() == 3 );// FC 3 + MN B
+		pressOn( 2 ); CHECK( e.PriPlClosedMask() == 7 );// all three sources parallel
+		pressOff( 2 ); CHECK( e.PriPlClosedMask() == 3 );
+		pressOff( 0 ); CHECK( e.PriPlClosedMask() == 2 );
+		pressOff( 1 ); CHECK( e.PriPlClosedMask() == 0 );
+		e.Settle( 30 ); CHECK( e.PayloadVoltage( PL_PRI ) < 1.0 );
+
+		// FC 3 feeder protection: 7 kW continuous fine, sustained 13 kW trips contactor open; stays tripped until OFF/reset cycle
+		pressOn( 0 );
+		e.plLoadW[PL_PRI] = 7000.0; e.Settle( 600 );
+		CHECK( e.PriPlContactorClosed( 0 ) && (e.PayloadVoltage( PL_PRI ) > 26.0) );
+		e.plLoadW[PL_PRI] = 13000.0; e.Settle( 1200 );
+		CHECK( !e.PriPlContactorClosed( 0 ) && (e.PriPlClosedMask() == 0) );
+		e.plLoadW[PL_PRI] = 6000.0; e.Settle( 20 );
+		CHECK( !e.PriPlContactorClosed( 0 ) );// latched open until reset
+		pressOff( 0 ); pressOn( 0 );
+		CHECK( e.PriPlContactorClosed( 0 ) && (e.PayloadVoltage( PL_PRI ) > 26.0) );
+		pressOff( 0 );
+
+		// MN B feeder protection: 5 kW fine, sustained 9 kW trips
+		e.plLoadW[PL_PRI] = 5000.0; pressOn( 1 ); e.Settle( 600 );
+		CHECK( e.PriPlContactorClosed( 1 ) );
+		e.plLoadW[PL_PRI] = 9000.0; e.Settle( 1200 );
+		CHECK( !e.PriPlContactorClosed( 1 ) );
+		e.plLoadW[PL_PRI] = 0.0; pressOff( 1 );
+
+		// parallel current sharing: 9 kW shared by MNB and MNC is ~4.5 kW per contactor -> below 5 kW rating, neither trips
+		pressOn( 1 ); pressOn( 2 );
+		e.plLoadW[PL_PRI] = 9000.0; e.Settle( 600 );
+		CHECK( e.PriPlContactorClosed( 1 ) && e.PriPlContactorClosed( 2 ) );
 		CHECK( e.PayloadVoltage( PL_PRI ) > 26.0 );
-		e.plLoadW[PL_PRI] = 13000.0;
-		e.Settle( 300 );
-		CHECK( e.PriPlSource() == -1 );// tripped and interlock does not parallel another source
-		CHECK( e.PayloadVoltage( PL_PRI ) < 2.0 );
-		e.plLoadW[PL_PRI] = 6000.0;
-		e.ResetPayloadProtection( 0 );
-		e.Settle( 20 );
-		CHECK( e.PriPlSource() == 0 );
 
-		// MN B backup: 5 kW continuous fine, > 8 kW sustained trips
-		e.plPriFc3 = false;
-		e.plLoadW[PL_PRI] = 5000.0;
-		e.Settle( 30 );
-		CHECK( e.PriPlSource() == 1 );
-		e.plLoadW[PL_PRI] = 9000.0;
-		e.Settle( 300 );
-		CHECK( e.PriPlSource() == -1 );
+		// back-door bus tie: MNB main source open so MNB sags; closing MNC then MNB contactors feeds MNB from MNC through PRI PL
+		{
+			Eps t;
+			const int mnbLoad = t.AddLoad( N_MNB, 10000.0, 0.0 );// consumer drawing 10 kW on MNB once MNB is separated from FC 2
+			t.StartNominal();
+			t.br[BR_FC_MAIN + 1].closed = false;
+			t.Settle( 60 );
+			CHECK( t.volt[N_MNB] < 20.0 );// MNB down
+			// ohmic consumer on MNB via Load::shortR (draws v/shortR regardless of dropped latch): clean KCL measurement of tie currents
+			t.load[mnbLoad].power = 0.0; t.load[mnbLoad].shortR = 0.1; t.load[mnbLoad].rFeed = 0.0;
+			t.load[mnbLoad].on = true; t.load[mnbLoad].tripped = false;
+			t.plPriOnCmd[2] = true; t.Step( 0.05 ); t.plPriOnCmd[2] = false; t.Step( 0.05 );// MNC contactor closes onto PRI PL
+			t.plPriOnCmd[1] = true; t.Step( 0.05 ); t.plPriOnCmd[1] = false; t.Settle( 10 );// MNB contactor closes -> back-door bus tie
+			CHECK( t.PriPlContactorClosed( 2 ) && t.PriPlContactorClosed( 1 ) );
+			CHECK( t.converged );
+			// branch BR_PL_MNB direction is N_MNB -> N_PLPRI: negative current = current from PRI PL back into MNB to feed its load,
+			// and MNC branch current flows N_MNC -> N_PLPRI (positive): real power transfer from MNC through PRI PL to MNB
+			if ( t.br[BR_PL_MNB].current >= -50.0 ) printf( "bd3: vMNB=%.2f vPL=%.2f vMNC=%.2f iMNBbr=%.2f iMNCbr=%.2f lCur=%.2f lDrop=%d\n", t.volt[N_MNB], t.volt[N_PLPRI], t.volt[N_MNC], t.br[BR_PL_MNB].current, t.br[BR_PL_MNC].current, t.load[mnbLoad].current, t.load[mnbLoad].dropped );
+			CHECK( t.br[BR_PL_MNB].current < -50.0 );
+			CHECK( t.br[BR_PL_MNC].current > 50.0 );
+			CHECK( t.volt[N_MNB] > 26.0 );// MNB bus energized from MNC through the payload bus tie
+		}
 	}
 
 	{

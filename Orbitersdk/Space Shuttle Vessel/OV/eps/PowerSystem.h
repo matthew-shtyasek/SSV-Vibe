@@ -110,6 +110,8 @@ namespace eps
 		double GsePower( void ) const {return model.GsePower();}
 		/** Source contactor to PRI PL: 0 FC 3, 1 MN B, 2 MN C, -1 none. */
 		int PriPlSource( void ) const {return model.PriPlSource();}
+		bool PriPlContactorClosed( int k ) const {return model.PriPlContactorClosed( k );}
+		int PriPlClosedMask( void ) const {return model.PriPlClosedMask();}
 		/** Switchable NASA powerdown groups A (0), B (1), C (2) (Willsey & Bailey NTRS 20110000783: B and C only after A, C independent of B). */
 		bool PowerdownGroup( int group ) const {return (group >= 0) && (group < 3) && (((pdGroups >> group) & 1) != 0);}
 		void SetPowerdownGroup( int group, bool on );

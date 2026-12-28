@@ -1004,6 +1004,10 @@ namespace vc
 		pPayloadPriMNB->ConnectPort( 2, swb[BundleOf( SW_PL_PRI_MNB )], LineOf( SW_PL_PRI_MNB ) );
 		pPayloadPriFC3->ConnectPort( 2, swb[BundleOf( SW_PL_PRI_FC3 )], LineOf( SW_PL_PRI_FC3 ) );
 		pPayloadPriMNC->ConnectPort( 2, swb[BundleOf( SW_PL_PRI_MNC )], LineOf( SW_PL_PRI_MNC ) );
+		// position 0 = momentary OFF command (switch springs back to center 1; OFF lines at indices 65..67 in bundle 4)
+		pPayloadPriMNB->ConnectPort( 0, swb[BundleOf( SW_PL_PRI_MNB_OFF )], LineOf( SW_PL_PRI_MNB_OFF ) );
+		pPayloadPriFC3->ConnectPort( 0, swb[BundleOf( SW_PL_PRI_FC3_OFF )], LineOf( SW_PL_PRI_FC3_OFF ) );
+		pPayloadPriMNC->ConnectPort( 0, swb[BundleOf( SW_PL_PRI_MNC_OFF )], LineOf( SW_PL_PRI_MNC_OFF ) );
 		pPayloadAux->ConnectPort( 1, swb[BundleOf( SW_PL_AUX )], LineOf( SW_PL_AUX ) );
 		pPayloadAftMNB->ConnectPort( 1, swb[BundleOf( SW_PL_AFT_MNB )], LineOf( SW_PL_AFT_MNB ) );
 		pPayloadAftMNC->ConnectPort( 1, swb[BundleOf( SW_PL_AFT_MNC )], LineOf( SW_PL_AFT_MNC ) );

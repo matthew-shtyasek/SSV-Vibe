@@ -122,14 +122,17 @@ namespace epsmodel
 	inline constexpr double LEN_FC_MAIN = 10.0, LEN_ESS_FC = 8.0, LEN_TIE = 4.0;// [m] [E] of the cables
 
 	// ---- the network
-	enum Node {N_FC1 = 0, N_FC2, N_FC3, N_MNA, N_MNB, N_MNC, N_ESS1BC, N_ESS2CA, N_ESS3AB, NODE_COUNT};
+	enum Node {N_FC1 = 0, N_FC2, N_FC3, N_MNA, N_MNB, N_MNC, N_ESS1BC, N_ESS2CA, N_ESS3AB, N_PLPRI, NODE_COUNT};
 	enum BranchId
 	{
 		BR_FC_MAIN = 0,// + fuel cell (0-2): the switch FC/MAIN BUS (contactor and cable), the fuel cell terminal to its main bus
 		BR_TIE_AB = 3, BR_TIE_BC = 4, BR_TIE_CA = 5,// the contactors of the bus ties
 		BR_ESS_FC = 6,// + fuel cell (0-2): the fuel cell to its essential bus (ESS BUS SOURCE FC)
 		BR_ESS_MN = 9,// + 2 * essential bus + 0/1: the main buses to the essential bus through RPC and diodes (ESS1BC: MNB, MNC; ESS2CA: MNC, MNA; ESS3AB: MNA, MNB)
-		BRANCH_COUNT = 15
+		BR_PL_FC3 = 15,// PRI PL source contactor from fuel cell 3 output node to the shared primary payload bus node (N_PLPRI)
+		BR_PL_MNB = 16,// PRI PL source contactor from MN B to N_PLPRI
+		BR_PL_MNC = 17,// PRI PL source contactor from MN C to N_PLPRI
+		BRANCH_COUNT = 18
 	};
 
 	inline constexpr double R_FC_MAIN = 0.0013;// [ohm] [E] about 0.3 V of drop at 230 A (the difference between the fuel cell and the bus in the displays of JSC)
@@ -577,6 +580,11 @@ class Eps
 		double cntlLoadW[9];// [W] load of each control bus (15 W default [E]); tests can raise one to overload its RPC feeds
 		bool plControl = true;
 		bool plPriMnb = false, plPriFc3 = false, plPriMnc = false;
+		// momentary R1 switch commands for one step (edge from switch position 2 ON / position 0 OFF; switch springs back to center 1)
+		bool plPriOnCmd[3] = {false, false, false};// index 0 = FC 3, 1 = MN B, 2 = MN C (same order as plPriLi and BR_PL_*)
+		bool plPriOffCmd[3] = {false, false, false};
+		// latched power contactor positions (independent per source, USA005437 Rev A 4.6.1.6: contactors hold after switch release)
+		bool priClosed[3] = {false, false, false};
 		bool plAftMnb = false, plAftMnc = false;
 		bool plAux = false;
 		int plCabin = -1;// PAYLOAD CABIN: -1 OFF, 0 MN A, 1 MN B
@@ -622,6 +630,11 @@ class Eps
 			SetBranch( BR_TIE_AB, N_MNA, N_MNB, R_TIE, false, 0.0 );
 			SetBranch( BR_TIE_BC, N_MNB, N_MNC, R_TIE, false, 0.0 );
 			SetBranch( BR_TIE_CA, N_MNC, N_MNA, R_TIE, false, 0.0 );
+			// PRI PL contactors: three independent contactors feeding the shared primary payload bus node N_PLPRI. Several contactors
+			// may be closed together (parallel sources; back-door bus tie MN B <-> MN C through PRI PL is possible, USA005437 4.6.1.6).
+			SetBranch( BR_PL_FC3, N_FC3, N_PLPRI, R_PAYLOAD_PRI_FC3, false, 0.0 );
+			SetBranch( BR_PL_MNB, N_MNB, N_PLPRI, R_PAYLOAD_PRI_MN, false, 0.0 );
+			SetBranch( BR_PL_MNC, N_MNC, N_PLPRI, R_PAYLOAD_PRI_MN, false, 0.0 );
 			// ESS1BC from MNB and MNC, ESS2CA from MNC and MNA, ESS3AB from MNA and MNB
 			static const int SRC[3][2] = {{N_MNB, N_MNC}, {N_MNC, N_MNA}, {N_MNA, N_MNB}};
 			for (int e = 0; e < 3; e++)
@@ -656,11 +669,16 @@ class Eps
 				iv.load = AddLoad( N_MNA + iv.bus, 0.0, 0.0, INV_DROP_V );
 				load[iv.load].on = false;
 			}
-			// payload interface contactors/feeds represented as loads on their source bus: Newton solves the feeder drop, the I^2t trip and the brownout
+			// plPriLi[0..2]: protection state holders (I^2t heat/trip/tau/rated) for the three PRI PL contactor branches; their currents are
+			// the contactor branch currents (handled explicitly, l.on stays false so they never draw load power a second time).
+			// Actual payload demand plLoadW[PL_PRI] is one load on the shared node N_PLPRI (plPriBusLoad), fed by closed contactors.
 			plPriLi[0] = AddLoad( N_FC3, 0.0, PRI_FC3_I, BUS_MIN_V, PRI_FC3_TAU );
 			plPriLi[1] = AddLoad( N_MNB, 0.0, PRI_MN_I, BUS_MIN_V, PRI_MN_TAU );
 			plPriLi[2] = AddLoad( N_MNC, 0.0, PRI_MN_I, BUS_MIN_V, PRI_MN_TAU );
-			for (int k = 0; k < 3; k++) { load[plPriLi[k]].rFeed = (k == 0) ? R_PAYLOAD_PRI_FC3 : R_PAYLOAD_PRI_MN; load[plPriLi[k]].on = false; }
+			for (int k = 0; k < 3; k++) { load[plPriLi[k]].on = false; load[plPriLi[k]].power = 0.0; load[plPriLi[k]].tau = (k == 0) ? PRI_FC3_TAU : PRI_MN_TAU; load[plPriLi[k]].rFeed = 0.0; }
+			plPriBusLoad = AddLoad( N_PLPRI, 0.0, 0.0, BUS_MIN_V, PRI_MN_TAU );
+			load[plPriBusLoad].rFeed = 0.0;
+			load[plPriBusLoad].on = false;
 			plAftLi[0] = AddLoad( N_MNB, 0.0, AFT_PL_I, BUS_MIN_V, AFT_PL_TAU );
 			plAftLi[1] = AddLoad( N_MNC, 0.0, AFT_PL_I, BUS_MIN_V, AFT_PL_TAU );
 			plAuxLi = AddLoad( N_MNA, 0.0, AFT_PL_I, BUS_MIN_V, AFT_PL_TAU );
@@ -669,7 +687,7 @@ class Eps
 			load[plAuxLi].rFeed = R_PAYLOAD_AFT;
 			load[plCabLi].rFeed = R_PAYLOAD_CABIN;
 			load[plAftLi[0]].on = load[plAftLi[1]].on = load[plAuxLi].on = load[plCabLi].on = false;
-			priSel = -1;
+			for (int k = 0; k < 3; k++) priClosed[k] = false;
 			cabSel = -1;
 			auxClosed = false;
 			for (int k = 0; k < 2; k++) aftClosed[k] = false;
@@ -845,14 +863,53 @@ class Eps
 			else if (group == 2) ResetLoad( plCabLi );
 			else if (group == 3) ResetLoad( plAuxLi );
 		}
-		/** Source contactor connecting a source to PRI PL: 0 FC 3, 1 MN B, 2 MN C, -1 none (open when its protection tripped). */
+		/** True when source contactor k (0 = FC 3, 1 = MN B, 2 = MN C) is closed and not tripped open by its feeder protection. */
+		bool PriPlContactorClosed( int k ) const
+		{
+			return (k >= 0) && (k < 3) && priClosed[k] && !load[plPriLi[k]].tripped;
+		}
+		/** Bitmask of closed PRI PL contactors (bit 0 = FC 3, bit 1 = MN B, bit 2 = MN C). Multiple bits can be set (parallel / back-door tie). */
+		int PriPlClosedMask( void ) const
+		{
+			int m = 0;
+			for (int k = 0; k < 3; k++) if (PriPlContactorClosed( k )) m |= (1 << k);
+			return m;
+		}
+		/** Legacy single-source view: source index (0 FC 3, 1 MN B, 2 MN C) when exactly ONE contactor is closed, -1 otherwise (use PriPlClosedMask for parallel sources). */
 		int PriPlSource( void ) const
 		{
-			return (priSel >= 0 && !load[plPriLi[priSel]].tripped) ? priSel : -1;
+			const int m = PriPlClosedMask();
+			if ((m == 1) || (m == 2) || (m == 4)) return (m == 1) ? 0 : ((m == 2) ? 1 : 2);
+			return -1;
+		}
+		/** Load index of the shared PRI PL bus consumer (for load naming in logs). */
+		int PriPlBusLoadIndex( void ) const {return plPriBusLoad;}
+		/** Packed PRI PL latch state for scenario persistence: bits 0..2 priClosed, bits 3..5 protection trips. */
+		unsigned int PriPlStateMask( void ) const
+		{
+			unsigned int m = 0;
+			for (int k = 0; k < 3; k++)
+			{
+				if (priClosed[k]) m |= (1u << k);
+				if (load[plPriLi[k]].tripped) m |= (1u << (3 + k));
+			}
+			return m;
+		}
+		void SetPriPlStateMask( unsigned int m )
+		{
+			for (int k = 0; k < 3; k++)
+			{
+				priClosed[k] = ((m >> k) & 1u) != 0;
+				load[plPriLi[k]].tripped = ((m >> (3 + k)) & 1u) != 0;
+				load[plPriLi[k]].heat = 0.0;
+				br[BR_PL_FC3 + k].closed = priClosed[k] && !load[plPriLi[k]].tripped;
+			}
+			load[plPriBusLoad].power = plLoadW[PL_PRI];
+			load[plPriBusLoad].on = (plLoadW[PL_PRI] > 0.0);
 		}
 		double PayloadVoltage( int which ) const
 		{
-			if (which == PL_PRI) { const int s = PriPlSource(); return (s < 0 || load[plPriLi[s]].dropped) ? 0.0 : LoadTerminal( load[plPriLi[s]], volt[load[plPriLi[s]].node] ); }
+			if (which == PL_PRI) return volt[N_PLPRI];
 			if (which == PL_AFT_B || which == PL_AFT_C) { const int k = (which == PL_AFT_B) ? 0 : 1; return (!aftClosed[k] || load[plAftLi[k]].tripped || load[plAftLi[k]].dropped) ? 0.0 : LoadTerminal( load[plAftLi[k]], volt[N_MNB + k] ); }
 			if (which == PL_AUX) return (!auxClosed || load[plAuxLi].tripped || load[plAuxLi].dropped) ? 0.0 : fmax( 0.0, LoadTerminal( load[plAuxLi], volt[load[plAuxLi].node] ) - 0.7 );
 			if (which == PL_CABIN) return ((cabSel < 0) || load[plCabLi].tripped || load[plCabLi].dropped) ? 0.0 : LoadTerminal( load[plCabLi], volt[load[plCabLi].node] );
@@ -869,21 +926,25 @@ class Eps
 		}
 		unsigned int AuxPosMask( void ) const
 		{
-			return static_cast<unsigned int>( (priSel + 1) | ((cabSel + 1) << 2) | (aftClosed[0] ? (1 << 4) : 0) | (aftClosed[1] ? (1 << 5) : 0) | (auxClosed ? (1 << 6) : 0) );
+			// legacy 2-bit PRI field kept for format compatibility: single closed source code (k+1) only when exactly one source is closed; exact multi-source state is in PRIPL_ST
+			int legacy = 0;
+			const int mPri = PriPlClosedMask();
+			if ((mPri == 1) || (mPri == 2) || (mPri == 4)) legacy = (mPri == 1) ? 1 : ((mPri == 2) ? 2 : 3);
+			return static_cast<unsigned int>( legacy | ((cabSel + 1) << 2) | (aftClosed[0] ? (1 << 4) : 0) | (aftClosed[1] ? (1 << 5) : 0) | (auxClosed ? (1 << 6) : 0) );
 		}
 		/** Restores contactor selections latched in a saved scenario (used on first sync if ESS switch control power is absent). */
 		void SetAuxPositions( unsigned int m )
 		{
-			priSel = static_cast<int>( m & 3u ) - 1;
-			if (priSel > 2) priSel = -1;
+			const unsigned int legacyPri = m & 3u;// legacy priSel + 1 (1 = FC 3, 2 = MN B, 3 = MN C)
+			for (int k = 0; k < 3; k++) priClosed[k] = (legacyPri == static_cast<unsigned int>(k + 1));
 			cabSel = static_cast<int>( (m >> 2) & 3u ) - 1;
 			if (cabSel > 1) cabSel = -1;
 			auxPosJustLoaded = true;
 			aftClosed[0] = ((m >> 4) & 1u) != 0;
 			aftClosed[1] = ((m >> 5) & 1u) != 0;
 			auxClosed = ((m >> 6) & 1u) != 0;
+			for (int k = 0; k < 3; k++) br[BR_PL_FC3 + k].closed = priClosed[k] && !load[plPriLi[k]].tripped;
 			// reflect immediately in the backing Loads for callers before the first step
-			for (int k = 0; k < 3; k++) load[plPriLi[k]].on = (priSel == k);
 			for (int k = 0; k < 2; k++) load[plAftLi[k]].on = aftClosed[k];
 			load[plCabLi].on = (cabSel >= 0);
 			if (cabSel >= 0) load[plCabLi].node = N_MNA + cabSel;
@@ -1052,8 +1113,8 @@ class Eps
 		AuxFeed cntlBr[27];
 		double cntlVolt[9];
 		double cntlMainW[3];
-		int plPriLi[3], plAftLi[2], plAuxLi, plCabLi;
-		int priSel, cabSel;
+		int plPriLi[3], plAftLi[2], plAuxLi, plCabLi, plPriBusLoad = -1;
+		int cabSel;
 		bool aftClosed[2], auxClosed;
 		bool prevCntlReset[3] = {false, false, false};
 		bool auxPosJustLoaded = false;
@@ -1063,6 +1124,8 @@ class Eps
 			b.r = r; b.vf = vf; b.diode = diode; b.closed = false; b.tripped = false;
 			b.current = 0.0; b.heat = 0.0; b.iLimit = iLim; b.iTau = RPC_TAU;
 		}
+
+		bool IsPriPlFeederLoad( int idx ) const { return (idx == plPriLi[0]) || (idx == plPriLi[1]) || (idx == plPriLi[2]); }
 
 		/** Updates closed/on flags of the auxiliary branches and interface loads before the network step (keeps contactors latched when plControl is false). */
 		void SyncAuxInputs( void )
@@ -1089,14 +1152,25 @@ class Eps
 
 			if (plControl && !auxPosJustLoaded)
 			{
-				priSel = plPriFc3 ? 0 : (plPriMnb ? 1 : (plPriMnc ? 2 : -1));
 				aftClosed[0] = plAftMnb;
 				aftClosed[1] = plAftMnc;
 				cabSel = plCabin;
 				auxClosed = plAux;
 			}
 			auxPosJustLoaded = false;
-			for (int k = 0; k < 3; k++) { load[plPriLi[k]].power = plLoadW[PL_PRI]; load[plPriLi[k]].on = (priSel == k); }
+			// PRI PL power contactors (USA005437 4.6.1.6): impulse commands latch each contactor independently; releasing the switch or losing
+			// control power leaves positions unchanged. OFF command opens the contactor and resets its tripped feeder protection (OFF->ON cycle).
+			if (plControl)
+			{
+				for (int k = 0; k < 3; k++)
+				{
+					if (plPriOffCmd[k]) { priClosed[k] = false; load[plPriLi[k]].tripped = false; load[plPriLi[k]].heat = 0.0; }
+					else if (plPriOnCmd[k] && !load[plPriLi[k]].tripped) priClosed[k] = true;
+				}
+			}
+			for (int k = 0; k < 3; k++) br[BR_PL_FC3 + k].closed = priClosed[k] && !load[plPriLi[k]].tripped;
+			load[plPriBusLoad].power = plLoadW[PL_PRI];
+			load[plPriBusLoad].on = (plLoadW[PL_PRI] > 0.0);
 			for (int k = 0; k < 2; k++) { load[plAftLi[k]].power = plLoadW[PL_AFT_B + k]; load[plAftLi[k]].on = aftClosed[k]; }
 			load[plCabLi].power = plLoadW[PL_CABIN];
 			load[plCabLi].on = (cabSel >= 0);
@@ -1512,6 +1586,18 @@ class Eps
 					if (te < t) t = te;
 				}
 			}
+			// PRI PL contactor feeder trips (from contactor branch currents)
+			for (int k = 0; k < 3; k++)
+			{
+				const Load& pl = load[plPriLi[k]];
+				if (!priClosed[k] || pl.tripped || (pl.rated <= 0.0)) continue;
+				const double r = fabs( br[BR_PL_FC3 + k].current ) / pl.rated;
+				if (r > PICKUP)
+				{
+					const double te = ( 1.0 - pl.heat ) * pl.tau * pl.tolTau / ( ( r * r ) - ( PICKUP * PICKUP ) );
+					if (te < t) t = te;
+				}
+			}
 			for (int k = 0; k < INVERTER_COUNT; k++)
 			{
 				const Inverter& iv = inv[k];
@@ -1679,7 +1765,7 @@ class Eps
 				l.wasOn = active;
 				l.current = LoadCurrent( l, v );
 				const double vt = LoadTerminal( l, v );
-				if (l.rated > 0.0)
+				if ((l.rated > 0.0) && !IsPriPlFeederLoad( k ))// PRI PL branch protection heat is updated from branch currents below
 				{
 					const double r = l.current / (l.rated * InrushFactor( l ));
 					if (r > PICKUP) l.heat += dt * ((r * r) - (PICKUP * PICKUP)) / (l.tau * l.tolTau);
@@ -1721,6 +1807,19 @@ class Eps
 				}
 			}
 			if (readyCount > 0) RestartLoads( ready, readyCount );
+			// PRI PL contactor feeder I^2t protection from the real current through each contactor branch (parallel and tie currents included)
+			for (int k = 0; k < 3; k++)
+			{
+				Load& pl = load[plPriLi[k]];
+				const bool closed = br[BR_PL_FC3 + k].closed;
+				const double cur = closed ? fabs( br[BR_PL_FC3 + k].current ) : 0.0;
+				if (pl.tripped || (pl.rated <= 0.0)) continue;
+				const double r = cur / pl.rated;
+				if (r > PICKUP) pl.heat += dt * ( ( r * r ) - ( PICKUP * PICKUP ) ) / ( pl.tau * pl.tolTau );
+				else pl.heat -= dt * PROTECTOR_COOL;
+				if (pl.heat < 0.0) pl.heat = 0.0;
+				if (pl.heat >= 1.0) { pl.tripped = true; priClosed[k] = false; br[BR_PL_FC3 + k].closed = false; }
+			}
 			// sensors of the AC buses
 			for (int k = 0; k < INVERTER_COUNT; k++)
 			{

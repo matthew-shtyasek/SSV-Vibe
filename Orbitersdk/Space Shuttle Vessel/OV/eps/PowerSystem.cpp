@@ -330,6 +330,7 @@ namespace eps
 		for (const Consumer& c : consumers) loadName[c.index] = c.name;
 		static const char* const PL_LOAD_NAME[7] = {"PL PRI FC 3", "PL PRI MNB", "PL PRI MNC", "AFT PL B", "AFT PL C", "AUX PL", "CABIN PL"};
 		for (int k = 0; k < 7; k++) loadName[model.InterfaceLoadIndex( k )] = PL_LOAD_NAME[k];
+		loadName[model.PriPlBusLoadIndex()] = "PAYLOAD PRI";
 		for (int k = 0; k < INVERTER_COUNT; k++)
 		{
 			char n[32];
@@ -555,12 +556,17 @@ namespace eps
 		model.plPriMnb = Level( SW_PL_PRI_MNB );
 		model.plPriFc3 = Level( SW_PL_PRI_FC3 );
 		model.plPriMnc = Level( SW_PL_PRI_MNC );
+		// momentary spring-loaded PRI PL switches: edges of ON (pos 2) and OFF (pos 0) lines give impulse commands to the latched contactors
+		model.plPriOnCmd[1] = Edge( SW_PL_PRI_MNB ); model.plPriOffCmd[1] = Edge( SW_PL_PRI_MNB_OFF );
+		model.plPriOnCmd[0] = Edge( SW_PL_PRI_FC3 ); model.plPriOffCmd[0] = Edge( SW_PL_PRI_FC3_OFF );
+		model.plPriOnCmd[2] = Edge( SW_PL_PRI_MNC ); model.plPriOffCmd[2] = Edge( SW_PL_PRI_MNC_OFF );
 		model.plAftMnb = Level( SW_PL_AFT_MNB );
 		model.plAftMnc = Level( SW_PL_AFT_MNC );
 		model.plAux = Level( SW_PL_AUX );
 		model.plCabin = Level( SW_PL_CABIN_A ) ? 0 : (Level( SW_PL_CABIN_B ) ? 1 : -1);
 		const int plKey[4] = {
-			(model.plPriFc3 ? 1 : (model.plPriMnb ? 2 : (model.plPriMnc ? 3 : 0))),
+			( ( model.plPriFc3 ? 1 : 0 ) | ( model.plPriMnb ? 2 : 0 ) | ( model.plPriMnc ? 4 : 0 ) |
+			  ( model.plPriOffCmd[0] ? 8 : 0 ) | ( model.plPriOffCmd[1] ? 16 : 0 ) | ( model.plPriOffCmd[2] ? 32 : 0 ) ),
 			(model.plAftMnb ? 1 : 0) + (model.plAftMnc ? 2 : 0),
 			model.plCabin + 1,
 			model.plAux ? 1 : 0
@@ -1143,10 +1149,10 @@ namespace eps
 				cwStack[k].SetLine( static_cast<float>((sv < 0.0) ? 0.0 : ((sv > 5.0) ? 5.0 : sv)) );
 			}
 		}
-			const int priSrc = model.PriPlSource();
-		if (priSrc == 1) tb[TBL_PRI_MNB].SetLine(); else tb[TBL_PRI_MNB].ResetLine();
-		if (priSrc == 0) tb[TBL_PRI_FC3].SetLine(); else tb[TBL_PRI_FC3].ResetLine();
-		if (priSrc == 2) tb[TBL_PRI_MNC].SetLine(); else tb[TBL_PRI_MNC].ResetLine();
+			// each talkback follows its own contactor state (several sources may be connected in parallel, USA005437 4.6.1.6)
+		if (model.PriPlContactorClosed( 1 )) tb[TBL_PRI_MNB].SetLine(); else tb[TBL_PRI_MNB].ResetLine();
+		if (model.PriPlContactorClosed( 0 )) tb[TBL_PRI_FC3].SetLine(); else tb[TBL_PRI_FC3].ResetLine();
+		if (model.PriPlContactorClosed( 2 )) tb[TBL_PRI_MNC].SetLine(); else tb[TBL_PRI_MNC].ResetLine();
 }
 
 	void PowerSystem::OnPreStep( double simt, double simdt, double mjd )
@@ -1436,6 +1442,8 @@ namespace eps
 		if (auxMask != 0) { sprintf_s( buf, sizeof( buf ), "%llx", auxMask ); oapiWriteScenario_string( scn, "AUX_TRIP", buf ); }
 		sprintf_s( buf, sizeof( buf ), "%x", model.AuxPosMask() );
 		oapiWriteScenario_string( scn, "AUX_POS", buf );
+		sprintf_s( buf, sizeof( buf ), "%x", model.PriPlStateMask() );
+		oapiWriteScenario_string( scn, "PRIPL_ST", buf );
 		sprintf_s( buf, sizeof( buf ), "%d", pdGroups );
 		if (pdGroups != 0) oapiWriteScenario_string( scn, "PWRDN_GRPS", buf );
 		sprintf_s( buf, sizeof( buf ), "%d", gseEnabled ? 1 : 0 );
@@ -1453,6 +1461,12 @@ namespace eps
 		{
 			unsigned int m = 0;
 			if (sscanf_s( line + 8, "%x", &m ) == 1) model.SetAuxPositions( m );
+			return true;
+		}
+		if (!_strnicmp( line, "PRIPL_ST ", 9 ))
+		{
+			unsigned int m = 0;
+			if (sscanf_s( line + 9, "%x", &m ) == 1) model.SetPriPlStateMask( m );
 			return true;
 		}
 		if (!_strnicmp( line, "AUX_TRIP ", 9 ))
