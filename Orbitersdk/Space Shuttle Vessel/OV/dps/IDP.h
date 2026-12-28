@@ -93,6 +93,7 @@ namespace vc
 
 namespace dps
 {
+	class GPCHardware;
 	class ADC;
 	using discsignals::DiscInPort;
 
@@ -153,6 +154,9 @@ namespace dps
 
 		SimpleGPCSystem* pGPC1 = nullptr;
 		SimpleGPCSystem* pGPC2 = nullptr;
+		SimpleGPCSystem* pGPC5 = nullptr;// BFS GPC 5 software instance (found in Realize when present)
+		GPCHardware* pGPHW = nullptr;
+		DiscInPort bfcCrtOn, bfcSel31, bfcSel12;// panel C3 BFC CRT DISPLAY (ON), SELECT 3+1 and SELECT 1+2 (BFCCRT lines 0..2)
 		IO_Control* pIO_Control;
 		SSME_Operations* pSSME_Operations;
 		AscentDAP* pAscentDAP;
@@ -169,8 +173,6 @@ namespace dps
 		void AppendScratchPadLine(char cKey);
 		void ClearScratchPadLine();
 		void DelFromScratchPadLine();
-
-		SimpleGPCSystem* GetGPC( void ) const;
 
 	protected:
 		virtual void OnMMChange(unsigned short usNewMM);
@@ -198,6 +200,8 @@ namespace dps
 		unsigned short GetIDPID() const;
 		unsigned short GetSpec() const;
 		unsigned short GetDisp() const;
+		/** The GPC software currently driving this IDP (PASS GNC/SM, or BFS GPC 5 for BFC-assigned IDPs). */
+		SimpleGPCSystem* GetGPC( void ) const;
 		bool IsKeyboardSelected( unsigned short usKeyboardID ) const;
 		virtual MAJORFUNCTION GetMajfunc() const;
 		virtual const char* GetScratchPadLineString() const;

@@ -46,6 +46,9 @@ namespace dps
 		mmuSwitch[1].Connect( pBundle, 1 );
 		pBundle = BundleManager()->CreateBundle( "EPS_MAIN_LOST", 16 );
 		for (int l = 0; l < 6; l++) lost[l].Connect( pBundle, l );
+		pBundle = BundleManager()->CreateBundle( "BFS", 16 );
+		bfsEngageIn.Connect( pBundle, 0 );// BFS ENGAGE momentary pushbutton
+		bfsDisIn.Connect( pBundle, 1 );// BFC DISENGAGE input
 	}
 
 	GPCHardware::Mode GPCHardware::ModeOf( const Unit& u ) const
@@ -104,7 +107,7 @@ namespace dps
 		else u.phase = Phase::IPL_LOCKED;
 	}
 
-	void GPCHardware::StepUnit( Unit& u, double dt )
+	void GPCHardware::StepUnit( Unit& u, double dt, bool bfs )
 	{
 		const Mode mode = ModeOf( u );
 		const bool power = HasPower( u );
@@ -186,20 +189,41 @@ namespace dps
 			}
 		}
 
-		const bool processing = power && (u.phase == Phase::SOFTWARE) && (mode == Mode::RUN);
+		// BFS (GPC 5) executes all its software in STBY as well as RUN; PASS does not process in STBY (COM 2.6)
+		const bool processing = power && (u.phase == Phase::SOFTWARE) && ((mode == Mode::RUN) || (bfs && (mode == Mode::STBY)));
 		if (processing && !u.processing) u.restarts++;
 		if (u.processing && !processing && (!power || (mode == Mode::HALT))) u.fails++;
-		// RUN to STBY: the talkback goes to barberpole (PASS has shut down); STBY from HALT keeps RUN (the handover from the hardware to the software)
-		if (u.processing && (mode != Mode::RUN)) u.handover = false;
+		// PASS RUN to STBY: talkback to barberpole; BFS stays in RUN on the MODE talkback in both STBY and RUN (COM 2.6 BFS)
+		if (u.processing && (mode != Mode::RUN) && !bfs) u.handover = false;
 		if (processing) u.handover = true;
 		u.processing = processing;
 	}
 
+	void GPCHardware::UpdateBfsEngage( void )
+	{
+		const Unit& u5 = unit[4];
+		// engage requires BFS GPC running (RUN or STBY, system software resident) and O6 OUTPUT 5 in BACKUP (not TERMINATE) (COM 2.6 BFS ENGAGE)
+		const bool canEngage = u5.processing && u5.backup.IsSet() && !u5.terminate.IsSet();
+		if (!canEngage || bfsDisIn.IsSet()) bfsEngaged = false;
+		else if (bfsEngageIn.IsSet()) bfsEngaged = true;
+	}
+
+	bool GPCHardware::InStandby( int unitNo ) const
+	{
+		if ((unitNo < 1) || (unitNo > UNIT_COUNT)) return false;
+		return ModeOf( unit[unitNo - 1] ) == Mode::STBY;
+	}
+
 	void GPCHardware::Publish( Unit& u )
 	{
-		const bool run = u.powered && (u.phase == Phase::SOFTWARE) && u.handover;
+		const int idx = static_cast<int>(&u - unit);// 0 to 4 (unit 5 is BFS)
+		const bool isBfsUnit = (idx == 4);
+		// while BFS is engaged all PASS OUTPUT and MODE talkbacks are barberpole; BFS MODE stays RUN and BFS OUTPUT turns gray (COM 2.6)
+		const bool run = u.powered && (u.phase == Phase::SOFTWARE) && u.handover && (isBfsUnit || !bfsEngaged);
 		const bool ipl = u.powered && ((u.phase == Phase::IPL_BOOT) || (u.phase == Phase::IPL_LOCKED));
-		const bool output = u.powered && (u.phase == Phase::SOFTWARE) && u.processing && !u.terminate.IsSet() && !u.backup.IsSet();
+		const bool output = isBfsUnit
+			? (u.powered && u.processing && !u.terminate.IsSet() && bfsEngaged)
+			: (u.powered && (u.phase == Phase::SOFTWARE) && u.processing && !u.terminate.IsSet() && !u.backup.IsSet() && !bfsEngaged);
 		const bool sleep = u.powered && (u.phase == Phase::HARDWARE) && (ModeOf( u ) == Mode::HALT) && (u.haltTime >= SLEEP_DELAY_S);
 		if (run) u.runTb.SetLine();
 		else u.runTb.ResetLine();
@@ -268,12 +292,14 @@ namespace dps
 				bool on = false;
 				if ((r < PASS_UNITS) && (c < PASS_UNITS))
 				{
-					if (r == c) on = DiagonalLit( c + 1 );
+					const bool diag = (r == c) && DiagonalLit( c + 1 );
+					// all four PASS diagonals also light while BFS is engaged (does not trigger the F7 self-fail GPC lamp)
+					if (r == c) on = diag || bfsEngaged;
 					else on = vote[r][c] && unit[r].powered;
+					if (diag) anyDiagonal = true;
 				}
 				if (on) camLight[(r * UNIT_COUNT) + c].SetLine();
 				else camLight[(r * UNIT_COUNT) + c].ResetLine();
-				if (on && (r == c)) anyDiagonal = true;
 			}
 		if (anyDiagonal) gpcLamp.SetLine();
 		else gpcLamp.ResetLine();
@@ -305,11 +331,9 @@ namespace dps
 			}
 			initialized = true;
 		}
-		for (int g = 0; g < UNIT_COUNT; g++)
-		{
-			StepUnit( unit[g], simdt );
-			Publish( unit[g] );
-		}
+		for (int g = 0; g < UNIT_COUNT; g++) StepUnit( unit[g], simdt, (g == 4) );
+		UpdateBfsEngage();
+		for (int g = 0; g < UNIT_COUNT; g++) Publish( unit[g] );
 		UpdateVotes();
 	}
 
@@ -327,6 +351,8 @@ namespace dps
 	{
 		if (!Running( unitNo )) return false;
 		const Unit& u = unit[unitNo - 1];
+		// BFS OUTPUT in BACKUP precludes output only until BFS is engaged; engaged BFS outputs with OUTPUT in BACKUP (COM 2.6)
+		if (unitNo == 5) return !u.terminate.IsSet() && (bfsEngaged || !u.backup.IsSet());
 		return !u.terminate.IsSet() && !u.backup.IsSet();
 	}
 
@@ -360,6 +386,13 @@ namespace dps
 	bool GPCHardware::OnParseLine( const char* line )
 	{
 		// UNITn memory phase timer haltTime handover powered
+		if (!_strnicmp( line, "BFS_ENG", 7 ))
+		{
+			int v = 0;
+			if (sscanf_s( line + 7, "%d", &v ) != 1) return false;
+			bfsEngaged = (v != 0);
+			return true;
+		}
 		if (!_strnicmp( line, "MMU_DBUS", 8 ))
 		{
 			unsigned int mask = 0;
@@ -401,6 +434,7 @@ namespace dps
 		for (int v = 0; v < PASS_UNITS; v++)
 			for (int t = 0; t < PASS_UNITS; t++)
 				if (vote[v][t]) mask |= 1u << ((4 * v) + t);
+		if (bfsEngaged) oapiWriteScenario_int( scn, "BFS_ENG", 1 );
 		if (mask != 0) oapiWriteScenario_int( scn, "VOTES", static_cast<int>(mask) );
 		unsigned int mmuMask = (mmuBusFailed[0] ? 1u : 0u) | (mmuBusFailed[1] ? 2u : 0u);
 		if (mmuMask != 0) oapiWriteScenario_int( scn, "MMU_DBUS", static_cast<int>(mmuMask) );

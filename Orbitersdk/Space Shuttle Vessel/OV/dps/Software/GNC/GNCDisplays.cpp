@@ -641,23 +641,8 @@ namespace dps
 
 	bool GNCDisplays::OnPaint( int spec, vc::MDU* pMDU ) const
 	{
-		// HACK determine which display to use based on the position of the BFC CRT switches (BFS display only available in CRTx)
-		bool outputBFSdisplay = false;
-
-		if (pMDU->GetIdentifier() == "CRT1")
-		{
-			if (dipBFCCRTDisplay.IsSet() && dipBFCCRTSelect[1].IsSet()) outputBFSdisplay = true;
-		}
-		else if (pMDU->GetIdentifier() == "CRT2")
-		{
-			if (dipBFCCRTDisplay.IsSet() && !dipBFCCRTSelect[0].IsSet() && !dipBFCCRTSelect[1].IsSet()) outputBFSdisplay = true;
-		}
-		else if (pMDU->GetIdentifier() == "CRT3")
-		{
-			if (dipBFCCRTDisplay.IsSet() && dipBFCCRTSelect[0].IsSet()) outputBFSdisplay = true;
-		}
-
-		if (outputBFSdisplay == false)
+		// BFS pages belong to the BFS computer instance (GPC 5); IDP routing selects which IDP talks to GPC 5 (not CRT names on GPC 1)
+		if (!GetGPC()->IsBFS())
 		{
 			// PASS
 			switch (GetMajorMode() / 100)

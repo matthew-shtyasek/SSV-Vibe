@@ -32,6 +32,7 @@ Date         Developer
 2025/12/29   GLS
 ********************************************/
 #include "IDP.h"
+#include "GPCHardware.h"
 #include "../DisplayPower.h"
 #include "../Atlantis.h"
 #include "../AtlantisSubsystemDirector.h"
@@ -70,6 +71,8 @@ namespace dps {
 		assert( (pGPC1 != NULL) && "IDP::Realize.pGPC1" );
 		pGPC2 = dynamic_cast<SimpleGPCSystem*>(STS()->SubsystemDirector()->GetSubsystemByName( "SimpleGPC2" ));
 		assert( (pGPC2 != NULL) && "IDP::Realize.pGPC2" );
+		pGPC5 = dynamic_cast<SimpleGPCSystem*>(STS()->SubsystemDirector()->GetSubsystemByName( "SimpleGPC5" ));
+		pGPHW = dynamic_cast<GPCHardware*>(STS()->SubsystemDirector()->GetSubsystemByName( "GPCHardware" ));
 
 		pIO_Control = dynamic_cast<IO_Control*> (pGPC1->FindSoftware( "IO_Control" ));
 		assert( (pIO_Control != NULL) && "IDP::Realize.pIO_Control" );
@@ -91,6 +94,10 @@ namespace dps {
 		assert( (pADC1 != NULL) && "IDP::Realize.pADC1" );
 		pADC2 = dynamic_cast<ADC*>(director->GetSubsystemByName( (usIDPID <= 2) ? "ADC2A" : "ADC2B" ));
 		assert( (pADC2 != NULL) && "IDP::Realize.pADC2" );
+		DiscreteBundle* pBfc = BundleManager()->CreateBundle( "BFCCRT", 3 );
+		bfcCrtOn.Connect( pBfc, 0 );
+		bfcSel31.Connect( pBfc, 1 );
+		bfcSel12.Connect( pBfc, 2 );
 
 		DiscreteBundle* pBundle = BundleManager()->CreateBundle( "C2_A12A1_A12A2_IDP", 14 );
 		Power.Connect( pBundle, usIDPID - 1 );// lines 0 to 3 are the IDP/CRT POWER 1..4 switches (line 4 is MAJ FUNC 1 PL)
@@ -1364,6 +1371,20 @@ namespace dps {
 
 	SimpleGPCSystem* IDP::GetGPC( void ) const
 	{
+		// BFC CRT assignment (COM 2.6): pre-engage with BFC CRT DISPLAY ON BFS drives the first IDP of SELECT (1+2: IDP1, 2+3: IDP2, 3+1: IDP3);
+		// engaged it drives both IDPs of the pair, or IDPs 1 and 2 when BFC CRT DISPLAY is OFF; IDP 4 is never selected by BFC CRT SELECT.
+		if ((pGPC5 != NULL) && (usIDPID >= 1) && (usIDPID <= 4))
+		{
+			const bool engaged = (pGPHW != NULL) && pGPHW->BFSEngaged();
+			const bool displayOn = bfcCrtOn.IsSet();
+			int firstIdp = 2, secondIdp = 3;// 2+3 when neither 3+1 nor 1+2 discrete is set
+			if (bfcSel12.IsSet()) { firstIdp = 1; secondIdp = 2; }
+			else if (bfcSel31.IsSet()) { firstIdp = 3; secondIdp = 1; }
+			bool bfsOwns = false;
+			if (engaged) bfsOwns = displayOn ? ((usIDPID == firstIdp) || (usIDPID == secondIdp)) : ((usIDPID == 1) || (usIDPID == 2));
+			else bfsOwns = displayOn && (usIDPID == firstIdp);
+			if (bfsOwns) return pGPC5;
+		}
 		if (!MajorFuncPL.IsSet() && !MajorFuncGNC.IsSet()) return pGPC2;
 		else return pGPC1;
 	}

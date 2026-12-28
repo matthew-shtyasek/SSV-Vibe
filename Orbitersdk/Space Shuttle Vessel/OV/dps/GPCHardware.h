@@ -83,6 +83,10 @@ namespace dps
 			/** Injects or clears an MMU 1/2 data bus failure (GPC <-> MMU bus; switch and power unchanged). */
 			void SetMMUDataBusFailed( int mmu, bool failed );
 			bool MMUDataBusFailed( int mmu ) const;
+			/** BFS engage state of the backup flight controller latch (GPC 5 engaged). */
+			bool BFSEngaged( void ) const {return bfsEngaged;}
+			/** True if the unit MODE switch is in STBY. */
+			bool InStandby( int unit ) const;
 			/** @param mmu 1 or 2 @return true if the switch IPL SOURCE (panel O6) selects the MMU: it is reserved for an IPL */
 			bool IPLSourceSelects( int mmu ) const;
 
@@ -121,11 +125,14 @@ namespace dps
 			bool initialized = false;
 			bool restored[UNIT_COUNT] = {false, false, false, false, false};
 			bool mmuBusFailed[2] = {false, false};// MMU 1 and MMU 2 data bus failures (MMU_DBUS scenario mask)
+			bool bfsEngaged = false;// BFS engage latch (set by BFS ENGAGE pushbutton on BFS bundle line 0, reset by DISENGAGE line 1 or loss of engage conditions)
+			DiscInPort bfsEngageIn, bfsDisIn;// BFS bundle lines 0 (BFS ENGAGE pushbutton) and 1 (BFC DISENGAGE)
+			void UpdateBfsEngage( void );
 
 			Mode ModeOf( const Unit& u ) const;
 			bool HasPower( const Unit& u ) const;
 			void StartIPL( Unit& u );
-			void StepUnit( Unit& u, double dt );
+			void StepUnit( Unit& u, double dt, bool bfs );
 			void Publish( Unit& u );
 	};
 }

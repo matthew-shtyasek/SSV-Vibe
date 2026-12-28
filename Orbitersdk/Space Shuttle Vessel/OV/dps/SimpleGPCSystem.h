@@ -80,6 +80,8 @@ Date         Developer
 #include "../AtlantisSubsystem.h"
 #include "dps_defs.h"
 #include "SimpleBTU.h"
+#include <DiscOutPort.h>
+#include <cstdint>
 #include "Software/COMPOOL.h"
 #include <vector>
 #include <map>
@@ -114,6 +116,16 @@ private:
 
 	// the hardware of the computer (power, mode, IPL): the computer processes software only while its unit is running; the unit is the physical GPC 1 (GNC) or 2 (SM)
 	GPCHardware* pHW = NULL;
+	unsigned short physicalID = 1;// physical GPC unit (1 GNC, 2 SM, 5 BFS)
+	bool bfsMode = false;// this instance runs the BFS software on physical GPC 5
+	bool bfsTracking = false;// pre-engage BFS tracking PASS (in sync, >=2 healthy FC strings, OPS 1/3/6)
+	bool bfsEngagedPrev = false;
+	bool bfcPortsBound = false;
+	SimpleGPCSystem* pPassGnc = NULL;// PASS GNC computer (physical GPC 1) that BFS listens to
+	discsignals::DiscOutPort bfcLightF2, bfcLightF4;// BFC lights on panels F2 and F4
+	void BfsPreStep( double simt, double simdt, double mjd );
+	void BfsPostStep( double simt, double simdt, double mjd );
+	void BfsSyncCompoolFromPass( void );
 	bool hwSynced = false;
 	unsigned int hwRestarts = 0;// the restarts of the unit that this computer has taken into account
 	unsigned int failsSeen[4] = {0, 0, 0, 0};// the failures of each unit of the common set (1 to 4) that this computer has voted on
@@ -151,6 +163,7 @@ private:
 	GeneralDisplays* pUserDisplays;
 
 	bool GNC;
+	uint64_t busWriteCommands = 0;// forwarded bus write command count
 
 	bool IsValidMajorModeTransition_GNC( unsigned short newMajorMode ) const;
 	bool IsValidMajorModeTransition_SM( unsigned short newMajorMode ) const;
@@ -177,7 +190,7 @@ private:
 	bool IsValidMajorModeTransition( unsigned short newMajorMode ) const;
 
 public:
-	SimpleGPCSystem( AtlantisSubsystemDirector* _director, const string& _ident, bool _GNC );
+	SimpleGPCSystem( AtlantisSubsystemDirector* _director, const string& _ident, bool _GNC, int _physicalID = 0 );
 	virtual ~SimpleGPCSystem();
 
 	void busCommand( const SIMPLEBUS_COMMAND_WORD& cw, SIMPLEBUS_COMMANDDATA_WORD* cdw ) override;
@@ -185,6 +198,12 @@ public:
 
 	/** @return true if the computer processes software: its unit is powered, in RUN and under software control (no hardware: always) */
 	bool Alive( void ) const;
+	/** True for the BFS software instance on physical GPC 5. */
+	bool IsBFS( void ) const {return bfsMode;}
+	/** Pre-engage BFS tracking PASS: in sync and listening to at least two healthy FC strings in OPS 1/3/6. */
+	bool BfsTracking( void ) const {return bfsTracking;}
+	/** Number of bus write commands (cdw != NULL) forwarded to the data bus by busCommand (diagnostics/tests). */
+	uint64_t BusWriteCommandCount( void ) const {return busWriteCommands;}
 
 	// The time of the load of an overlay (DPS Workbook USA005350, 3.1.8: an OPS transition may take as long as 70 s with tape MMUs; JSC-12770 4.2.9: less than 15 s without errors, up to 75 s with
 	// errors; DPS Workbook 2.4.1: with the SSMMs "a time comparable to that of expanding the redundant set", a few seconds [E]; the page GPC MEMORY is shown during the load). Each load has its

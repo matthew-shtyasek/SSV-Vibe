@@ -14,6 +14,7 @@
 #include "../../OV/dps/Software/COMPOOL.h"
 #include "../../OV/APUModel.h"
 #include "../../OV/dps/SimpleMDM.h"
+#include "../../OV/dps/Software/SimpleFCOS_IO.h"
 #include "../../OV/dps/MasterTimingUnit.h"
 #include "../../OV/dps/ChecklistCommand.h"
 #include "../../OV/dps/ADC.h"
@@ -3800,6 +3801,255 @@ static void test_mtu_power_breakers_freeze_and_roundtrip( void )
 	bmtu->OnParseLine( "GMT0", "25000000.125" );
 	bmtu->OnPropagate( 0.0, 0.0, 0.0 );
 	CHECK( bmtu->GetGMTMilli( 0 ) == 125 );
+}
+
+// GPC 5 BFS hardware: software executes in STBY and RUN (MODE talkback RUN in both), HALT stops it (barberpole),
+// BFS never votes on the PASS CAM or lights row/column 5, and pre-engage BACKUP inhibits BFS FC output
+static void test_bfs_gpc5_modes_and_no_cam_votes( void )
+{
+	Shuttle s;
+	PoweredVessel( s );
+	dps::GPCHardware* hw = s.gpcHardware();
+	dps::SimpleGPCSystem* bfs = s.bfsGpc;
+	CHECK( (bfs != NULL) && bfs->IsBFS() && (bfs->GetPhysicalID() == 5) );
+	CHECK( hw->Powered( 5 ) && bfs->Alive() && hw->Running( 5 ) );
+	// OUTPUT in BACKUP pre-engage: BFS cannot output on FC buses until engaged
+	CHECK( !hw->OutputEnabled( 5 ) );
+
+	s.GpcSwitches( 5, true, Shuttle::GPC_MODE_STBY );
+	s.Run( 1.0 );
+	CHECK( bfs->Alive() && hw->Running( 5 ) );// BFS STBY executes software like RUN
+	CHECK( s.Get( "O6_GPC5", 7 ) > 2.5f );// MODE talkback RUN in STBY for BFS (COM 2.6)
+	s.GpcSwitches( 5, true, Shuttle::GPC_MODE_RUN );
+	s.Run( 1.0 );
+	CHECK( bfs->Alive() && (s.Get( "O6_GPC5", 7 ) > 2.5f) );
+
+	s.GpcSwitches( 5, true, Shuttle::GPC_MODE_HALT );
+	s.Run( 1.0 );
+	CHECK( !bfs->Alive() && !hw->Running( 5 ) && (s.Get( "O6_GPC5", 7 ) < 2.5f) );
+
+	// BFS power loss gives zero votes on PASS CAM and no row/column 5 lights
+	s.GpcSwitches( 5, false, Shuttle::GPC_MODE_RUN );
+	s.Run( 1.0 );
+	for (int k = 0; k < 5; k++)
+	{
+		const int r5 = 5 * 5 + k, c5 = k * 5 + 4;
+		const float v1 = (r5 < 16) ? s.Get( "ADU_A", static_cast<unsigned short>(r5) ) : s.Get( "ADU_B", static_cast<unsigned short>(r5 - 16) );
+		const float v2 = (c5 < 16) ? s.Get( "ADU_A", static_cast<unsigned short>(c5) ) : s.Get( "ADU_B", static_cast<unsigned short>(c5 - 16) );
+		CHECK( (v1 < 2.5f) && (v2 < 2.5f) );
+	}
+	CHECK( !hw->BFSEngaged() );
+}
+
+// BFS pre-engage tracking in OPS 1/3/6, BFC CRT DISPLAY / SELECT IDP assignment, BFS SPEC/DISP validation and BFC lights (tracking / lost track flash)
+static void test_bfs_tracking_bfccrt_and_pages( void )
+{
+	Shuttle s;
+	PoweredVessel( s );
+	s.gncGpc->SetMajorMode( 301 );// entry OPS 3: a BFS tracking mode (OPS 1, 3, 6)
+	s.Run( 2.0 );
+	CHECK( s.gncGpc->GetMajorMode() == 301 );
+	dps::SimpleGPCSystem* bfs = s.bfsGpc;
+	CHECK( bfs->BfsTracking() );// >=2 healthy strings, synced with PASS GNC in OPS 3
+	CHECK( bfs->GetMajorMode() == 301 );// BFS MM follows PASS in tracking
+	// ACA1 and ACA3 bus select power lines set so the real ACA assemblies drive their lamp outputs
+	s.Set( "ACA", 0, true ); s.Set( "ACA", 2, true );
+	s.Run( 0.5 );
+	// BFC lights out while tracking (both command lines and ACA lamp outputs)
+	CHECK( (s.Get( "ACA1_5", 8 ) < 2.5f) && (s.Get( "ACA3_3", 14 ) < 2.5f) );
+	CHECK( (s.Get( "ACA1_5", 9 ) < 2.5f) && (s.Get( "ACA3_3", 15 ) < 2.5f) );
+
+	// BFC CRT DISPLAY OFF: BFS owns no IDP by BFC
+	s.Set( "BFCCRT", 0, false );
+	s.Set( "BFCCRT", 1, true );// SELECT 3+1 nominal
+	s.Set( "BFCCRT", 2, false );
+	s.Run( 0.5 );
+	for (int i = 0; i < 4; i++) CHECK( s.wiring.idp[i]->GetGPC() != bfs );
+
+	// BFC CRT DISPLAY ON pre-engage: BFS drives first IDP of SELECT pair (3+1 -> IDP3; 1+2 -> IDP1; 2+3 -> IDP2)
+	s.Set( "BFCCRT", 0, true );
+	s.Run( 0.5 );
+	CHECK( s.wiring.idp[2]->GetGPC() == bfs && s.wiring.idp[0]->GetGPC() != bfs && s.wiring.idp[3]->GetGPC() != bfs );
+	s.Set( "BFCCRT", 1, false ); s.Set( "BFCCRT", 2, true );// 1+2
+	s.Run( 0.2 );
+	CHECK( s.wiring.idp[0]->GetGPC() == bfs && s.wiring.idp[2]->GetGPC() != bfs );
+	s.Set( "BFCCRT", 1, false ); s.Set( "BFCCRT", 2, false );// 2+3
+	s.Run( 0.2 );
+	CHECK( s.wiring.idp[1]->GetGPC() == bfs && s.wiring.idp[0]->GetGPC() != bfs );
+
+	// keyboard & SPEC/DISP selection routed to GPC 5: BFS accepts its pages and refuses PASS-only specialists like SPEC 20
+	dps::IDP* bIdp = s.wiring.idp[1];
+	CHECK( bIdp->GetGPC() == bfs );
+	CHECK( bfs->SetSPECDISP( 18, 1 ) == 2 );// DISP 18 valid BFS
+	CHECK( bfs->SetSPECDISP( 51, 1 ) == 1 );// SPEC 51 valid BFS
+	CHECK( bfs->SetSPECDISP( 55, 1 ) == 1 );// SPEC 55 BFS GPS
+	CHECK( bfs->SetSPECDISP( 20, 1 ) == 0 );// SPEC 20 PASS OMS specialist is not BFS
+	CHECK( bfs->SetSPECDISP( 1, 1 ) == 0 );// PASS DPS UTILITY SPEC 1 is not BFS SPEC 1
+
+	// lost track: fail enough FC buses so fewer than two strings are healthy -> BFC lights flash, BFS stops following PASS MM
+	const unsigned int savedFailed = s.gncGpc->GetDataBus()->GetFailedMask();
+	s.gncGpc->GetDataBus()->SetBusFailed( 1, true ); s.gncGpc->GetDataBus()->SetBusFailed( 5, true );// string 1 both buses
+	s.gncGpc->GetDataBus()->SetBusFailed( 2, true ); s.gncGpc->GetDataBus()->SetBusFailed( 6, true );// string 2 both buses
+	s.gncGpc->GetDataBus()->SetBusFailed( 3, true ); s.gncGpc->GetDataBus()->SetBusFailed( 7, true );// string 3 both buses: only string 4 left
+	s.Run( 0.5 );
+	CHECK( !bfs->BfsTracking() );
+	// sample light over 2.4 s: flashing produces both lit and dark samples (steady-on or steady-off would not)
+	bool sawLit = false, sawDark = false;
+	for (int k = 0; k < 12; k++)
+	{
+		s.Run( 0.2 );
+		const bool lit = (s.Get( "ACA1_5", 9 ) > 2.5f) && (s.Get( "ACA3_3", 15 ) > 2.5f);
+		sawLit = sawLit || lit;
+		sawDark = sawDark || !lit;
+	}
+	CHECK( sawLit && sawDark );
+	s.gncGpc->GetDataBus()->SetMasks( savedFailed, s.gncGpc->GetDataBus()->GetPortModeMask(), s.gncGpc->GetDataBus()->GetEchoMask() );
+	s.Run( 0.5 );
+	CHECK( bfs->BfsTracking() );
+}
+
+// BFS ENGAGE: gated on O6 OUTPUT 5 BACKUP and running BFS; engaged BFS takes FC bus commanding from PASS GPC 1 (real handoff),
+// talks backs and CAM diagonals per COM, controls BFC IDP pair (or 1&2 with DISPLAY OFF), blocks PL commands in STBY, and disengage restores PASS
+static void test_bfs_engage_handoff_and_disengage( void )
+{
+	Shuttle s;
+	PoweredVessel( s );
+	s.gncGpc->SetMajorMode( 101 );// ascent OPS 1
+	s.Run( 2.0 );
+	dps::GPCHardware* hw = s.gpcHardware();
+	dps::SimpleGPCSystem* bfs = s.bfsGpc;
+	CHECK( bfs->BfsTracking() );
+
+	auto cam = [&]( int row, int column ) {
+		const int i = ((row - 1) * 5) + (column - 1);
+		return (i < 16) ? (s.Get( "ADU_A", static_cast<unsigned short>(i) ) > 2.5f) : (s.Get( "ADU_B", static_cast<unsigned short>(i - 16) ) > 2.5f);
+	};
+	auto pressEngage = [&]() { s.Set( "BFS", 0, true ); s.Run( 0.2 ); s.Set( "BFS", 0, false ); s.Run( 0.3 ); };
+	auto fcCw = []() { dps::SIMPLEBUS_COMMAND_WORD cw = {}; cw.MIAaddr = dps::MDM_FF1_Address; return cw; };
+	auto plCw = []() { dps::SIMPLEBUS_COMMAND_WORD cw = {}; cw.MIAaddr = dps::MDM_PF1_Address; return cw; };
+
+	// pre-engage BACKUP inhibits FC output of BFS
+	CHECK( !hw->OutputEnabled( 5 ) );
+	// engage refused when GPC 5 OUTPUT is NOT in BACKUP (moved from BACKUP)
+	s.Set( "O6_GPC5", 1, false );
+	s.Run( 0.2 );
+	const uint64_t bPre = bfs->BusWriteCommandCount();
+	dps::SIMPLEBUS_COMMAND_WORD cwFc = fcCw(); dps::SIMPLEBUS_COMMANDDATA_WORD cdw = {};
+	bfs->busCommand( cwFc, &cdw );
+	CHECK( bfs->BusWriteCommandCount() == bPre );// pre-engage BFS bus write blocked by hardware gate
+	pressEngage();
+	CHECK( !hw->BFSEngaged() );// interlock: no BACKUP, no engage
+
+	// with OUTPUT 5 in BACKUP engage succeeds (also from STBY or RUN; here RUN)
+	s.Set( "O6_GPC5", 1, true );
+	s.Run( 0.2 );
+	s.Set( "ACA", 0, true ); s.Set( "ACA", 2, true );// ACA bus select lines powering ACA 1 and ACA 3 lamp drivers
+	pressEngage();
+	CHECK( hw->BFSEngaged() );
+	CHECK( hw->OutputEnabled( 5 ) );// engaged BFS outputs with OUTPUT BACKUP
+	// PASS GPC 1 FC writes blocked and BFS FC writes accepted
+	const uint64_t p1 = s.gncGpc->BusWriteCommandCount();
+	s.gncGpc->busCommand( cwFc, &cdw );
+	CHECK( s.gncGpc->BusWriteCommandCount() == p1 );
+	const uint64_t b0 = bfs->BusWriteCommandCount();
+	bfs->busCommand( cwFc, &cdw );
+	CHECK( bfs->BusWriteCommandCount() == b0 + 1 );
+
+	// engaged indications on O6 and O1 CAM
+	s.Run( 0.5 );
+	CHECK( (s.Get( "O6_GPC1", 6 ) < 2.5f) && (s.Get( "O6_GPC1", 7 ) < 2.5f) );// PASS OUTPUT & MODE TBs barberpole
+	CHECK( (s.Get( "O6_GPC5", 6 ) > 2.5f) && (s.Get( "O6_GPC5", 7 ) > 2.5f) );// BFS OUTPUT gray, MODE RUN
+	CHECK( cam( 1, 1 ) && cam( 2, 2 ) && cam( 3, 3 ) && cam( 4, 4 ) && !cam( 5, 5 ) );// four PASS diagonals lit, BFS diag not
+	// BFC lights steady on over 2 s
+	bool steady = true;
+	for (int k = 0; k < 8; k++) { s.Run( 0.25 ); steady = steady && (s.Get( "ACA1_5", 9 ) > 2.5f) && (s.Get( "ACA3_3", 15 ) > 2.5f); }
+	CHECK( steady );
+
+	// engaged BFC CRT SELECT assignment: 3+1 -> IDPs 3 and 1; with DISPLAY OFF -> IDPs 1 and 2; IDP 4 never via BFC
+	s.Set( "BFCCRT", 0, true ); s.Set( "BFCCRT", 1, true ); s.Set( "BFCCRT", 2, false );// DISPLAY ON, SELECT 3+1
+	s.Run( 0.2 );
+	CHECK( (s.wiring.idp[2]->GetGPC() == bfs) && (s.wiring.idp[0]->GetGPC() == bfs) );
+	CHECK( (s.wiring.idp[1]->GetGPC() != bfs) && (s.wiring.idp[3]->GetGPC() != bfs) );
+	s.Set( "BFCCRT", 0, false );// DISPLAY OFF while engaged: BFS automatically takes IDPs 1 and 2
+	s.Run( 0.2 );
+	CHECK( (s.wiring.idp[0]->GetGPC() == bfs) && (s.wiring.idp[1]->GetGPC() == bfs) && (s.wiring.idp[2]->GetGPC() != bfs) );
+
+	// engaged BFS in STBY still inhibits payload bus commands (COM 2.6)
+	s.GpcSwitches( 5, true, Shuttle::GPC_MODE_STBY );
+	s.Run( 0.5 );
+	CHECK( hw->BFSEngaged() && bfs->Alive() );// BFS STBY keeps software executing and engaged
+	const uint64_t bStby = bfs->BusWriteCommandCount();
+	dps::SIMPLEBUS_COMMAND_WORD cwPl = plCw();
+	bfs->busCommand( cwPl, &cdw );
+	CHECK( bfs->BusWriteCommandCount() == bStby );// PL write refused in STBY
+	bfs->busCommand( cwFc, &cdw );
+	CHECK( bfs->BusWriteCommandCount() == bStby + 1 );// FC write still allowed in STBY while engaged
+	s.GpcSwitches( 5, true, Shuttle::GPC_MODE_RUN );
+	s.Run( 0.3 );
+
+	// engaged BFS consumes a post-engage major-mode request (BFS software is resident: no MMU overlay load, no lost SCP_NEW_MM)
+	CHECK( bfs->SetMajorModeKB( 102, 1 ) );// keyboard BFS OPS request to MM 102 (in group 1; if already 102 use 103)
+	if (bfs->GetMajorMode() == 102) { bfs->SetMajorModeKB( 103, 1 ); }
+	s.Run( 1.5 );
+	CHECK( (bfs->GetMajorMode() == 102) || (bfs->GetMajorMode() == 103) );// requested new MM actually applied while engaged
+	const unsigned int mmBeforeAuto = bfs->GetMajorMode();
+	bfs->SetMajorMode( mmBeforeAuto == 101 ? 102 : 101 );// automatic SetMajorMode path (as RSLS/DK sequencing uses)
+	s.Run( 1.5 );
+	CHECK( bfs->GetMajorMode() == (mmBeforeAuto == 101 ? 102 : 101) );
+	CHECK( hw->BFSEngaged() && bfs->Alive() );// still engaged and running after transition
+
+	// scenario round-trip of engage state with Realize() and stepping
+	const std::string savedEng = SaveScenario( s );
+	CHECK( savedEng.find( "BFS_ENG 1" ) != std::string::npos );
+	Shuttle e;
+	e.AddVessel();
+	LoadScenario( e, savedEng );
+	CHECK( e.gpcHardware()->BFSEngaged() );
+	e.Realize();// bundles are created in Realize; NominalPanels also sets GPC RUN and O6 GPC 5 BACKUP
+	e.GpcSwitches( 5, true, Shuttle::GPC_MODE_RUN );
+	e.Set( "O6_GPC5", 1, true );
+	e.Run( 1.0 );
+	CHECK( e.gpcHardware()->BFSEngaged() && e.bfsGpc->Alive() );
+
+	// production disengage path: O6 OUTPUT 5 moved out of BACKUP drops engage interlock
+	s.Set( "O6_GPC5", 1, false );
+	s.Run( 0.5 );
+	CHECK( !hw->BFSEngaged() );
+	// re-engage with BACKUP restored, then BFC DISENGAGE discrete resets engage and restores PASS FC writes
+	s.Set( "O6_GPC5", 1, true );
+	s.Run( 0.3 );
+	pressEngage();
+	CHECK( hw->BFSEngaged() );
+	s.Set( "BFS", 1, true );
+	s.Run( 0.3 );
+	s.Set( "BFS", 1, false );
+	s.Run( 1.0 );
+	CHECK( !hw->BFSEngaged() );
+	CHECK( (s.Get( "O6_GPC1", 6 ) > 2.5f) && (s.Get( "O6_GPC1", 7 ) > 2.5f) );// PASS OUTPUT & MODE talkbacks back
+	CHECK( s.Get( "O6_GPC5", 6 ) < 2.5f );// disengaged BFS OUTPUT barberpole
+	CHECK( !cam( 1, 1 ) && !cam( 2, 2 ) );// forced PASS diagonals off
+	s.Set( "BFCCRT", 0, false ); s.Set( "BFCCRT", 1, false ); s.Set( "BFCCRT", 2, false );
+	const uint64_t bDis = bfs->BusWriteCommandCount();
+	bfs->busCommand( cwFc, &cdw );
+	CHECK( bfs->BusWriteCommandCount() == bDis );// pre-engage BFS bus writes inhibited again
+	const uint64_t g1Dis = s.gncGpc->BusWriteCommandCount();
+	s.gncGpc->busCommand( cwFc, &cdw );
+	CHECK( s.gncGpc->BusWriteCommandCount() == g1Dis + 1 );// PASS GPC 1 FC writes restored after disengagement
+
+	// engaged BFS loses power: engage drops and BFC lamp commands do not stay latched while unpowered
+	s.Set( "BFS", 1, false );
+	s.Set( "BFS", 0, false );
+	s.Set( "O6_GPC5", 1, true );
+	s.Run( 0.3 );
+	pressEngage();
+	CHECK( hw->BFSEngaged() );
+	s.GpcSwitches( 5, false, Shuttle::GPC_MODE_RUN );
+	s.Run( 1.0 );
+	CHECK( !hw->BFSEngaged() && !bfs->Alive() );
+	s.Set( "ACA", 0, true ); s.Set( "ACA", 2, true );
+	s.Run( 0.5 );
+	CHECK( (s.Get( "ACA1_5", 8 ) < 2.5f) && (s.Get( "ACA3_3", 14 ) < 2.5f) );
+	CHECK( (s.Get( "ACA1_5", 9 ) < 2.5f) && (s.Get( "ACA3_3", 15 ) < 2.5f) );
 }
 
 // a control bus below 24.5 V raises a class-3 SM ALERT with the NASA message "CNTL/ESS V" and bus tag (JSC-12770 Vol. 2, 3.3.1.3 and Fig. 3-20),
@@ -7887,6 +8137,9 @@ static const TestCase TESTS[] = {
 		{"gpc_needs_the_essential_buses", test_gpc_needs_the_essential_buses},
 		{"gpc_fail_votes_light_the_cam_and_the_gpc_lamp", test_gpc_fail_votes_light_the_cam_and_the_gpc_lamp},
 		{"gpc4_stop_lights_cam_gpc_lamp_and_message", test_gpc4_stop_lights_cam_gpc_lamp_and_message},
+		{"bfs_gpc5_modes_and_no_cam_votes", test_bfs_gpc5_modes_and_no_cam_votes},
+		{"bfs_tracking_bfccrt_and_pages", test_bfs_tracking_bfccrt_and_pages},
+		{"bfs_engage_handoff_and_disengage", test_bfs_engage_handoff_and_disengage},
 		{"gpc_halt_keeps_memory_and_needs_no_ipl", test_gpc_halt_keeps_memory_and_needs_no_ipl},
 		{"mmu_and_crt_bus_faults_and_mm_roundtrip", test_mmu_and_crt_bus_faults_and_mm_roundtrip},
 		{"overlay_load_takes_its_time", test_overlay_load_takes_its_time},

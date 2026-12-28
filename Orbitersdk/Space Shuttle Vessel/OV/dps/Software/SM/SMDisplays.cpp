@@ -224,14 +224,7 @@ namespace dps
 
 	bool SMDisplays::OnPaint( int spec, vc::MDU* pMDU ) const
 	{
-		// the CRT driven by the BFS shows no SM display (blank)
-		if (dipBFCCRTDisplay.IsSet())
-		{
-			const std::string& id = pMDU->GetIdentifier();
-			if ((id == "CRT1") && dipBFCCRTSelect[1].IsSet()) return true;
-			if ((id == "CRT2") && !dipBFCCRTSelect[0].IsSet() && !dipBFCCRTSelect[1].IsSet()) return true;
-			if ((id == "CRT3") && dipBFCCRTSelect[0].IsSet()) return true;
-		}
+		// BFS-driven IDPs are routed to GPC 5 by IDP::GetGPC(); PASS SM GPC does not blank by CRT name
 
 		// APU/HYD: the temperatures that decide a restart of an APU, also after the landing
 		if (spec == 86)

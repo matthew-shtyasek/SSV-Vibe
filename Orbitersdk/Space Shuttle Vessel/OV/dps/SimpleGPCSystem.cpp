@@ -138,9 +138,11 @@ Date         Developer
 namespace dps
 {
 
-SimpleGPCSystem::SimpleGPCSystem( AtlantisSubsystemDirector* _director, const string& _ident, bool _GNC ) : AtlantisSubsystem( _director, _ident ),
+SimpleGPCSystem::SimpleGPCSystem( AtlantisSubsystemDirector* _director, const string& _ident, bool _GNC, int _physicalID ) : AtlantisSubsystem( _director, _ident ),
 GNC(_GNC)
 {
+	physicalID = static_cast<unsigned short>((_physicalID > 0) ? _physicalID : (_GNC ? 1 : 2));
+	bfsMode = (physicalID == 5);
 	memset( SimpleCOMPOOL, 0, sizeof(unsigned short) * SIMPLECOMPOOL_SIZE );
 	WriteBufferAddress = 0;
 	WriteBufferLength = 0;
@@ -313,13 +315,26 @@ void SimpleGPCSystem::busCommand( const SIMPLEBUS_COMMAND_WORD& cw, SIMPLEBUS_CO
 	if (!Alive()) return;
 	// the OUTPUT switch (TERMINATE or BACKUP) is a hardware override: the computer cannot transmit commands on the flight-critical buses (DPS Workbook, 2.1.4)
 	const bool flightCritical = ((cw.MIAaddr >= MDM_FA1_Address) && (cw.MIAaddr <= MDM_FA4_Address)) || ((cw.MIAaddr >= MDM_FF1_Address) && (cw.MIAaddr <= MDM_FF4_Address));
+	if (bfsMode)
+	{
+		// pre-engage BFS never commands buses (listens only); engaged BFS in STBY still inhibits payload bus commands (COM 2.6)
+		if ((pHW == NULL) || !pHW->BFSEngaged()) return;
+		if ((cdw != NULL) && !flightCritical && pHW->InStandby( GetPhysicalID() )) return;
+	}
+	else if ((cdw != NULL) && flightCritical && (pHW != NULL) && pHW->BFSEngaged() && (GetPhysicalID() == 1))
+	{
+		// engaged BFS takes FC bus commanding from PASS GPC 1 (PASS software itself keeps running for later recovery)
+		return;
+	}
 	if ((cdw != NULL) && flightCritical && (pHW != NULL) && !pHW->OutputEnabled( GetPhysicalID() )) return;
+	if (cdw != NULL) busWriteCommands++;
 	GetBus()->SendCommand( cw, cdw );
 	return;
 }
 
 void SimpleGPCSystem::busRead( const SIMPLEBUS_COMMAND_WORD& cw, SIMPLEBUS_COMMANDDATA_WORD* cdw )
 {
+	if (bfsMode) return;// BFS inputs are synced from PASS acquisition data; raw bus broadcasts lack BFS request buffer offsets
 	if (cdw == NULL) return;
 	if (!Alive()) return;
 	pFCOS_IO->busRead( cdw );
@@ -349,6 +364,14 @@ unsigned short SimpleGPCSystem::SetSPECDISP( unsigned short spec, unsigned short
 bool SimpleGPCSystem::SetMajorModeKB( unsigned short newMM, unsigned short crt )
 {
 	if (!Alive()) return false;
+	if (bfsMode)
+	{
+		// BFS carries all its software in main memory (no MMU overlay loads, COM 2.6 BFS): request the BFS MM directly
+		if (!((newMM == 0) || ((newMM >= 101) && (newMM <= 106)) || ((newMM >= 301) && (newMM <= 305)) || ((newMM >= 601) && (newMM <= 603))))
+			return false;
+		WriteCOMPOOL_IS( SCP_NEW_MM, newMM );
+		return true;
+	}
 	// the item 11 of SPEC 1 (GPC over the launch data bus) needs another GPC that has the overlay: there is none, the request is rejected (DPS Dictionary, SPEC 1 (4))
 	if (!IsValidMajorModeTransition( newMM ) || (NeedsOverlay( newMM ) && (overlaySource == 11)) || (overlayTarget != 0))
 	{
@@ -557,6 +580,7 @@ bool SimpleGPCSystem::IsValidMajorModeTransition_SM( unsigned short newMajorMode
 
 bool SimpleGPCSystem::IsValidSPEC( unsigned short spec ) const
 {
+	if (bfsMode) return (spec == 0) || (spec == 2) || (spec == 51) || (spec == 55);
 	if (GNC) return IsValidSPEC_GNC( spec );
 	else return IsValidSPEC_SM( spec );
 }
@@ -722,6 +746,7 @@ bool SimpleGPCSystem::IsValidSPEC_SM( unsigned short spec ) const
 
 bool SimpleGPCSystem::IsValidDISP( unsigned short disp ) const
 {
+	if (bfsMode) return (disp == 6) || (disp == 18) || (disp == 19);
 	if (GNC) return IsValidDISP_GNC( disp );
 	else return IsValidDISP_SM( disp );
 }
@@ -828,6 +853,17 @@ void SimpleGPCSystem::Realize()
 	pHW = dynamic_cast<GPCHardware*>(STS()->SubsystemDirector()->GetSubsystemByName( "GPCHardware" ));
 	for(unsigned int i=0;i<vSoftware.size();i++)
 		vSoftware[i]->Realize();
+	if (bfsMode && !bfcPortsBound)
+	{
+		pPassGnc = dynamic_cast<SimpleGPCSystem*>(STS()->SubsystemDirector()->GetSubsystemByName( "SimpleGPC1" ));
+		// ACA even lines are command inputs and odd lines are the ACA-driven lamp outputs: ACA1_5 cmd line 8 drives lamp line 9 (F2 BFC light),
+		// ACA3_3 cmd line 14 drives lamp line 15 (F4 BFC light). Driving the cmd lines goes through the real AnnunciatorControlAssembly hardware.
+		discsignals::DiscreteBundle* b = BundleManager()->CreateBundle( "ACA1_5", 16 );
+		bfcLightF2.Connect( b, 8 );
+		b = BundleManager()->CreateBundle( "ACA3_3", 16 );
+		bfcLightF4.Connect( b, 14 );
+		bfcPortsBound = true;
+	}
 }
 
 void SimpleGPCSystem::OnPreStep(double simt, double simdt, double mjd)
@@ -849,7 +885,21 @@ void SimpleGPCSystem::OnPreStep(double simt, double simdt, double mjd)
 		}
 		if (pHW->RestartCount( GetPhysicalID() ) != hwRestarts) RestartInOPS0();
 	}
+	if (bfsMode && !Alive())
+	{
+		// BFS stopped (HALT or power off): drop tracking, passive/engaged software state and BFC lamp commands (no latched steady light)
+		if (bfcPortsBound) { bfcLightF2.ResetLine(); bfcLightF4.ResetLine(); }
+		bfsTracking = false;
+		bfsEngagedPrev = false;
+		vActiveSoftware.clear();
+		return;
+	}
 	if (!Alive()) return;// no power, HALT, STBY or no software: nothing is processed, nothing is output (the discrete outputs and the MDMs keep what they had)
+	if (bfsMode)
+	{
+		BfsPreStep( simt, simdt, mjd );
+		return;
+	}
 	VoteOnPartner();
 	simMjd = mjd;
 	if (overlayTarget != 0)
@@ -889,11 +939,18 @@ void SimpleGPCSystem::OnPreStep(double simt, double simdt, double mjd)
 
 void SimpleGPCSystem::OnPostStep(double simt, double simdt, double mjd)
 {
+	if (bfsMode)
+	{
+		BfsPostStep( simt, simdt, mjd );
+		return;
+	}
 	if (!Alive()) return;
 	for(unsigned int i=0;i<vActiveSoftware.size();i++)
 		vActiveSoftware[i]->OnPostStep(simt, simdt, mjd);
 
-	pFCOS_IO->output();// output commands to subsystems
+	// while BFS is engaged PASS GPC 1 relinquishes FC command outputs but keeps processing (COM 2.6)
+	if (!((GetPhysicalID() == 1) && (pHW != NULL) && pHW->BFSEngaged()))
+		pFCOS_IO->output();// output commands to subsystems
 
 	// reset keys
 	WriteCOMPOOL_IS( SCP_ACK_KEY, 0 );
@@ -904,6 +961,7 @@ void SimpleGPCSystem::OnPostStep(double simt, double simdt, double mjd)
 void SimpleGPCSystem::OnPropagate(double simt, double simdt, double mjd)
 {
 	if (!Alive()) return;
+	if (bfsMode && ((pHW == NULL) || !pHW->BFSEngaged())) return;// pre-engage / disengaged BFS does not propagate its GNC software loop
 	for(unsigned int i=0;i<vActiveSoftware.size();i++)
 		vActiveSoftware[i]->OnPropagate(simt, simdt, mjd);
 }
@@ -1811,6 +1869,113 @@ void SimpleGPCSystem::SetActiveSoftwareForMM( unsigned int mm )
 	}
 }
 
+void SimpleGPCSystem::BfsSyncCompoolFromPass( void )
+{
+	if (pPassGnc == NULL) return;
+	// BFS state vector and GNC parameters come from PASS FC acquisition (COM 2.6). Preserve BFS's own MC, MM, pending MM and fault/CW queues.
+	unsigned short faultKeep[SCP_MSGRESET_KEY - SCP_FAULT_IN_IDX + 1];
+	const unsigned int faultStart = SCP_FAULT_IN_IDX, faultCount = SCP_MSGRESET_KEY - SCP_FAULT_IN_IDX + 1;
+	for (unsigned int k = 0; k < faultCount; k++) faultKeep[k] = SimpleCOMPOOL[faultStart + k];
+	const unsigned short keepMc = SimpleCOMPOOL[SCP_MC];
+	const unsigned short keepMm = SimpleCOMPOOL[SCP_MM];
+	const unsigned short keepNewMm = SimpleCOMPOOL[SCP_NEW_MM];
+	const unsigned short keepTone = SimpleCOMPOOL[SCP_SM_TONE_DURATION];
+	memcpy( SimpleCOMPOOL, pPassGnc->SimpleCOMPOOL, sizeof( unsigned short ) * SIMPLECOMPOOL_SIZE );
+	for (unsigned int k = 0; k < faultCount; k++) SimpleCOMPOOL[faultStart + k] = faultKeep[k];
+	SimpleCOMPOOL[SCP_MC] = keepMc;
+	SimpleCOMPOOL[SCP_MM] = keepMm;
+	SimpleCOMPOOL[SCP_NEW_MM] = keepNewMm;
+	SimpleCOMPOOL[SCP_SM_TONE_DURATION] = keepTone;
+}
+
+void SimpleGPCSystem::BfsPreStep( double simt, double simdt, double mjd )
+{
+	simMjd = mjd;
+	// Tracking (COM 2.6): BFS running, synced with PASS and listening to at least two strings; tracking OPS are 1, 3 and 6 (not on-orbit OPS 2).
+	SimpleShuttleBus* bus = GetDataBus();
+	int healthyStrings = 0;
+	if (bus != NULL)
+		for (unsigned int s = 1; s <= dps::SimpleShuttleBus::STRING_COUNT; s++)
+			if (!bus->IsBusFailed( s ) || !bus->IsBusFailed( s + dps::SimpleShuttleBus::STRING_COUNT )) healthyStrings++;
+	const int passMM = (pPassGnc != NULL) ? static_cast<int>(pPassGnc->GetMajorMode()) : 0;
+	const int passGroup = passMM / 100;
+	const bool passTrackable = (pPassGnc != NULL) && pPassGnc->Alive() && ((passGroup == 1) || (passGroup == 3) || (passGroup == 6));
+	bfsTracking = Alive() && passTrackable && (healthyStrings >= 2);
+
+	const bool engaged = (pHW != NULL) && pHW->BFSEngaged();
+	if (engaged || bfsTracking) BfsSyncCompoolFromPass();
+
+	// MM sequencing: pre-engage BFS follows PASS OPS 1/3/6 via listening and stays in its current page otherwise (initial BFS MEMORY / MM 0);
+	// on engage from an untracked page it enters BFS ascent (101) or entry (301)
+	unsigned int targetMM = ReadCOMPOOL_IS( SCP_MM );
+	if (!engaged)
+	{
+		if (bfsTracking) targetMM = static_cast<unsigned int>(passMM);
+	}
+	else
+	{
+		// consume pending BFS MM request from keyboard (SetMajorModeKB) or automatic sequencing (SetMajorMode, RSLS 101->102 etc.)
+		const unsigned int pending = ReadCOMPOOL_IS( SCP_NEW_MM );
+		const bool validPending = (pending != static_cast<unsigned short>(-1)) && ((pending == 0) ||
+			((pending >= 101) && (pending <= 106)) || ((pending >= 301) && (pending <= 305)) || ((pending >= 601) && (pending <= 603)));
+		if (validPending) targetMM = pending;
+		else if (!bfsEngagedPrev)
+		{
+			const int grp = static_cast<int>(targetMM) / 100;
+			if ((grp != 1) && (grp != 3) && (grp != 6)) targetMM = (passGroup == 3) ? 301u : 101u;
+		}
+	}
+	if (!engaged) vActiveSoftware.clear();// passive pre-engage state holds no active GNC software vector
+	// Pre-engage tracking is passive (BFS inputs and state are synced from PASS, its FC bus commands inhibited); full BFS GNC software
+	// cycles run once engaged (in both RUN and STBY). Keeping vActiveSoftware empty pre-engage also keeps scenario save state minimal.
+	const bool runBfsSoftware = engaged && ((targetMM != ReadCOMPOOL_IS( SCP_MM )) || vActiveSoftware.empty());
+	if (engaged && runBfsSoftware)
+	{
+		SetActiveSoftwareForMM( targetMM );// callbacks observe old SCP_MM and run in OnPreStep after Realize()
+		WriteCOMPOOL_IS( SCP_MM, static_cast<unsigned short>(targetMM) );
+	}
+	else if (!engaged && (targetMM != ReadCOMPOOL_IS( SCP_MM )))
+	{
+		WriteCOMPOOL_IS( SCP_MM, static_cast<unsigned short>(targetMM) );
+	}
+	WriteCOMPOOL_IS( SCP_NEW_MM, static_cast<unsigned short>(-1) );
+	bfsEngagedPrev = engaged;
+
+	// BFS does not call FC I/O input() (which would send duplicate bus polls); inputs are synced from PASS above. Engaged software runs in STBY too.
+	if (engaged) for (unsigned int i = 0; i < vActiveSoftware.size(); i++) vActiveSoftware[i]->OnPreStep( simt, simdt, mjd );
+
+	// BFC lights on F2 and F4 (COM 2.6): out while tracking, flashing when BFS lost track (standalone), steady on when engaged
+	if (engaged)
+	{
+		bfcLightF2.SetLine();
+		bfcLightF4.SetLine();
+	}
+	else if (!bfsTracking)
+	{
+		const bool flashOn = (fmod( simt, 1.0 ) < 0.5);
+		if (flashOn) { bfcLightF2.SetLine(); bfcLightF4.SetLine(); }
+		else { bfcLightF2.ResetLine(); bfcLightF4.ResetLine(); }
+	}
+	else
+	{
+		bfcLightF2.ResetLine();
+		bfcLightF4.ResetLine();
+	}
+}
+
+void SimpleGPCSystem::BfsPostStep( double simt, double simdt, double mjd )
+{
+	if (!Alive()) return;
+	const bool engaged = (pHW != NULL) && pHW->BFSEngaged();
+	if (engaged)
+	{
+		for (unsigned int i = 0; i < vActiveSoftware.size(); i++) vActiveSoftware[i]->OnPostStep( simt, simdt, mjd );
+		pFCOS_IO->output();// engaged BFS commands FC buses from its own COMPOOL; pre-engage no bus outputs
+	}
+	WriteCOMPOOL_IS( SCP_ACK_KEY, 0 );
+	WriteCOMPOOL_IS( SCP_MSGRESET_KEY, 0 );
+}
+
 void SimpleGPCSystem::RestartInOPS0( void )
 {
 	// the unit has started the processing again (DPS Workbook, 3.1.9: moded to RUN after an IPL, or after STBY or HALT, it is in OPS 0; the memory configuration that it holds is not processed until it is called)
@@ -2486,7 +2651,7 @@ void SimpleGPCSystem::SimpleCOMPOOLReadILOADs( const std::map<std::string,std::s
 
 unsigned short SimpleGPCSystem::GetPhysicalID( void ) const
 {
-	return (GNC ? 1 : 2);
+	return physicalID;
 }
 
 }

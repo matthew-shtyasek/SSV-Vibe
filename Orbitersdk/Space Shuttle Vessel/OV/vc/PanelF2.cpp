@@ -220,6 +220,16 @@ namespace vc
 			_V( -1.154, 2.535, 14.612 ) + ofs, _V( -0.5808, 2.535, 14.612 ) + ofs,
 			_V( -1.154, 2.25, 14.533 ) + ofs, _V( -0.5808, 2.25, 14.533 ) + ofs );
 
+		// RHC BFS ENGAGE momentary pushbuttons: click quads fitted to the BFS_MODE button groups of the main VC mesh
+		oapiVCRegisterArea( AID_RHC_BFS_L, PANEL_REDRAW_NEVER, PANEL_MOUSE_ONREPLAY | PANEL_MOUSE_LBDOWN | PANEL_MOUSE_LBUP );
+		oapiVCSetAreaClickmode_Quadrilateral( AID_RHC_BFS_L,
+			_V( -0.6016, 2.0440, 14.3654 ) + ofs, _V( -0.5862, 2.0440, 14.3654 ) + ofs,
+			_V( -0.6016, 2.0206, 14.3654 ) + ofs, _V( -0.5862, 2.0206, 14.3654 ) + ofs );
+		oapiVCRegisterArea( AID_RHC_BFS_R, PANEL_REDRAW_NEVER, PANEL_MOUSE_ONREPLAY | PANEL_MOUSE_LBDOWN | PANEL_MOUSE_LBUP );
+		oapiVCSetAreaClickmode_Quadrilateral( AID_RHC_BFS_R,
+			_V( 0.6004, 2.0440, 14.3654 ) + ofs, _V( 0.6158, 2.0440, 14.3654 ) + ofs,
+			_V( 0.6004, 2.0206, 14.3654 ) + ofs, _V( 0.6158, 2.0206, 14.3654 ) + ofs );
+
 		return;
 	}
 

@@ -155,6 +155,7 @@ namespace fake
 			dps::SimpleShuttleBus* bus = NULL;// the bus of the units of the DPS (AddVessel)
 			dps::SimpleGPCSystem* gncGpc = NULL;
 			dps::SimpleGPCSystem* smGpc = NULL;
+			dps::SimpleGPCSystem* bfsGpc = NULL;// BFS software instance on GPC 5 (AddVessel)
 			mission::Mission* missionData = NULL;
 
 			/** Adds the payload bay (doors, radiators, latches; no cameras, no liner, no Ku antenna). */

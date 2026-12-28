@@ -220,6 +220,8 @@ inline constexpr unsigned int AID_A13 = 6160;
 inline constexpr unsigned int AID_A14 = 6170;
 inline constexpr unsigned int AID_A15 = 6180;
 inline constexpr unsigned int AID_AFTMDU = 6190;
+	inline constexpr unsigned int AID_RHC_BFS_L = 6191;// left RHC BFS ENGAGE pushbutton (GRP_RHC_LEFT_BFS_MODE_VC on main VC mesh)
+	inline constexpr unsigned int AID_RHC_BFS_R = 6192;// right RHC BFS ENGAGE pushbutton (GRP_RHC_RIGHT_BFS_MODE_VC on main VC mesh)
 
 
 

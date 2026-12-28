@@ -391,6 +391,7 @@ class Atlantis: public VESSEL4
 
 		dps::SimpleGPCSystem *pSimpleGPC;
 		dps::SimpleGPCSystem *pSimpleGPC2;
+		dps::SimpleGPCSystem *pSimpleGPC5 = nullptr;// BFS software instance on physical GPC 5
 		dps::SimpleShuttleBus *pSimpleBus;
 		dps::SimpleMDM* pSimpleMDM_FF1;
 		dps::SimpleMDM* pSimpleMDM_FF2;

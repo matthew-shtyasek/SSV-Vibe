@@ -296,6 +296,8 @@ namespace dps
 
 	bool SystemDisplays::OnPaint( int spec, vc::MDU* pMDU ) const
 	{
+		// BFS TIME page is available whenever its SPEC 2 item is valid (SystemDisplays OPS switch only maps SPEC 2 in SM/selected GNC OPS)
+		if (GetGPC()->IsBFS() && (spec == 2)) { OnPaint_SPEC2_PASS( pMDU ); return true; }
 		switch (GetMajorMode() / 100)
 		{
 			case 0:
@@ -429,7 +431,7 @@ namespace dps
 
 	void SystemDisplays::OnPaint_GPCMEMORY_PASS( vc::MDU* pMDU ) const
 	{
-		PrintCommonHeader( "  GPC MEMORY", pMDU );
+		PrintCommonHeader( GetGPC()->IsBFS() ? "  BFS MEMORY" : "  GPC MEMORY", pMDU );
 
 		// static parts (labels)
 		pMDU->mvprint( 0, 2, "MEM/BUS CONFIG" );

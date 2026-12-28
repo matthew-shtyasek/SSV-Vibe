@@ -113,6 +113,7 @@ void SimpleGPCSoftware::PrintCommonHeader(const char* header, vc::MDU* pMDU) con
 
 
 	pMDU->mvprint(1, 0, cbuf);
+	if (GetGPC()->IsBFS()) pMDU->mvprint( 34, 1, "BFS", dps::DEUATT_OVERBRIGHT );// BFS in overbright directly below the GPC indicator (COM 2.6)
 }
 
 bool SimpleGPCSoftware::GetIntegerSigned( const char *data, int &num ) const

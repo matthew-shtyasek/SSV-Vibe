@@ -145,6 +145,7 @@ namespace fake
 		director->AddSubsystem( new dps::GPCHardware( director ) );// before the computers: their units are stepped first
 		director->AddSubsystem( gncGpc = new dps::SimpleGPCSystem( director, "SimpleGPC1", true ) );
 		director->AddSubsystem( smGpc = new dps::SimpleGPCSystem( director, "SimpleGPC2", false ) );
+		director->AddSubsystem( bfsGpc = new dps::SimpleGPCSystem( director, "SimpleGPC5", true, 5 ) );
 
 		director->AddSubsystem( new dps::SimpleMDM_FF1( director ) );
 		director->AddSubsystem( new dps::SimpleMDM_FF2( director ) );
@@ -290,6 +291,7 @@ namespace fake
 		};
 		connect( "SimpleGPC1", 1 );
 		connect( "SimpleGPC2", 2 );
+		connect( "SimpleGPC5", 5 );
 		connect( "EIU1", 17 );
 		connect( "EIU2", 23 );
 		connect( "EIU3", 24 );

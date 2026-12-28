@@ -3041,6 +3041,14 @@ bool Atlantis::clbkVCMouseEvent( int id, int event, VECTOR3& p )
 			return true;
 		if (pgAftStbd->OnVCMouseEvent( id, event, p ))
 			return true;
+		if ((id == AID_RHC_BFS_L) || (id == AID_RHC_BFS_R))
+		{
+			// RHC BFS ENGAGE pushbutton: momentary discrete on BFS bundle line 0 while pressed
+			discsignals::DiscreteBundle* pBfs = bundleManager->CreateBundle( "BFS", 16 );
+			if (event & PANEL_MOUSE_LBDOWN) pBfs->SetDiscrete( 0, 5.0f );
+			else if (event & PANEL_MOUSE_LBUP) pBfs->SetDiscrete( 0, 0.0f );
+			return true;
+		}
 		return false;
 	}
 	catch (std::exception &e)
@@ -6278,6 +6286,7 @@ void Atlantis::RealizeSubsystemConnections( void )
 	// simple shuttle bus connections
 	pSimpleBus->ConnectTo( pSimpleGPC, 1 );
 	pSimpleBus->ConnectTo( pSimpleGPC2, 2 );
+	if (pSimpleGPC5 != NULL) pSimpleBus->ConnectTo( pSimpleGPC5, 5 );
 	pSimpleBus->ConnectTo( pEIU[0], 17 );
 	pSimpleBus->ConnectTo( pEIU[1], 23 );
 	pSimpleBus->ConnectTo( pEIU[2], 24 );
@@ -7308,6 +7317,7 @@ void Atlantis::CreateSubsystems( void )
 	pSSME_SOP = dynamic_cast<dps::SSME_SOP*>(pSimpleGPC->FindSoftware( "SSME_SOP" ));
 	assert( (pSSME_SOP != NULL) && "Atlantis::CreateSubsystems.pSSME_SOP" );
 	psubsystems->AddSubsystem( pSimpleGPC2 = new dps::SimpleGPCSystem( psubsystems, "SimpleGPC2", false ) );
+	psubsystems->AddSubsystem( pSimpleGPC5 = new dps::SimpleGPCSystem( psubsystems, "SimpleGPC5", true, 5 ) );
 
 	psubsystems->AddSubsystem( pSimpleMDM_FF1 = new dps::SimpleMDM_FF1( psubsystems ) );
 	psubsystems->AddSubsystem( pSimpleMDM_FF2 = new dps::SimpleMDM_FF2( psubsystems ) );

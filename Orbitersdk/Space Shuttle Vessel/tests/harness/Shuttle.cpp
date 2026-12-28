@@ -110,6 +110,11 @@ namespace fake
 	{
 		if (director->GetSubsystemByName( "GPCHardware" ) != NULL)
 			for (int g = 1; g <= dps::GPCHardware::UNIT_COUNT; g++) GpcSwitches( g, true, GPC_MODE_RUN );
+		if (Bundle( "O6_GPC5" ) != NULL)
+		{
+			Set( "O6_GPC5", 1, true );// GPC 5 OUTPUT normally in BACKUP before BFS engagement (COM 2.6)
+			Set( "O6_GPC5", 2, false );
+		}
 		if (Bundle( "R14_MDU_CB" ) != NULL)
 			for (unsigned short mdu = 0; mdu < 11; mdu++) Set( "R14_MDU_CB", mdu, true );// the breakers of the MDUs closed (the CRT lines are not used)
 		if (Bundle( "MMU_POWER" ) != NULL)
