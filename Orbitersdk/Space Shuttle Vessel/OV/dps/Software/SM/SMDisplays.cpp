@@ -5,7 +5,7 @@
 #include "../../../RMS.h"
 #include "../../../APU.h"
 #include "../../../eps/PowerSystem.h"
-#include "../../../eps/PRSD.h"
+#include "../../../WSB.h"
 #include "../../../AtlantisSubsystemDirector.h"
 #include "../PageGrid.h"
 #include "../DPSPageBuilders.h"
@@ -250,6 +250,11 @@ namespace dps
 			OnPaint_SM_DISP79( pMDU );
 			return true;
 		}
+		if (spec == 87)
+		{
+			OnPaint_SM_DISP87( pMDU );
+			return true;
+		}
 
 		switch (GetMajorMode() / 100)
 		{
@@ -428,12 +433,12 @@ namespace dps
 		pMDU->mvprint( 21, 15, "AMPS A" );
 		pMDU->mvprint( 31, 16, "B" );
 		pMDU->mvprint( 31, 17, "C" );
-		pMDU->mvprint( 21, 19, "FUEL CELL" );
-		pMDU->mvprint( 21, 20, "AMPS" );
-		pMDU->mvprint( 21, 21, "REAC VLV" );
-		pMDU->mvprint( 21, 22, "STACK T" );
-		pMDU->mvprint( 21, 23, "EXIT T" );
-		pMDU->mvprint( 21, 24, "COOL P" );
+		pMDU->mvprint( 21, 18, "FUEL CELL" );// body rows 2..23 only: row 24 is the red fault message line
+		pMDU->mvprint( 21, 19, "AMPS" );
+		pMDU->mvprint( 21, 20, "REAC VLV" );
+		pMDU->mvprint( 21, 21, "STACK T" );
+		pMDU->mvprint( 21, 22, "EXIT T" );
+		pMDU->mvprint( 21, 23, "COOL P" );
 		pMDU->mvprint( 1, 22, "TOTAL AMPS" );
 		pMDU->mvprint( 1, 23, "KW" );
 		// left ECLSS labels (COM SM SYS SUMM 1 layout): smoke/cabin/av bay sensors not modeled yet, labels shown without invented values
@@ -483,16 +488,17 @@ namespace dps
 			const double amps = f.on ? f.current : 0.0;
 			totalAmps += amps;
 			sprintf_s( cbuf, sizeof( cbuf ), "%4.0f", amps );
-			pMDU->mvprint( x, 20, cbuf );
-			pMDU->mvprint( x, 21, pEps->ReacOpen( k ) ? "  OP" : "  CL" );
+			pMDU->mvprint( x, 19, cbuf );
+			pMDU->mvprint( x, 20, pEps->ReacOpen( k ) ? "  OP" : "  CL" );
 			const double stack = epsmodel::FcStackTemp( f );
 			sprintf_s( cbuf, sizeof( cbuf ), "%+4.0f", stack );
-			pMDU->mvprint( x - 1, 22, cbuf );
+			pMDU->mvprint( x - 1, 21, cbuf );
 			const double warm = (stack - epsmodel::FC_AMBIENT_F) / (epsmodel::FC_STACK_F - epsmodel::FC_AMBIENT_F);
 			sprintf_s( cbuf, sizeof( cbuf ), "%4.0f", epsmodel::FC_AMBIENT_F + ((epsmodel::FC_EXIT_F - epsmodel::FC_AMBIENT_F) * warm) );
-			pMDU->mvprint( x, 23, cbuf );
+			pMDU->mvprint( x, 22, cbuf );
+			// nominal coolant loop pressure parameter of the EPS model [E] while pump works (normal body row 23, not the red fault line 24)
 			sprintf_s( cbuf, sizeof( cbuf ), "%4.0f", (f.on && pEps->CoolantPumpOk( k )) ? epsmodel::FC_COOLANT_P : 0.0 );
-			pMDU->mvprint( x, 24, cbuf );
+			pMDU->mvprint( x, 23, cbuf );
 		}
 		sprintf_s( cbuf, sizeof( cbuf ), "%4.0f", totalAmps );
 		pMDU->mvprint( 12, 22, cbuf );
@@ -513,18 +519,13 @@ namespace dps
 
 	void SMDisplays::OnPaint_SM_DISP79( vc::MDU* pMDU ) const
 	{
-		// layout per COM USA007587 figure usa007587_051r1; only model-backed fields are filled (see DPSPageBuilders.h)
+		// layout per COM USA007587 figure usa007587_051r1 in body rows 2..16 (never touch fault row 24 or scratchpad row 25)
 		PrintCommonHeader( " SM SYS SUMM 2", pMDU );
-		const eps::PRSD* prsd = STS()->GetPRSD();
-		if (prsd == NULL) prsd = dynamic_cast<const eps::PRSD*>(STS()->SubsystemDirector()->GetSubsystemByName( "PRSD" ));
-		const APU* apus[3] = {
-			dynamic_cast<const APU*>(STS()->SubsystemDirector()->GetSubsystemByName( "APU1" )),
-			dynamic_cast<const APU*>(STS()->SubsystemDirector()->GetSubsystemByName( "APU2" )),
-			dynamic_cast<const APU*>(STS()->SubsystemDirector()->GetSubsystemByName( "APU3" ))
-		};
+		const WSB* wsbs[3] = { STS()->GetWSB( 1 ), STS()->GetWSB( 2 ), STS()->GetWSB( 3 ) };
+		const APU* apus[3] = { STS()->GetAPU( 1 ), STS()->GetAPU( 2 ), STS()->GetAPU( 3 ) };
 		dps::PageGrid g;
-		dps::dpspages::BuildSmSumm2( g, prsd, apus );
-		for (int y = 2; y < 26; y++)
+		dps::dpspages::BuildSmSumm2( g, wsbs, apus );
+		for (int y = 2; y < 24; y++)
 		{
 			char line[52];
 			memcpy( line, g.r[y], 51 );
@@ -533,7 +534,28 @@ namespace dps
 			while ((last >= 0) && (line[last] == ' ')) last--;
 			if (last < 0) continue;
 			line[last + 1] = '\0';
-			pMDU->mvprint( 0, static_cast<unsigned short>(y), line );
+			pMDU->mvprint( 0, static_cast<unsigned short>(y), line, dps::DEUATT_NORMAL );
+		}
+	}
+
+	void SMDisplays::OnPaint_SM_DISP87( vc::MDU* pMDU ) const
+	{
+		// SM HYD THERMAL (DISP 87) layout after COM usa007587_068r1 in body rows 2..23 only (row 24 is red fault line)
+		PrintCommonHeader( "  HYD THERMAL", pMDU );
+		const APU* apus[3] = { STS()->GetAPU( 1 ), STS()->GetAPU( 2 ), STS()->GetAPU( 3 ) };
+		const WSB* wsbs[3] = { STS()->GetWSB( 1 ), STS()->GetWSB( 2 ), STS()->GetWSB( 3 ) };
+		dps::PageGrid g;
+		dps::dpspages::BuildDisp87( g, apus, wsbs );
+		for (int y = 2; y < 24; y++)
+		{
+			char line[52];
+			memcpy( line, g.r[y], 51 );
+			line[51] = '\0';
+			int last = 50;
+			while ((last >= 0) && (line[last] == ' ')) last--;
+			if (last < 0) continue;
+			line[last + 1] = '\0';
+			pMDU->mvprint( 0, static_cast<unsigned short>(y), line, dps::DEUATT_NORMAL );
 		}
 	}
 

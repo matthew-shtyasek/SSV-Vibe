@@ -107,6 +107,10 @@ public:
 	double GetHydraulicQuantity( void ) const {return hydmodel::Quantity( th );}// share of the reservoir (the volume at the ambient temperature and the expansion)
 	bool BearingsSeized( void ) const {return th.seized;}
 	bool CirculationPumpRunning( void ) const {return th.circ;}
+	/** Electrical demand of the R2 HYD CIRC PUMP command (manual ON or SM GPC program) - independent of whether the motor is already turning. */
+	bool CirculationPumpDemand( void );
+	double GetCircPumpPressurePsi( void ) const {return th.circP;}// [psi] circulation pump outlet pressure (state model)
+	double GetAccumulatorPressurePsi( void ) const {return th.accP;}// [psi] hydraulic accumulator pressure (state model)
 	/** The main bus of the circulation pump has power (the pump does not run without it); set by the electrical power system. */
 	void SetCirculationPower( bool powered, double factor = 1.0 ) {circPower = powered; circFactor = factor;}
 	/** The heaters of the water lines of the system have power (the switches TANK/FUEL LINE/H2O SYS of the panel A12 on AUTO and their bus); they keep the lines from freezing like the heaters of the controller. Set by the electrical power system. */
@@ -135,6 +139,7 @@ private:
 
 	bool InShadow( void ) const;// in orbit, in the shadow of the planet
 	double Random01( void );
+	hydmodel::Input BuildHydInput( void );// builds HydModel input from current discrete ports, SM GPC alive state and circPower/circFactor
 	void RandomFailure( void );// a failure of a random kind, among those not active
 
 	// indicates controller selected and if controller is powered

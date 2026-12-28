@@ -441,7 +441,7 @@ namespace dps
 		IDP* idps[4] = { STS()->GetIDP( 1 ), STS()->GetIDP( 2 ), STS()->GetIDP( 3 ), STS()->GetIDP( 4 ) };
 		SimpleGPCSystem* bfs = dynamic_cast<SimpleGPCSystem*>(STS()->SubsystemDirector()->GetSubsystemByName( "SimpleGPC5" ));
 		dps::dpspages::BuildDisp6( g, GetGPC()->GetHardware(), GetGPC()->GetDataBus(), bfs, GetGPC(), idps );
-		for (int y = 2; y < 26; y++)
+		for (int y = 2; y < 24; y++)// body rows only: never overwrite row 24 (fault line) or row 25 (scratchpad)
 		{
 			char line[52];
 			memcpy( line, g.r[y], 51 );
@@ -450,7 +450,7 @@ namespace dps
 			while ((last >= 0) && (line[last] == ' ')) last--;
 			if (last < 0) continue;
 			line[last + 1] = '\0';
-			pMDU->mvprint( 0, static_cast<unsigned short>(y), line );
+			pMDU->mvprint( 0, static_cast<unsigned short>(y), line, dps::DEUATT_NORMAL );
 		}
 	}
 

@@ -6,6 +6,8 @@ Date         Developer
 2022/08/05   GLS
 ********************************************/
 #include "WSB.h"
+#include "dps/SimpleGPCSystem.h"
+#include "APU.h"
 #include "Atlantis.h"
 #include "SSVOptions.h"
 #include <ctime>
@@ -149,22 +151,7 @@ void WSB::OnPreStep(double simt, double simdt, double mjd)
 		Ready.ResetLine();
 	}
 
-	hydmodel::Input in;
-	in.speed = (ApuSpeed.GetVoltage() / 5.0) * (APU_FULL_SPEED / 100.0);// of 100%
-	if (in.speed > 1.2) in.speed = 1.2;
-	in.pumpNorm = PumpNorm.IsSet();
-	in.ambient = hydmodel::AMBIENT;
-	in.powered = Power.IsSet();
-	in.controller = ControllerA.IsSet() ? 1 : (ControllerB.IsSet() ? 2 : 0);
-	in.n2Open = BoilerN2Supply.IsSet();
-	in.load = hydmodel::LoadFromFlight( STS()->GetDynPressure(), STS()->GetThrusterGroupLevel( THGROUP_MAIN ) > 0.05 );
-	in.circOn = CircOn.IsSet() && circPower;
-	in.circGpc = CircGpc.IsSet() && circPower;
-	in.circFactor = circFactor;
-	in.circMaxRun = (usID == 1) ? hydmodel::CIRC_MAX_RUN_SYS1 : hydmodel::CIRC_MAX_RUN;
-	in.circAllowed = (gpcCircOwner == 0) || (gpcCircOwner == usID);// the software starts only one pump at a time
-	in.heater = (in.powered && (ControllerA.IsSet() || ControllerB.IsSet())) || lineHeaters;
-	in.env = hydmodel::EnvironmentTemperature( InShadow() );
+	hydmodel::Input in = BuildHydInput();
 
 	// tolerances of the parts of this system and noise of the spray (options of the realism page)
 	{
@@ -183,6 +170,17 @@ void WSB::OnPreStep(double simt, double simdt, double mjd)
 		}
 	}
 
+	if (!STS()->GetOptions()->HydraulicThermal())
+	{
+		// pump rotation, circulation pressure and accumulator repressurization always run (physical pump does not depend on the boiler thermal option)
+		double left = simdt;
+		while (left > 0.0)
+		{
+			const double dt = (left > MAX_SUBSTEP) ? MAX_SUBSTEP : left;
+			hydmodel::StepPump( th, in, dt );
+			left -= dt;
+		}
+	}
 	if (STS()->GetOptions()->HydraulicThermal())
 	{
 		// the scenario started with the APU running and has no temperatures: the system is warm
@@ -253,6 +251,40 @@ void WSB::OnPostStep(double simt, double simdt, double mjd)
 {
 }
 
+hydmodel::Input WSB::BuildHydInput( void )
+{
+	hydmodel::Input in;
+	in.speed = (ApuSpeed.GetVoltage() / 5.0) * (APU_FULL_SPEED / 100.0);
+	if (in.speed > 1.2) in.speed = 1.2;
+	in.pumpNorm = PumpNorm.IsSet();
+	in.ambient = hydmodel::AMBIENT;
+	in.powered = Power.IsSet();
+	in.controller = ControllerA.IsSet() ? 1 : (ControllerB.IsSet() ? 2 : 0);
+	in.n2Open = BoilerN2Supply.IsSet();
+	in.load = hydmodel::LoadFromFlight( STS()->GetDynPressure(), STS()->GetThrusterGroupLevel( THGROUP_MAIN ) > 0.05 );
+	// SM GPC executes automatic GPC-mode commands only while SM computer software is running (fallback to SM GPC 1 software when routed)
+	dps::SimpleGPCSystem* sm = dynamic_cast<dps::SimpleGPCSystem*>(director->GetSubsystemByName( "SimpleGPC2" ));
+	const bool smAlive = (sm != NULL) && sm->Alive();
+	in.smGpcAlive = smAlive;
+	in.circOn = CircOn.IsSet();// pure switch position (no circPower factor here -> EPS load demand never circular with rotation)
+	in.circGpc = CircGpc.IsSet() && smAlive;
+	in.circPower = circPower;
+	in.circFactor = circFactor;
+	in.circAllowed = (gpcCircOwner == 0) || (gpcCircOwner == usID);
+	in.circMaxRun = (usID == 1) ? hydmodel::CIRC_MAX_RUN_SYS1 : hydmodel::CIRC_MAX_RUN;
+	APU* apu = STS()->GetAPU( usID );
+	in.mainPress = (apu != NULL) ? apu->GetHydraulicPressure() : 0.0;
+	in.heater = (in.powered && (ControllerA.IsSet() || ControllerB.IsSet())) || lineHeaters;
+	in.env = hydmodel::EnvironmentTemperature( InShadow() );
+	return in;
+}
+
+bool WSB::CirculationPumpDemand( void )
+{
+	const hydmodel::Input in = BuildHydInput();
+	return hydmodel::CircPumpDemand( th, in );
+}
+
 void WSB::OnPropagate(double simt, double simdt, double mjd)
 {
 }
@@ -270,6 +302,13 @@ void WSB::OnSaveState(FILEHANDLE scn) const
 	oapiWriteScenario_int( scn, "Seized", th.seized ? 1 : 0 );
 	oapiWriteScenario_float( scn, "VentFreeze", th.ventFreeze );
 	oapiWriteScenario_int( scn, "VentIce", th.ventIce ? 1 : 0 );
+	oapiWriteScenario_float( scn, "CircP", th.circP );
+	oapiWriteScenario_float( scn, "AccP", th.accP );
+	oapiWriteScenario_float( scn, "AccT", th.accTime );
+	oapiWriteScenario_int( scn, "AccMode", th.accMode ? 1 : 0 );
+	oapiWriteScenario_int( scn, "AccHold", th.accHold ? 1 : 0 );
+	oapiWriteScenario_int( scn, "CircHold", th.circHold ? 1 : 0 );
+	oapiWriteScenario_float( scn, "CircT", th.circTime );
 	for (int i = 0; i < FAILURE_COUNT; i++)
 	{
 		if (GetFailure( i )) oapiWriteScenario_int( scn, const_cast<char*>(FAILURE_NAMES[i]), 1 );
@@ -293,6 +332,13 @@ bool WSB::OnParseLine(const char* keyword, const char* line)
 		if (!_stricmp( keyword, "Seized" )) {th.seized = (v != 0.0); return true;}
 		if (!_stricmp( keyword, "VentFreeze" )) {th.ventFreeze = (v < 0.0) ? 0.0 : ((v > hydmodel::VENT_FREEZE_TIME) ? hydmodel::VENT_FREEZE_TIME : v); return true;}
 		if (!_stricmp( keyword, "VentIce" )) {th.ventIce = (v != 0.0); if (th.ventIce) th.ventFreeze = hydmodel::VENT_FREEZE_TIME; return true;}
+		if (!_stricmp( keyword, "CircP" )) {th.circP = (v < 0.0) ? 0.0 : v; return true;}
+		if (!_stricmp( keyword, "AccP" )) {th.accP = (v < 0.0) ? 0.0 : v; return true;}
+		if (!_stricmp( keyword, "AccT" )) {th.accTime = (v < 0.0) ? 0.0 : v; return true;}
+		if (!_stricmp( keyword, "AccMode" )) {th.accMode = (v != 0.0); return true;}
+		if (!_stricmp( keyword, "AccHold" )) {th.accHold = (v != 0.0); return true;}
+		if (!_stricmp( keyword, "CircHold" )) {th.circHold = (v != 0.0); return true;}
+		if (!_stricmp( keyword, "CircT" )) {th.circTime = (v < 0.0) ? 0.0 : v; return true;}
 		for (int i = 0; i < FAILURE_COUNT; i++)
 		{
 			if (!_stricmp( keyword, FAILURE_NAMES[i] ))

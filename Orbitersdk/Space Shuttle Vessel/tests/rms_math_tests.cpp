@@ -6412,6 +6412,79 @@ static void test_eps_bus_that_sags_at_every_other_step_drops_the_load( void )
 	CHECK( tDrop < 1.0 );
 }
 
+static void test_hyd_circ_pump_and_accum_gpc( void )
+{
+	using namespace hydmodel;
+	// manual ON is demand independent of voltage, rotation needs circPower, APU run disconnects
+	{
+		State s = InitialState();
+		Input in = hyd_input( 0.0, 0.3, 1, true );
+		in.circOn = true; in.circPower = false;
+		CHECK( CircPumpDemand( s, in ) );// demand true while motor supply off
+		CHECK( !CircPumpRuns( s, in ) );// pump does not rotate without electrical power
+		StepPump( s, in, 1.0 );
+		CHECK( !s.circ );
+		in.circPower = true;
+		for ( int i = 0; i < 6; i++ ) StepPump( s, in, 1.0 );
+		CHECK( s.circ && (s.circP > 35.0) );// pressure builds toward ~64 psi when rotating
+		const double pRun = s.circP;
+		in.circOn = false;
+		for ( int i = 0; i < 10; i++ ) StepPump( s, in, 1.0 );
+		CHECK( !s.circ && (s.circP < pRun - 20.0) && (s.circP < 5.0) );// loop pressure decays toward 0 when stopped
+		in.circOn = true; in.speed = 0.5;// APU running: pump disconnected even in manual ON per COM
+		CHECK( !CircPumpDemand( s, in ) );
+	}
+
+	// GPC thermal program: cold start below 0 F, off above 20 F, one-at-a-time thermal priority, max run timer hold, SM GPC alive required
+	{
+		State s = InitialState();
+		Input in = hyd_input( 0.0, 0.3, 1, true );
+		in.circGpc = true; in.smGpcAlive = true; in.circAllowed = true; in.circMaxRun = CIRC_MAX_RUN;
+		s.hyd = -1.0;// below 0 F
+		CHECK( CircGpcDemand( s, in ) );
+		in.circAllowed = false;// another thermal pump running
+		CHECK( !CircGpcDemand( s, in ) );
+		in.circAllowed = true;
+		s.hyd = CIRC_GPC_OFF + 1.0;// warm (> 20 F): thermal cycle does not start
+		CHECK( !CircGpcDemand( s, in ) );
+		s.hyd = -1.0;
+		StepPump( s, in, 1.0 );
+		CHECK( s.circ );
+		s.circTime = CIRC_MAX_RUN + 1.0;// simulate elapsed max run timer
+		StepPump( s, in, 1.0 );
+		CHECK( !s.circ && s.circHold );// stopped on longest-run timer and latched hold
+		in.smGpcAlive = false;// SM GPC software lost: GPC auto program stops
+		s.hyd = -1.0; s.circHold = false;
+		CHECK( !CircGpcDemand( s, in ) );
+	}
+
+	// accumulator repressurization below 1960 psi: highest priority (overrides thermal one-at-a-time), charges accumulator, stops above 1960 psi or at 120 s timer
+	{
+		State s = InitialState();
+		Input in = hyd_input( 0.0, 0.3, 1, true );
+		in.circGpc = true; in.smGpcAlive = true; in.circAllowed = false;// thermal channel busy: accumulator repressurization must still run
+		in.mainPress = 0.0; in.circFactor = 1.0;
+		s.accP = CIRC_ACCUM_ON_PSI - 10.0;// below 1960 psi
+		s.hyd = 50.0;// warm (thermal GPC would NOT want to run)
+		const double a0 = s.accP;
+		StepPump( s, in, 0.05 );
+		CHECK( s.accMode && s.circ );// pump running for accumulator despite warm thermal state and busy thermal slot
+		for ( int i = 0; i < 40; i++ ) StepPump( s, in, 0.1 );
+		CHECK( s.accP > a0 );// accumulator pressure charged up
+		for ( int i = 0; i < 200; i++ ) { if ( !s.accMode ) break; StepPump( s, in, 0.1 ); }
+		CHECK( !s.accMode && (s.accP >= CIRC_ACCUM_ON_PSI) );// repressurization episode completed above 1960 psi
+
+		// unsuccessful episode with unpowered pump hits 120 s timer and sets hold (no fast re-trigger loop)
+		State s2 = InitialState();
+		s2.accP = 1940.0;
+		Input in2 = in;
+		in2.circPower = false;
+		for ( int i = 0; i < 1300; i++ ) StepPump( s2, in2, 0.1 );
+		CHECK( !s2.accMode && s2.accHold && !CircGpcDemand( s2, in2 ) );
+	}
+}
+
+
 
 static const TestCase TESTS[] = {
 		{"plid_xo_is_checked", test_plid_xo_is_checked},
@@ -6436,6 +6509,7 @@ static const TestCase TESTS[] = {
 		{"rms_reaction", test_rms_reaction},
 		{"rms_kin", test_rms_kin},
 		{"hyd_model", test_hyd_model},
+		{"hyd_circ_pump_and_accum_gpc", test_hyd_circ_pump_and_accum_gpc},
 		{"settings", []() { test_settings( g_root ); }},
 		{"free_move", test_free_move},
 		{"lighting", test_lighting},

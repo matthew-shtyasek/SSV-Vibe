@@ -790,11 +790,13 @@ namespace eps
 					break;
 				case LK_CIRC:
 				{
-					// the pump has the bus that its switch of the panel A12 selects, and none with the switch OFF
+					// R2 command demand -> A12 selected main bus -> EPS motor load (2.4 kW, motor inrush modelled). Demand is independent of rotation
+					// state (WSB CirculationPumpRunning) so demand->load->bus voltage->pump rotation is a one-way chain with no startup deadlock.
 					WSB* w = STS()->GetWSB( c.unit + 1 );
 					const int bus = CircBus( c.unit + 1 );
-					l.on = (w != NULL) && (bus >= 0) && w->CirculationPumpRunning() && !(pdGroups & 4);
+					l.on = (w != NULL) && (bus >= 0) && w->CirculationPumpDemand() && !(pdGroups & 4);
 					if (bus >= 0) l.node = N_MNA + bus;
+					l.power = loads::CIRC_PUMP_W;
 					break;
 				}
 				case LK_CNTLD:

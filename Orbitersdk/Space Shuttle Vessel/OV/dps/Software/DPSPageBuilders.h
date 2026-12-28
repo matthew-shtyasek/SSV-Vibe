@@ -18,7 +18,7 @@
 #include "../SimpleShuttleBus.h"
 #include "../IDP.h"
 #include "../../EPSModel.h"
-#include "../../eps/PRSD.h"
+#include "../../WSB.h"
 #include "../../APU.h"
 #include "COMPOOL.h"
 #include <cstdio>
@@ -147,103 +147,152 @@ namespace dps
 			}
 		}
 
-		/** SM SYS SUMM 2 (DISP 79) layout after COM USA007587 figure usa007587_051r1: full labels for the ECLSS/cryo/APU/HYD blocks
-		 *  with live values ONLY where the model has real state:
-		 *  - PRSD H2/O2 tank pressures [psi] for the modeled tank pairs (PRSD manifold pressures and heater temps are not computed in PRSD -> blank);
-		 *  - APU injector temperature [F] (INJ), speed [%] (SPEED %) and fuel quantity [% of tank mass] (FUEL QTY);
-		 *  - hydraulic pump pressure [psi] (HYD PRESS).
-		 *  Unmodeled cells (EGT, B/U EGT, oil, GG bed, accumulators, reservoir, bypass, ECLSS/thermal/Freon) stay blank rather than invented. */
-		inline void BuildSmSumm2( PageGrid& g, const eps::PRSD* prsd, const APU* const apus[3] )
+		/** SM SYS SUMM 2 (DISP 79) after COM usa007587_051r1 in body rows 2..16 (never rows 24/25 = fault/scratchpad lines!).
+		 *  CRYO and HTR labels on left top: PRSD tank pressure model is NOT implemented (PRSD O2press/H2press are 0 placeholders), so H2/O2 PRESS
+		 *  values are deliberately BLANK (unavailable telemetry, not fake 0 psi). Real values only:
+		 *  APU INJ (injector temp F), SPEED %, FUEL QTY (% of tank mass); HYD PRESS (main hydraulic pressure psi), ACUM P (accumulator psi),
+		 *  RSVR T (hydraulic fluid temp F), QTY (reservoir %), H2O QTY (boiler water %). EGT/EGT backup/lube oil/GG bed values stay blank. */
+		inline void BuildSmSumm2( PageGrid& g, const WSB* const wsbs[3], const APU* const apus[3] )
 		{
-			// left ECLSS labels (sensors deferred to ECLSS modeling, no values invented)
-			g.Put( 0, 2, "SMOKE" );
-			g.Put( 0, 3, "CABIN" );
-			g.Put( 0, 4, "L/R FD" );
-			g.Put( 0, 5, "AV BAY 1" );
-			g.Put( 6, 6, "2" );
-			g.Put( 6, 7, "3" );
-			g.Put( 0, 8, "PRESS" );
-			g.Put( 0, 9, "dP/dT" );
-			g.Put( 0, 10, "PPO2" );
-			g.Put( 0, 11, "FAN DP" );
-			g.Put( 0, 12, "HX OUT T" );
-			g.Put( 0, 13, "O2 FLOW" );
-			g.Put( 0, 14, "N2 FLOW" );
-			g.Put( 0, 15, "IMU FAN" );
-
-			// CRYO right block (5 tank value columns at pitch 5, 4-char fields at 27..30 .. 47..50)
-			g.Put( 18, 2, "CRYO" );
+			char buf[24], nbuf[4];
+			// CRYO left block (labels and tank numbers; pressures unavailable until PRSD tank pressure model -> blank values)
+			g.Put( 0, 2, "CRYO TK" );
 			for (int t = 0; t < 5; t++)
 			{
-				char n[4];
-				sprintf_s( n, sizeof( n ), "%d", t + 1 );
-				g.Put( 30 + (5 * t), 2, n );// above the rightmost digit of the %4.0f field at column 27+5t
+				sprintf_s( nbuf, sizeof( nbuf ), "%d", t + 1 );
+				g.Put( 12 + (5 * t), 2, nbuf );
 			}
-			g.Put( 18, 3, "H2 PRESS" );
-			g.Put( 18, 4, "O2 PRESS" );
-			g.Put( 18, 5, "HTR T1" );
-			g.Put( 18, 6, "T2" );
-			g.Put( 18, 7, "MANF P" );
-			const int tankCount = (prsd != NULL) ? prsd->GetTankPairCount() : 0;
-			char buf[24];
-			for (int t = 0; t < tankCount && t < 5; t++)
-			{
-				const double hp = prsd->GetH2TankPressurePsi( t );
-				const double op = prsd->GetO2TankPressurePsi( t );
-				if (hp >= 0.0) { sprintf_s( buf, sizeof( buf ), "%4.0f", hp ); g.Put( 27 + (5 * t), 3, buf ); }
-				if (op >= 0.0) { sprintf_s( buf, sizeof( buf ), "%4.0f", op ); g.Put( 27 + (5 * t), 4, buf ); }
-			}
+			g.Put( 36, 2, "MANF" );
+			g.Put( 0, 3, "H2 PRESS" );// values intentionally blank: PRSD tank pressure not modeled yet
+			g.Put( 0, 4, "O2 PRESS" );// values intentionally blank
+			g.Put( 0, 5, "HTR T1" );
+			g.Put( 3, 6, "T2" );
 
-			// APU block (left bottom rows 16..24)
-			g.Put( 0, 16, "APU" );
+			// APU bottom-left (rows 8..16)
+			g.Put( 0, 8, "APU" );
 			for (int k = 0; k < 3; k++)
 			{
-				char n[4];
-				sprintf_s( n, sizeof( n ), "%d", k + 1 );
-				g.Put( 12 + (5 * k), 16, n );// above the rightmost digit of the %4.0f field at column 9+5k
+				sprintf_s( nbuf, sizeof( nbuf ), "%d", k + 1 );
+				g.Put( 12 + (5 * k), 8, nbuf );// above rightmost digit of %4.0f at 9+5k
 			}
-			g.Put( 0, 17, "TEMP EGT" );
-			g.Put( 0, 18, "B/U EGT" );
-			g.Put( 0, 19, "OIL IN" );
-			g.Put( 0, 20, "OUT" );
-			g.Put( 0, 21, "GG BED" );
-			g.Put( 0, 22, "INJ" );
-			g.Put( 0, 23, "SPEED %" );
-			g.Put( 0, 24, "FUEL QTY" );
+			g.Put( 0, 9, "TEMP EGT" );
+			g.Put( 0, 10, "B/U EGT" );
+			g.Put( 0, 11, "OIL IN" );
+			g.Put( 3, 12, "OUT" );
+			g.Put( 0, 13, "GG BED" );
+			g.Put( 0, 14, "INJ" );
+			g.Put( 0, 15, "SPEED %" );
+			g.Put( 0, 16, "FUEL QTY" );
 			for (int k = 0; k < 3; k++)
 			{
 				const APU* a = (apus != NULL) ? apus[k] : NULL;
 				if (a == NULL) continue;
 				sprintf_s( buf, sizeof( buf ), "%4.0f", a->GetInjectorTemperature() );
-				g.Put( 9 + (5 * k), 22, buf );
+				g.Put( 9 + (5 * k), 14, buf );
 				sprintf_s( buf, sizeof( buf ), "%4.0f", a->GetAPUSpeed() );
-				g.Put( 9 + (5 * k), 23, buf );
+				g.Put( 9 + (5 * k), 15, buf );
 				const double fuelPct = (a->GetFuelLevel() / APU_FUEL_TANK_MASS) * 100.0;
 				sprintf_s( buf, sizeof( buf ), "%4.0f", fuelPct );
-				g.Put( 9 + (5 * k), 24, buf );
+				g.Put( 9 + (5 * k), 16, buf );
 			}
 
-			// HYD block (right bottom rows 16..23)
-			g.Put( 25, 16, "HYD" );
+			// HYD bottom-right (labels at col 25..33, %4.0f values at 36+5k -> cols 36..49, header numbers above rightmost digits at 39+5k)
+			g.Put( 25, 8, "HYD" );
 			for (int k = 0; k < 3; k++)
 			{
-				char n[4];
-				sprintf_s( n, sizeof( n ), "%d", k + 1 );
-				g.Put( 36 + (5 * k), 16, n );// above the rightmost digit of the %4.0f field at column 33+5k
+				sprintf_s( nbuf, sizeof( nbuf ), "%d", k + 1 );
+				g.Put( 39 + (5 * k), 8, nbuf );
 			}
-			g.Put( 25, 17, "PRESS" );
-			g.Put( 25, 18, "ACUM P" );
-			g.Put( 25, 19, "RSVR T" );
-			g.Put( 25, 20, "QTY" );
-			g.Put( 25, 21, "H2O QTY" );
-			g.Put( 25, 22, "BYP VLV" );
-			g.Put( 25, 23, "OIL OUT P" );
+			g.Put( 25, 9, "PRESS" );
+			g.Put( 25, 10, "ACUM P" );
+			g.Put( 25, 11, "RSVR T" );
+			g.Put( 25, 12, "QTY" );
+			g.Put( 25, 13, "H2O QTY" );
+			g.Put( 25, 14, "BYP VLV" );
+			for (int k = 0; k < 3; k++)
+			{
+				const WSB* w = (wsbs != NULL) ? wsbs[k] : NULL;
+				const APU* a = (apus != NULL) ? apus[k] : NULL;
+				if (w != NULL)
+				{
+					sprintf_s( buf, sizeof( buf ), "%4.0f", w->GetAccumulatorPressurePsi() );
+					g.Put( 36 + (5 * k), 10, buf );
+					sprintf_s( buf, sizeof( buf ), "%4.0f", w->GetHydraulicFluidTemperature() );
+					g.Put( 36 + (5 * k), 11, buf );
+					sprintf_s( buf, sizeof( buf ), "%4.0f", 100.0 * w->GetHydraulicQuantity() );
+					g.Put( 36 + (5 * k), 12, buf );
+					sprintf_s( buf, sizeof( buf ), "%4.0f", 100.0 * w->GetWater() / hydmodel::WATER_TANK );
+					g.Put( 36 + (5 * k), 13, buf );
+				}
+				if (a != NULL)
+				{
+					sprintf_s( buf, sizeof( buf ), "%4.0f", a->GetHydraulicPressure() );
+					g.Put( 36 + (5 * k), 9, buf );
+				}
+			}
+		}
+
+		/** SM HYD THERMAL (DISP 87) after COM usa007587_068r1: body rows 2..23 ONLY (row 24 is the red fault line, row 25 scratchpad).
+		 *  Real modeled values:
+		 *  - CIRC PMP P (first row): circulation pump loop pressure [psi] from HydModel state (rises toward ~64 psi when pump runs, decays to 0 stopped);
+		 *  - PMP BDY T: APU hydraulic pump body temperature [F] (APU GetPumpTemperature); RSVR T: hydraulic fluid temperature [F] (WSB);
+		 *  - ACCUM P: hydraulic accumulator pressure [psi] (HydModel accumulator state, repressurized by GPC program below 1960 psi).
+		 *  Second CIRC PMP P sensor row, HX IN/OUT separate taps, LINE TEMPS zone sensors, SW VLV and tire pressures are NOT modeled in the
+		 *  current hydraulic model -> labels are drawn and value cells left BLANK (never filled with constant fake operating values). */
+		inline void BuildDisp87( PageGrid& g, const APU* const apus[3], const WSB* const wsbs[3] )
+		{
+			char buf[24], nbuf[4];
+			g.Put( 0, 2, "HYD" );
+			for (int k = 0; k < 3; k++)
+			{
+				sprintf_s( nbuf, sizeof( nbuf ), "%d", k + 1 );
+				g.Put( 14 + (5 * k), 2, nbuf );// above rightmost of %4.0f at 11+5k and %+ sign fields at 12+5k
+			}
+			const char* const rowLabels[6] = { "CIRC PMP P", "CIRC PMP P", "PMP BDY T", "RSVR T", "ACCUM P", "HX IN T" };
+			for (int r = 0; r < 6; r++) g.Put( 0, 3 + r, rowLabels[r] );
+			g.Put( 3, 9, "OUT" );
+			// right CIRC PUMP CONTROL / LINE TEMPS labels (values blank: per-zone line temperature sensors not modeled)
+			g.Put( 26, 2, "CIRC PUMP CONTROL" );
+			g.Put( 26, 3, "LINE TEMPS" );
+			for (int k = 0; k < 3; k++)
+			{
+				sprintf_s( nbuf, sizeof( nbuf ), "%d", k + 1 );
+				g.Put( 38 + (5 * k), 3, nbuf );
+			}
+			const char* const ltLabels[15] = {
+				"ELEVON LOB", "ELEVON LIB", "ELEVON RIB", "ELEVON ROB", "RD/SB PDU", "FUS", "BDYFLP PDU", "FUS",
+				"L BRK WHL", "R BRK WHL", "NG UPLK", "MFUS 1", "MFUS 2", "MG L UPLK", "MG R UPLK"
+			};
+			for (int i = 0; i < 15; i++) g.Put( 26, 4 + i, ltLabels[i] );
+			// left SW VLV labels (values blank: switch valve position/pressure telemetry not modeled); stays within row 19 < 24
+			g.Put( 0, 11, "SW VLV" );
+			g.Put( 12, 11, "PR S1 S2" );
+			const char* const svLabels[5] = { "ELEV L OB", "IB", "R IB", "OB", "RUD/SPDBK" };
+			for (int i = 0; i < 5; i++) g.Put( (i == 1 || i == 3) ? 4 : 0, 12 + i, svLabels[i] );
+
 			for (int k = 0; k < 3; k++)
 			{
 				const APU* a = (apus != NULL) ? apus[k] : NULL;
-				if (a == NULL) continue;
-				sprintf_s( buf, sizeof( buf ), "%4.0f", a->GetHydraulicPressure() );
-				g.Put( 33 + (5 * k), 17, buf );
+				const WSB* w = (wsbs != NULL) ? wsbs[k] : NULL;
+				const int xp = 11 + (5 * k);// pressure %4.0f at 11..14+5k
+				const int xt = 12 + (5 * k);// %+d style +61 at 12..14+5k
+				if (w != NULL)
+				{
+					sprintf_s( buf, sizeof( buf ), "%4.0f", w->GetCircPumpPressurePsi() );
+					g.Put( xp, 3, buf );
+					sprintf_s( buf, sizeof( buf ), "%4.0f", w->GetHydraulicFluidTemperature() );
+					char tbuf[12];
+					sprintf_s( tbuf, sizeof( tbuf ), "+%.0f", w->GetHydraulicFluidTemperature() );
+					g.Put( xt, 6, tbuf );
+					sprintf_s( buf, sizeof( buf ), "%4.0f", w->GetAccumulatorPressurePsi() );
+					g.Put( xp, 7, buf );
+				}
+				if (a != NULL)
+				{
+					char tbuf[12];
+					sprintf_s( tbuf, sizeof( tbuf ), "+%.0f", a->GetPumpTemperature() );
+					g.Put( xt, 5, tbuf );
+				}
 			}
 		}
 	}

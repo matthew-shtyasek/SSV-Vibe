@@ -57,6 +57,7 @@ namespace dps
 			void OnPaint_SM_SPEC69( vc::MDU* pMDU ) const;
 			void OnPaint_SM_DISP78( vc::MDU* pMDU ) const;
 	void OnPaint_SM_DISP79( vc::MDU* pMDU ) const;
+	void OnPaint_SM_DISP87( vc::MDU* pMDU ) const;
 
 			bool ItemInput_SM_SPEC94_PASS( int item, const char* Data );
 			bool ItemInput_SM_DISP95_PASS( int item, const char* Data );

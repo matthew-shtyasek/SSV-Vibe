@@ -38,7 +38,7 @@ namespace vc
 		inline constexpr const char* A12_LINE_HEATERS = "A12_LINE_HEATERS";
 		inline constexpr int A12_LUBE_AUTO = 0;// + 2 * (APU - 1) + (0 for A AUTO, 1 for B AUTO)
 		inline constexpr int A12_HYD_HEATER_AUTO = 6;// + 2 * (area 0 to 3: rudder/speed brake, body flap, elevon, aft fuselage) + (0 for A, 1 for B)
-		/** IDC CIRC PUMP POWER 1, 2, 3: up = the main bus of the same number (MN A, MN B, MN C), down = the next one (MN B, MN C, MN A), OFF center. */
+		/** HYD CIRC PUMP POWER 1, 2, 3 (panel A12): maintained two-position switch without OFF center (COM A12 figure): up = MN A/MN B/MN C, down = MN B/MN C/MN A. */
 		inline constexpr const char* A12_CIRC_PUMPS = "A12_CIRC_PUMPS";
 		inline constexpr int A12_CIRC_UP = 0;// + 2 * (pump - 1)
 		inline constexpr int A12_CIRC_DOWN = 1;// + 2 * (pump - 1)

@@ -98,6 +98,15 @@ namespace hydmodel
 	inline constexpr double CIRC_HEAT_TAU = 600.0;// [s] time constant of the fluid with a circulation pump running
 	inline constexpr double CIRC_GPC_ON = 0.0;// [F] the GPC starts a circulation pump below this temperature
 	inline constexpr double CIRC_GPC_OFF = 20.0;// [F] and stops it above this one
+	inline constexpr double CIRC_ACCUM_ON_PSI = 1960.0;// [psi] COM 2.1: SM GPC starts accumulator repressurization below this accumulator pressure
+	inline constexpr double CIRC_ACCUM_MAX_RUN = 120.0;// [s] COM 2.1: or after 2 minutes (MCC uplink adjustable)
+	inline constexpr double CIRC_PUMP_PSI_NOM = 64.0;// [psi] circulation pump outlet pressure at rated voltage (COM SM HYD THERMAL 64-66 psi values, figure usa007587_068r1)
+	inline constexpr double CIRC_PRESS_TAU = 3.0;// [s] [E] build/decay time constant of the circulation loop pressure
+	inline constexpr double ACCUM_INIT_PSI = 2620.0;// [psi] typical pressurized accumulator pressure (COM figure usa007587_068r1: 2616-2624 psi)
+	inline constexpr double ACCUM_MAX_PSI = 2850.0;// [psi] [E] maximum working charge of the hydraulic accumulator
+	inline constexpr double ACC_CHARGE_CIRC_PSI_S = 25.0;// [psi/s] [E] repressurization rate of the accumulator by a running circulation pump
+	inline constexpr double ACC_BLEED_PSI_S = 0.05;// [psi/s] [E] slow gas-side/bleed loss of accumulator pressure with the main pump off
+	inline constexpr double ACC_MAIN_TAU = 15.0;// [s] [E] time constant of charging the accumulator from a running main APU pump
 	inline constexpr double CIRC_MAX_RUN_SYS1 = 900.0;// [s] longest run in GPC (15 minutes for system 1, 10 for systems 2 and 3)
 	inline constexpr double CIRC_MAX_RUN = 600.0;// [s]
 	inline constexpr double VENT_FREEZE_TIME = 1800.0;// [s] in the cold with no heater before the water lines and the steam vent freeze
@@ -109,6 +118,11 @@ namespace hydmodel
 		double ventFreeze;// [s] progress of the freezing of the vent and the water lines
 		bool ventIce;// the vent and the water lines froze: no spray
 		bool circ;// a circulation pump is running
+		double circP = 0.0;// [psi] circulation pump outlet / loop pressure (state model: builds when pump rotates, decays when stopped)
+		double accP = ACCUM_INIT_PSI;// [psi] hydraulic accumulator pressure (state model: charged by main pump or circulation pump)
+		double accTime = 0.0;// [s] elapsed time of the current GPC accumulator repressurization episode
+		bool accMode = false;// GPC accumulator repressurization episode active
+		bool accHold = false;// GPC accumulator repressurization stopped on timer and waits for pressure recovery
 		double circTime;// [s] the pump has been running in GPC
 		bool circHold;// the pump stopped after the longest run: it waits for the temperature to recover before it starts again
 		double hyd;// temperature of the hydraulic fluid [F]
@@ -146,7 +160,10 @@ namespace hydmodel
 		bool n2Open;// BOILER N2 SUPPLY open
 		double env = AMBIENT;// [F] temperature of the surroundings of the lines
 		bool heater = false;// the heaters of the lines and of the vent are on
-		bool circOn = false;// HYD CIRC PUMP switch in ON
+		bool circOn = false;// HYD CIRC PUMP switch in ON (pure switch position; electrical power is in.circPower)
+		bool circPower = true;// electrical power delivered to the pump motor by its selected main bus and protection (set by EPS; default true for model tests)
+		bool smGpcAlive = true;// SM GPC software executing the GPC-mode program (false stops automatic GPC mode, manual ON still works per switch logic)
+		double mainPress = 0.0;// [psi] real main APU hydraulic pump pressure (charges the hydraulic accumulator when the APU pump runs)
 		double circFactor = 1.0;// [0, 1] speed of the pump with the voltage of its bus (the flow, and so the heat that it carries, follow it)
 		bool circGpc = false;// HYD CIRC PUMP switch in GPC
 		bool circAllowed = true;// no other pump is running in GPC (the software starts only one at a time)
@@ -159,6 +176,11 @@ namespace hydmodel
 		s.ventFreeze = 0.0;
 		s.ventIce = false;
 		s.circ = false;
+		s.circP = 0.0;
+		s.accP = ACCUM_INIT_PSI;
+		s.accTime = 0.0;
+		s.accMode = false;
+		s.accHold = false;
 		s.circTime = 0.0;
 		s.circHold = false;
 		s.hyd = AMBIENT;
@@ -305,14 +327,29 @@ namespace hydmodel
 	 * State of a circulation pump: ON runs it; GPC runs it between two temperatures (with hysteresis) for at most the longest run, and only if
 	 * no other pump runs in GPC; it is disconnected when the APU runs; otherwise it is off.
 	 */
-	inline bool CircPumpRuns( const State& s, const Input& in )
+	/** GPC-mode program demand (pure control logic, independent of electrical delivery): thermal cycle with timer and one-at-a-time priority,
+	 *  plus highest-priority accumulator repressurization (< 1960 psi) that may run alongside another thermal pump (COM 2.1). */
+	inline bool CircGpcDemand( const State& s, const Input& in )
+	{
+		if (!in.circGpc || !in.smGpcAlive) return false;
+		if (in.speed > 0.02) return false;// APU run command disconnects its circulation pump
+		if (s.accMode) return (s.accTime < CIRC_ACCUM_MAX_RUN);
+		if (!in.circAllowed || s.circHold) return false;
+		if (s.circ) return (s.hyd < CIRC_GPC_OFF) && (s.circTime < in.circMaxRun);
+		return s.hyd <= CIRC_GPC_ON;
+	}
+
+	/** Electrical demand of the pump motor: manual R2 ON or GPC program demand; APU run disconnects (COM 2.1). Independent of bus voltage so no loop with EPS load. */
+	inline bool CircPumpDemand( const State& s, const Input& in )
 	{
 		if (in.speed > 0.02) return false;
 		if (in.circOn) return true;
-		if (!in.circGpc) return false;
-		if (s.circ) return (s.hyd < CIRC_GPC_OFF) && (s.circTime < in.circMaxRun);
-		if (s.circHold || !in.circAllowed) return false;
-		return s.hyd <= CIRC_GPC_ON;
+		return CircGpcDemand( s, in );
+	}
+
+	inline bool CircPumpRuns( const State& s, const Input& in )
+	{
+		return in.circPower && CircPumpDemand( s, in );
 	}
 
 	/** Mean time between the throws of the dice of the random failures [s], and the shortest and longest. */
@@ -334,22 +371,73 @@ namespace hydmodel
 		return (p > 1.0) ? 1.0 : p;
 	}
 
+	/** Pump rotation and hydraulic loop pressure / accumulator dynamics (runs even when the WSB boiler thermal model option is off). */
+	inline void StepPump( State& s, const Input& in, double dt )
+	{
+		if (dt <= 0.0) return;
+		// GPC accumulator repressurization episode state machine (pressure threshold 1960 psi or 2 min timer, COM 2.1)
+		if (s.accMode)
+		{
+			s.accTime += dt;
+			if (s.accP >= CIRC_ACCUM_ON_PSI)
+			{
+				s.accMode = false;
+				s.accHold = false;
+			}
+			else if (s.accTime >= CIRC_ACCUM_MAX_RUN)
+			{
+				s.accMode = false;
+				s.accHold = true;// timer stopped an unsuccessful repressurization: wait for accumulator pressure recovery before retry
+			}
+		}
+		else if (in.circGpc && in.smGpcAlive && (in.speed <= 0.02) && (s.accP < CIRC_ACCUM_ON_PSI) && !s.accHold)
+		{
+			s.accMode = true;
+			s.accTime = 0.0;
+		}
+		if (s.accP >= CIRC_ACCUM_ON_PSI) s.accHold = false;
+
+		// thermal one-at-a-time timer bookkeeping (as before) and circulation command
+		const bool wasCirc = s.circ;
+		s.circ = CircPumpRuns( s, in );
+		if (s.circ) s.circTime += dt;
+		else
+		{
+			if (wasCirc && in.circGpc && !in.circOn && !s.accMode && (s.circTime >= in.circMaxRun) && (s.hyd < CIRC_GPC_OFF)) s.circHold = true;
+			s.circTime = 0.0;
+		}
+		if (s.hyd >= CIRC_GPC_ON + 5.0) s.circHold = false;
+
+		// circulation loop outlet pressure: builds toward nominal ~64 psi when pump rotates at rated voltage, decays to 0 when stopped
+		double factor = in.circFactor;
+		if (factor < 0.05) factor = 0.05;
+		if (factor > 1.2) factor = 1.2;
+		const double targetP = s.circ ? (CIRC_PUMP_PSI_NOM * factor) : 0.0;
+		s.circP += (targetP - s.circP) * (1.0 - exp( -dt / CIRC_PRESS_TAU ));
+
+		// hydraulic accumulator pressure: main APU pump charges toward main pressure when pressurized; circulation pump repressurizes when main pump off; slow bleed otherwise
+		if (in.mainPress > 1000.0)
+		{
+			const double targetA = (in.mainPress < ACCUM_MAX_PSI) ? in.mainPress : ACCUM_MAX_PSI;
+			s.accP += (targetA - s.accP) * (1.0 - exp( -dt / ACC_MAIN_TAU ));
+		}
+		else
+		{
+			if (s.circ) s.accP += ACC_CHARGE_CIRC_PSI_S * factor * dt;
+			s.accP -= ACC_BLEED_PSI_S * dt;
+			if (s.accP > ACCUM_MAX_PSI) s.accP = ACCUM_MAX_PSI;
+			if (s.accP < 0.0) s.accP = 0.0;
+		}
+	}
+
 	/** Advances the state dt seconds. */
 	inline void Step( State& s, const Input& in, double dt )
 	{
 		if (dt <= 0.0) return;
 		const double speed = Clamp01( in.speed );
 
-		// circulation pump
-		const bool wasCirc = s.circ;
-		s.circ = CircPumpRuns( s, in );
-		if (s.circ) s.circTime += dt;
-		else
-		{
-			if (wasCirc && in.circGpc && !in.circOn && (s.circTime >= in.circMaxRun) && (s.hyd < CIRC_GPC_OFF)) s.circHold = true;// the timer stopped it
-			s.circTime = 0.0;
-		}
-		if (s.hyd >= CIRC_GPC_ON + 5.0) s.circHold = false;
+		// circulation pump rotation, pressures and GPC timers
+		StepPump( s, in, dt );
 
 		// the water lines and the vent freeze in the cold with no heater (the spray valves are then blocked)
 		if ((in.env < (FREEZE + s.tolFreeze)) && !in.heater) s.ventFreeze += dt;

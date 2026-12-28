@@ -4098,6 +4098,180 @@ static void test_acc2_orbital_scenarios_bfs_no_flash( void )
 	}
 }
 
+// Full chain: R2 discrete HYD_CIRC lines -> WSB pump demand -> A12 bus selector bundle -> PowerSystem LK_CIRC load on Newton main bus ->
+// solved bus voltage / protection -> WSB circulation power -> HydModel rotation & pressures -> DISP 87/79 grid values. Uses real bundles.
+static WSB* GetWsbByIndex( Shuttle& s, int idx )
+{
+	char n[8];
+	sprintf_s( n, sizeof( n ), "WSB%d", idx );
+	return dynamic_cast<WSB*>( s.director->GetSubsystemByName( n ) );
+}
+
+static double SumFcAmps( const epsmodel::Eps& m )
+{
+	double a = 0.0;
+	for ( int k = 0; k < 3; k++ ) a += m.fc[k].current;
+	return a;
+}
+
+static void test_acc2_hyd_circ_pump_eps_a12_chain( void )
+{
+	Shuttle s;
+	PoweredVessel( s );
+	eps::PowerSystem* e = s.wiring.power;
+	CHECK( (e != NULL) && (s.smGpc != NULL) && s.smGpc->Alive() );// SM GPC software alive for GPC program
+	WSB* w1 = GetWsbByIndex( s, 1 );
+	WSB* w2 = GetWsbByIndex( s, 2 );
+	CHECK( (w1 != NULL) && (w2 != NULL) );
+	if ( w1 == NULL ) return;
+
+	// Panel A12 present flag (line 15, set by PanelA12 'present' port in prod); pump 1 A12 selector UP (MN A per table)
+	discsignals::DiscreteBundle* pA12 = s.Bundle( "A12_CIRC_PUMPS" );
+	CHECK( pA12 != NULL );
+	if ( pA12 == NULL ) return;
+	pA12->SetDiscrete( 15, 28.0f );
+	pA12->SetDiscrete( 0, 28.0f ); pA12->SetDiscrete( 1, 0.0f );// pump 1 up = MN A
+	// A12 selector table pure rule (up = A/B/C, down = B/C/A, no OFF center on StdSwitch2)
+	CHECK( vc::aftlines::CircPumpBus( 1, true, false ) == 0 && vc::aftlines::CircPumpBus( 1, false, true ) == 1 );
+	CHECK( vc::aftlines::CircPumpBus( 2, true, false ) == 1 && vc::aftlines::CircPumpBus( 2, false, true ) == 2 );
+	CHECK( vc::aftlines::CircPumpBus( 3, true, false ) == 2 && vc::aftlines::CircPumpBus( 3, false, true ) == 0 );
+
+	// R2 switches OFF (HYD_CIRC bundle line 0 ON, line 1 GPC, both 0 -> OFF)
+	s.Set( "HYD_CIRC1", 0, false ); s.Set( "HYD_CIRC1", 1, false );
+	s.Run( 3.0 );
+	CHECK( !w1->CirculationPumpRunning() );
+	const double baseW = e->Model().LoadPower();
+	const double baseAmps = SumFcAmps( e->Model() );
+
+	// R2 HYD CIRC PUMP 1 -> ON: motor demand draws ~2.4 kW on MN A, FC amps rise and pump loop pressure builds
+	s.Set( "HYD_CIRC1", 0, true );
+	s.Run( 4.0 );
+	CHECK( w1->CirculationPumpDemand() );
+	CHECK( w1->CirculationPumpRunning() );
+	const double onW = e->Model().LoadPower();
+	const double onAmps = SumFcAmps( e->Model() );
+	CHECK( ( onW - baseW ) > 1800.0 && ( onW - baseW ) < 3400.0 );
+	CHECK( ( onAmps - baseAmps ) > 35.0 );// real increase of FC electrical current on EPS telemetry
+	CHECK( e->ConsumerBus( "HYD CIRC PUMP 1" ) == epsmodel::N_MNA );// MN A node selected
+	const double pRun = w1->GetCircPumpPressurePsi();
+	CHECK( pRun > 30.0 );// pressure above zero when pump rotates (not constant fake)
+	const double wOnA = onW;
+
+	// Switch A12 selector to DOWN (MN B per pump 1 table): load moves from MN A to MN B without loss or duplication, pump keeps running
+	pA12->SetDiscrete( 0, 0.0f ); pA12->SetDiscrete( 1, 28.0f );
+	s.Run( 3.0 );
+	CHECK( e->ConsumerBus( "HYD CIRC PUMP 1" ) == epsmodel::N_MNB );// now on MN B node
+	CHECK( w1->CirculationPumpRunning() );
+	CHECK( std::fabs( e->Model().LoadPower() - wOnA ) < 450.0 );// same ~2.4 kW load conserved on new bus
+
+	// R2 -> OFF: pump stops, EPS load drops back and pressure decays
+	s.Set( "HYD_CIRC1", 0, false );
+	s.Run( 3.0 );
+	CHECK( !w1->CirculationPumpRunning() );
+	CHECK( ( e->Model().LoadPower() - baseW ) < 500.0 );// load returned to baseline within tolerance
+	CHECK( w1->GetCircPumpPressurePsi() < ( pRun - 20.0 ) );
+
+	// Loss of electrical power on selected main bus while R2 switch stays ON: pump stops from lack of supply and resumes after power restored
+	pA12->SetDiscrete( 0, 28.0f ); pA12->SetDiscrete( 1, 0.0f );// back to MN A
+	s.Set( "HYD_CIRC1", 0, true );
+	s.Run( 2.0 );
+	CHECK( w1->CirculationPumpRunning() );
+	EpsSwitch( s, epslines::SW_FCBUS_OFF + 0, true ); s.Run( 2.0 ); EpsSwitch( s, epslines::SW_FCBUS_OFF + 0, false );
+	s.Run( 3.0 );// let bus voltage fall and undervolt/dropout apply
+	if ( w1->CirculationPumpRunning() ) printf( "pump1 still running with vMNA=%.2f\n", e->BusVoltage( epsmodel::N_MNA ) );
+	CHECK( !w1->CirculationPumpRunning() );// pump stopped when supply lost though switch ON
+	// restore main bus A feed
+	EpsSwitch( s, epslines::SW_FCBUS_ON + 0, true ); s.Run( 1.0 ); EpsSwitch( s, epslines::SW_FCBUS_ON + 0, false );
+	s.Run( 4.0 );
+	CHECK( w1->CirculationPumpRunning() );// pump restarted when supply returned (R2 switch still ON)
+
+	// Save/load: pressurized circulation & accumulator pressures and accumulator mode fields persist in scenario
+	const double savedAccP = w1->GetAccumulatorPressurePsi();
+	const std::string scnText = SaveScenario( s );
+	CHECK( scnText.find( "AccP " ) != std::string::npos && scnText.find( "CircP " ) != std::string::npos );
+	Shuttle r;
+	r.AddVessel();
+	LoadScenario( r, scnText );// scenario state loaded before Realize (real load order; avoids double Realize camera registration)
+	r.Realize();
+	WSB* wr1 = GetWsbByIndex( r, 1 );
+	CHECK( wr1 != NULL );
+	if ( wr1 != NULL )
+	{
+		r.Step( 0.05 );
+		CHECK( std::fabs( wr1->GetAccumulatorPressurePsi() - savedAccP ) < 20.0 );// accumulator pressure preserved, not reset to 0
+	}
+}
+
+static void test_acc2_disp87_and_summ_pages_real_values( void )
+{
+	Shuttle s;
+	PoweredVessel( s );
+	WSB* wsbs[3] = { GetWsbByIndex( s, 1 ), GetWsbByIndex( s, 2 ), GetWsbByIndex( s, 3 ) };
+	const APU* apus[3] = { s.sts->GetAPU( 1 ), s.sts->GetAPU( 2 ), s.sts->GetAPU( 3 ) };
+	CHECK( (wsbs[0] != NULL) && (apus[0] != NULL) && (apus[1] != NULL) && (apus[2] != NULL) );
+
+	auto rowBlank = [&]( const dps::PageGrid& g, int y, int x0, int x1 ) {
+		for ( int c = x0; c <= x1; c++ ) if ( g.r[y][c] != ' ' ) return false;
+		return true;
+	};
+
+	// before pump start: circulation pressure near 0 on DISP 87 first CIRC PMP P row
+	dps::PageGrid g0;
+	dps::dpspages::BuildDisp87( g0, apus, wsbs );
+	char expect[32];
+	for ( int k = 0; k < 3; k++ )
+	{
+		sprintf_s( expect, sizeof( expect ), "%4.0f", wsbs[k]->GetCircPumpPressurePsi() );
+		CHECK( strncmp( &g0.r[3][11 + (5 * k)], expect, 4 ) == 0 );
+		sprintf_s( expect, sizeof( expect ), "%4.0f", wsbs[k]->GetAccumulatorPressurePsi() );
+		CHECK( strncmp( &g0.r[7][11 + (5 * k)], expect, 4 ) == 0 );
+		sprintf_s( expect, sizeof( expect ), "+%.0f", apus[k]->GetPumpTemperature() );
+		CHECK( strncmp( &g0.r[5][12 + (5 * k)], expect, strlen( expect ) ) == 0 );
+		sprintf_s( expect, sizeof( expect ), "+%.0f", wsbs[k]->GetHydraulicFluidTemperature() );
+		CHECK( strncmp( &g0.r[6][12 + (5 * k)], expect, strlen( expect ) ) == 0 );
+	}
+	CHECK( strstr( g0.r[2], "HYD" ) != NULL && strstr( g0.r[2], "CIRC PUMP CONTROL" ) != NULL && strstr( g0.r[3], "LINE TEMPS" ) != NULL );
+	CHECK( rowBlank( g0, 4, 36, 50 ) );// LINE TEMPS values blank (zone sensors not modeled, no fake +61 constants)
+	CHECK( rowBlank( g0, 24, 0, 50 ) && rowBlank( g0, 25, 0, 50 ) );// fault and scratchpad rows never touched
+
+	// start circulation pump 1: DISP 87 CIRC PMP P value rises with actual pump rotation and loop pressure
+	s.Set( "HYD_CIRC1", 0, true );
+	s.Run( 6.0 );
+	dps::PageGrid g1;
+	dps::dpspages::BuildDisp87( g1, apus, wsbs );
+	const double valBefore = atof( std::string( &g0.r[3][11], 4 ).c_str() );
+	const double valAfter = atof( std::string( &g1.r[3][11], 4 ).c_str() );
+	CHECK( valAfter > valBefore + 20.0 );// page value really changed with pump operation
+	CHECK( rowBlank( g1, 24, 0, 50 ) && rowBlank( g1, 25, 0, 50 ) );
+	s.Set( "HYD_CIRC1", 0, false );
+
+	// DISP 79: real APU and HYD values, PRSD pressures honestly blank (no fake 0), no row 24/25 content
+	dps::PageGrid s2;
+	dps::dpspages::BuildSmSumm2( s2, wsbs, apus );
+	for ( int k = 0; k < 3; k++ )
+	{
+		sprintf_s( expect, sizeof( expect ), "%4.0f", apus[k]->GetInjectorTemperature() );
+		CHECK( strncmp( &s2.r[14][9 + (5 * k)], expect, 4 ) == 0 );
+		sprintf_s( expect, sizeof( expect ), "%4.0f", apus[k]->GetAPUSpeed() );
+		CHECK( strncmp( &s2.r[15][9 + (5 * k)], expect, 4 ) == 0 );
+		sprintf_s( expect, sizeof( expect ), "%4.0f", ( apus[k]->GetFuelLevel() / APU_FUEL_TANK_MASS ) * 100.0 );
+		CHECK( strncmp( &s2.r[16][9 + (5 * k)], expect, 4 ) == 0 );
+		sprintf_s( expect, sizeof( expect ), "%4.0f", apus[k]->GetHydraulicPressure() );
+		CHECK( strncmp( &s2.r[9][36 + (5 * k)], expect, 4 ) == 0 );
+		sprintf_s( expect, sizeof( expect ), "%4.0f", wsbs[k]->GetAccumulatorPressurePsi() );
+		CHECK( strncmp( &s2.r[10][36 + (5 * k)], expect, 4 ) == 0 );
+	}
+	CHECK( strstr( s2.r[3], "H2 PRESS" ) != NULL && strstr( s2.r[4], "O2 PRESS" ) != NULL );
+	CHECK( rowBlank( s2, 3, 9, 33 ) && rowBlank( s2, 4, 9, 33 ) );// PRSD pressure values honestly unavailable (blank, not 0)
+	CHECK( rowBlank( s2, 24, 0, 50 ) && rowBlank( s2, 25, 0, 50 ) );
+
+	// DISP 6 grid also never writes fault/scratchpad rows
+	dps::PageGrid g6;
+	dps::IDP* idps[4] = { s.wiring.idp[0], s.wiring.idp[1], s.wiring.idp[2], s.wiring.idp[3] };
+	dps::dpspages::BuildDisp6( g6, s.gpcHardware(), s.gncGpc->GetDataBus(), s.bfsGpc, s.gncGpc, idps );
+	CHECK( rowBlank( g6, 24, 0, 50 ) && rowBlank( g6, 25, 0, 50 ) );
+}
+
 // DISP 6 GPC/BUS STATUS layout and live model values in the pure grid builder (5 GPC modes/power/output/votes,
 // FC/PL bus failures, port select P/S, MMU status incl. data bus fault, BFS state, IDP power and MDM commfault words)
 static void test_disp6_page_grid_real_states( void )
@@ -4179,45 +4353,39 @@ static void test_disp6_page_grid_real_states( void )
 	else CHECK( strncmp( &gbOn.r[15][6], "ON", 2 ) == 0 );
 }
 
-// SM SYS SUMM 2 (DISP 79) fills only real model values (PRSD tank psi, APU injector temp/speed %/fuel %, HYD pump pressure),
-// leaves unmodeled EGT and ECLSS cells blank; DISP 19 selectable in OPS 3 per COM; SPEC 0 GPC MEMORY items verified
+// SM SYS SUMM 2 (DISP 79) fills only real model values (APU injector temp/speed %/fuel %, HYD pump pressure, accumulator, RSVR/QTY),
+// leaves PRSD tank pressures honestly blank (not modeled yet, never 0 placeholders) and EGT cells blank; rows 24/25 untouched; SPEC 0 and DISP 19 verified
 static void test_sm_sys_summ2_live_and_spec0_spec19_checks( void )
 {
 	Shuttle s;
 	PoweredVessel( s );
-	const eps::PRSD* prsd = (s.wiring.prsd != NULL) ? s.wiring.prsd : dynamic_cast<eps::PRSD*>(s.director->GetSubsystemByName( "PRSD" ));
-	CHECK( prsd != NULL );
+	WSB* wsbs[3] = { GetWsbByIndex( s, 1 ), GetWsbByIndex( s, 2 ), GetWsbByIndex( s, 3 ) };
 	const APU* apus[3] = { s.wiring.apu[0], s.wiring.apu[1], s.wiring.apu[2] };
 	CHECK( (apus[0] != NULL) && (apus[1] != NULL) && (apus[2] != NULL) );
 
 	dps::PageGrid g;
-	dps::dpspages::BuildSmSumm2( g, prsd, apus );
+	dps::dpspages::BuildSmSumm2( g, wsbs, apus );
 	char expect[24];
-	const int ntk = prsd->GetTankPairCount();
-	CHECK( ntk >= 1 );// at least one PRSD tank pair modeled
-	for (int t = 0; t < ntk && t < 5; t++)
-	{
-		sprintf_s( expect, sizeof( expect ), "%4.0f", prsd->GetH2TankPressurePsi( t ) );
-		CHECK( strncmp( &g.r[3][27 + (5 * t)], expect, 4 ) == 0 );
-		sprintf_s( expect, sizeof( expect ), "%4.0f", prsd->GetO2TankPressurePsi( t ) );
-		CHECK( strncmp( &g.r[4][27 + (5 * t)], expect, 4 ) == 0 );
-	}
+	// PRSD tank pressures unmodeled (O2press/H2press are 0 placeholders) -> labels shown, value cells blank
+	for (int c = 9; c < 33; c++) CHECK( ( g.r[3][c] == ' ' ) && ( g.r[4][c] == ' ' ) );
 	for (int k = 0; k < 3; k++)
 	{
 		sprintf_s( expect, sizeof( expect ), "%4.0f", apus[k]->GetInjectorTemperature() );
-		CHECK( strncmp( &g.r[22][9 + (5 * k)], expect, 4 ) == 0 );
+		CHECK( strncmp( &g.r[14][9 + (5 * k)], expect, 4 ) == 0 );
 		sprintf_s( expect, sizeof( expect ), "%4.0f", apus[k]->GetAPUSpeed() );
-		CHECK( strncmp( &g.r[23][9 + (5 * k)], expect, 4 ) == 0 );
+		CHECK( strncmp( &g.r[15][9 + (5 * k)], expect, 4 ) == 0 );
 		sprintf_s( expect, sizeof( expect ), "%4.0f", (apus[k]->GetFuelLevel() / APU_FUEL_TANK_MASS) * 100.0 );
-		CHECK( strncmp( &g.r[24][9 + (5 * k)], expect, 4 ) == 0 );
+		CHECK( strncmp( &g.r[16][9 + (5 * k)], expect, 4 ) == 0 );// FUEL QTY in body row 16, normal intensity (not fault line 24)
 		sprintf_s( expect, sizeof( expect ), "%4.0f", apus[k]->GetHydraulicPressure() );
-		CHECK( strncmp( &g.r[17][33 + (5 * k)], expect, 4 ) == 0 );
-		// EGT row value cells stay blank: not relabeled from other temperatures
-		for (int d = 0; d < 4; d++) CHECK( g.r[17][9 + (5 * k) + d] == ' ' );
+		CHECK( strncmp( &g.r[9][36 + (5 * k)], expect, 4 ) == 0 );
+		sprintf_s( expect, sizeof( expect ), "%4.0f", wsbs[k]->GetAccumulatorPressurePsi() );
+		CHECK( strncmp( &g.r[10][36 + (5 * k)], expect, 4 ) == 0 );
+		// EGT row (row 9 left block) value cells stay blank: not relabeled from other temperatures
+		for (int d = 0; d < 4; d++) CHECK( g.r[9][9 + (5 * k) + d] == ' ' );
 	}
-	// ECLSS labels present but value cells not filled with invented pressures
-	CHECK( strstr( g.r[8], "PRESS" ) != NULL );
-	CHECK( strstr( g.r[17], "EGT" ) != NULL );
+	CHECK( strstr( g.r[9], "TEMP EGT" ) != NULL );
+	CHECK( strstr( g.r[16], "FUEL QTY" ) != NULL );
+	for (int c = 0; c < 51; c++) CHECK( (g.r[24][c] == ' ') && (g.r[25][c] == ' ') );
 
 	// real CNTL bus voltages in EPS model feed DISP 78 (no NaN, nominal ~28 V when all feeds healthy)
 	epsmodel::Eps& m = s.wiring.power->Model();
@@ -8551,6 +8719,8 @@ static const TestCase TESTS[] = {
 		{"eps_lighting_demand_independent_of_dimming", test_eps_lighting_demand_independent_of_dimming},
 		{"eps_r1_payload_and_control_buses", test_eps_r1_payload_and_control_buses},
 		{"acc2_pri_pl_impulse_backdoor_and_save", test_acc2_pri_pl_impulse_backdoor_and_save},
+		{"acc2_hyd_circ_pump_eps_a12_chain", test_acc2_hyd_circ_pump_eps_a12_chain},
+		{"acc2_disp87_and_summ_pages_real_values", test_acc2_disp87_and_summ_pages_real_values},
 		{"eps_r1_and_powerdown_roundtrip", test_eps_r1_and_powerdown_roundtrip},
 		{"eps_powerdown_groups_switchable", test_eps_powerdown_groups_switchable},
 		{"eps_srb_et_mec_stage_power", test_eps_srb_et_mec_stage_power},
