@@ -645,6 +645,16 @@ bool vc::MDU::SetSecondaryIDP( dps::IDP* )
 	return true;
 }
 
+// VC-only MDU methods referenced by CRT.cpp in the stand (no vc::MDU is instantiated by harness tests)
+bool vc::MDU::IsDisplayPowered( void ) const
+{
+	return false;
+}
+
+void vc::MDU::PaintDisplay( oapi::Sketchpad*, int, int )
+{
+}
+
 void T0UmbilicalReference::FireHDPPICs( void )
 {
 }

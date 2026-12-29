@@ -44,8 +44,13 @@ bool CRT::Update( oapi::Sketchpad* skp )
 {
 	try
 	{
-		if (!mdu) return true;// slots of MDUs are bound to existing MDUs at clbkLoadVC
-		mdu->PaintDisplay( skp );// PaintDisplay always paints black when the MDU supply is off (never the default blue MFD background)
+		if (!mdu)
+		{
+			HDC hDC = skp ? skp->GetDC() : NULL;
+			if ( hDC ) PatBlt( hDC, 0, 0, (int)GetWidth(), (int)GetHeight(), BLACKNESS );
+			return true;
+		}
+		mdu->PaintDisplay( skp, (int)GetWidth(), (int)GetHeight() );// always paints black when MDU supply is off (never the default blue MFD background)
 		return true;
 	}
 	catch (std::exception &e)
@@ -64,7 +69,7 @@ char *CRT::ButtonLabel (int bt)
 {
 	try
 	{
-		if (mdu) return mdu->ButtonLabel( bt );
+		if (mdu && mdu->IsDisplayPowered()) return mdu->ButtonLabel( bt );
 		else return NULL;
 	}
 	catch (std::exception &e)
@@ -103,7 +108,7 @@ bool CRT::ConsumeKeyBuffered (DWORD key)
 {
 	try
 	{
-		if (mdu)
+		if (mdu && mdu->IsDisplayPowered())
 		{
 			if (mdu->NavigateMenu( key ))
 			{

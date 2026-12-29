@@ -270,6 +270,7 @@ namespace vc
 		void CreateGDIObjects();
 		void DestroyGDIObjects();
 		void CreateSketchpadObjects();
+		void ApplyEmissiveForPower( bool powered );
 		void DestroySketchpadObjects();
 
 		static HDC hDC_Tape_MACHV;
@@ -448,6 +449,8 @@ namespace vc
 		bool bPowerKnob = true;// the power knob of the bezel: off, the display is dark (DPS Workbook, 2.5.3)
 		discsignals::DiscOutPort knobOffOut;// published to MDU_KNOB_OFF for the EPS load of the MDU (line set = knob OFF)
 		bool knobPortBound = false;
+		bool lastEmissivePowered = true;
+		bool lastEmissiveKnown = false;
 		bool bPaintToHdc = false;// PaintToHdcGdi is painting: the displays use GDI whatever the client is
 		SURFHANDLE sfhPicture = NULL;// the surface that the picture for another window is painted on (the D3D9 client)
 		bool bPictureViaSurface = true;// false after the surface did not work
@@ -1047,6 +1050,7 @@ namespace vc
 		virtual unsigned short GetDrivingIDP() const;
 
 		virtual void PaintDisplay( oapi::Sketchpad* skp );
+		void PaintDisplay( oapi::Sketchpad* skp, int width, int height );
 		virtual bool NavigateMenu( DWORD key );
 		virtual char* ButtonLabel( int bt );
 		virtual int ButtonMenu( const MFDBUTTONMENU **menu ) const;

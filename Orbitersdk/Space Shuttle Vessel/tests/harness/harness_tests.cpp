@@ -4229,6 +4229,75 @@ static void test_acc2_hyd_circ_pump_eps_a12_chain( void )
 
 // COM 2.1 SM GPC priority integration on real WSB objects: one thermal GPC pump keeps its owner slot while an accumulator repressurization
 // pump runs in parallel and does not steal gpcCircOwner (review fix verification).
+// Residual acceptance checks: INV PWR talkback line is ON-true (ON upper half with PanelR1 SetInput(TB_ON)); MDU auto-port data choice
+// follows powered IDPs without moving C2 IDP/CRT SEL keyboard assignment (data routing vs keyboard routing are separate).
+static void test_acc3_inv_pwr_line_and_keyboard_data_routing( void )
+{
+	Shuttle s;
+	PoweredVessel( s );
+	dps::IDP* idp1 = s.sts->GetIDP( 1 );
+	dps::IDP* idp2 = s.sts->GetIDP( 2 );
+	dps::IDP* idp3 = s.sts->GetIDP( 3 );
+	CHECK( (idp1 != NULL) && (idp2 != NULL) && (idp3 != NULL) );
+	if ( (idp1 == NULL) || (idp2 == NULL) || (idp3 == NULL) ) return;
+
+	s.Run( 2.0 );
+	// TBL_INVPWR = line 6 of EPS_TB_0: set when inverters of group 1 are powered ON, clear when off
+	// AC CONTR breakers of phases A,B,C must be closed for the INV PWR switches to act (PowerSystem.cpp: cb && control)
+	for (int p = 0; p < 3; p++) EpsSwitch( s, epslines::CB_AC_CONTR + p, true );
+	s.Run( 0.6 );
+	CHECK( s.Get( "EPS_TB_0", 6 ) > 2.5f );
+	EpsSwitch( s, epslines::SW_INVPWR_OFF + 0, true ); s.Run( 0.3 ); EpsSwitch( s, epslines::SW_INVPWR_OFF + 0, false ); s.Run( 0.5 );
+	CHECK( s.Get( "EPS_TB_0", 6 ) < 2.5f );// inverters OFF -> line clear -> PanelR1 renders OFF in lower segment
+	EpsSwitch( s, epslines::SW_INVPWR_ON + 0, true ); s.Run( 0.3 ); EpsSwitch( s, epslines::SW_INVPWR_ON + 0, false ); s.Run( 0.5 );
+	CHECK( s.Get( "EPS_TB_0", 6 ) > 2.5f );// back ON -> line set -> PanelR1 renders ON in upper segment
+
+	// C2 keyboard selection lines 12 (LEFT IDP/CRT SEL -> KeybSelectA) and 13 (RIGHT IDP/CRT SEL -> KeybSelectB)
+	discsignals::DiscreteBundle* c2 = s.Bundle( "C2_A12A1_A12A2_IDP" );
+	CHECK( c2 != NULL );
+	if ( c2 == NULL ) return;
+	c2->SetDiscrete( 12, 28.0f ); c2->SetDiscrete( 13, 0.0f );
+	s.Run( 0.3 );
+	CHECK( idp1->IsKeyboardSelected( 1 ) && !idp1->IsKeyboardSelected( 2 ) );
+	CHECK( idp2->IsKeyboardSelected( 2 ) );
+	CHECK( !idp3->IsKeyboardSelected( 1 ) );
+
+	// Keyboard 2 to IDP3 when RIGHT SEL moved: routing follows C2 switches only
+	c2->SetDiscrete( 13, 28.0f );
+	s.Run( 0.3 );
+	CHECK( idp3->IsKeyboardSelected( 2 ) && !idp2->IsKeyboardSelected( 2 ) );
+
+	// CDR2-like MDU data port pair: prim IDP1 (bus A), secondary IDP2 (bus B). Keyboard 1 stays assigned to IDP1 by KeybSelectA while prim healthy.
+	c2->SetDiscrete( 13, 0.0f );
+	s.Run( 0.3 );
+	bool mduSec = displaypower::MduAutoPortUseSecondary( false, false, idp1->IsPowered(), idp2->IsPowered() );
+	CHECK( mduSec == false );
+
+	// Turn IDP 1 power OFF via C2 line 0: IDP1 unpowered -> pure auto-port moves data to IDP2, keyboard 1 selection of IDP1 is NOT rewritten,
+	// and keyboard 1 keys are refused by unpowered IDP1 and are NOT redirected to IDP2 (which never accepts keyboard 1).
+	c2->SetDiscrete( 0, 0.0f );
+	s.Run( 0.6 );
+	CHECK( !idp1->IsPowered() && idp2->IsPowered() );
+	mduSec = displaypower::MduAutoPortUseSecondary( false, mduSec, idp1->IsPowered(), idp2->IsPowered() );
+	CHECK( mduSec == true );// MDU data switches to secondary IDP2 automatically
+	CHECK( idp1->IsKeyboardSelected( 1 ) );// keyboard assignment unchanged by power loss
+	CHECK( !idp2->IsKeyboardSelected( 1 ) && !idp3->IsKeyboardSelected( 1 ) );
+	CHECK( !idp1->PutKey( 1, 'P' ) );// unpowered IDP refuses keyboard input
+
+	// Manual port selection in MAN ignores automatic switching back
+	CHECK( displaypower::MduAutoPortUseSecondary( true, true, idp1->IsPowered(), idp2->IsPowered() ) == true );
+
+	// Restore IDP 1 power -> AUTO port returns data to primary IDP 1 (which is healthy and still owns keyboard 1).
+	c2->SetDiscrete( 0, 28.0f );
+	s.Run( 0.6 );
+	CHECK( idp1->IsPowered() );
+	mduSec = displaypower::MduAutoPortUseSecondary( false, mduSec, idp1->IsPowered(), idp2->IsPowered() );
+	// Once on the healthy secondary port, AUTO stays on it without ping-pong back (only manual switch or loss of secondary moves it).
+	CHECK( mduSec == true );
+	mduSec = displaypower::MduAutoPortUseSecondary( false, mduSec, idp1->IsPowered(), false );
+	CHECK( mduSec == false );// if secondary also lost power while primary is healthy, AUTO falls back to primary
+}
+
 static void test_acc2_gpc_owner_thermal_plus_accum( void )
 {
 	Shuttle s;
@@ -8806,6 +8875,7 @@ static const TestCase TESTS[] = {
 		{"acc2_pri_pl_impulse_backdoor_and_save", test_acc2_pri_pl_impulse_backdoor_and_save},
 		{"acc2_hyd_circ_pump_eps_a12_chain", test_acc2_hyd_circ_pump_eps_a12_chain},
 		{"acc2_gpc_owner_thermal_plus_accum", test_acc2_gpc_owner_thermal_plus_accum},
+		{"acc3_inv_pwr_line_and_keyboard_data_routing", test_acc3_inv_pwr_line_and_keyboard_data_routing},
 		{"acc2_disp87_and_summ_pages_real_values", test_acc2_disp87_and_summ_pages_real_values},
 		{"eps_r1_and_powerdown_roundtrip", test_eps_r1_and_powerdown_roundtrip},
 		{"eps_powerdown_groups_switchable", test_eps_powerdown_groups_switchable},

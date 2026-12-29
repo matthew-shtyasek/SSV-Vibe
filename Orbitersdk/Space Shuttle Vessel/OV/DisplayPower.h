@@ -70,6 +70,18 @@ namespace displaypower
 		return !portConfigMan && !currentIdpPowered && otherIdpPowered;
 	}
 
+	/** Pure data-port selection after auto-port evaluation: returns whether the MDU uses its secondary IDP for data routing.
+	 *  In MAN mode (or when current port is powered, or neither port is powered) keeps useSecondaryNow (never flaps between two dead ports).
+	 *  Data routing only: this rule never changes C2 IDP/CRT SEL keyboard assignment, which is separate (IDP::IsKeyboardSelected). */
+	inline bool MduAutoPortUseSecondary( bool portConfigMan, bool useSecondaryNow, bool primIdpPowered, bool secIdpPowered )
+	{
+		if ( portConfigMan ) return useSecondaryNow;
+		const bool curOk = useSecondaryNow ? secIdpPowered : primIdpPowered;
+		const bool otherOk = useSecondaryNow ? primIdpPowered : secIdpPowered;
+		if ( !curOk && otherOk ) return !useSecondaryNow;
+		return useSecondaryNow;
+	}
+
 	/** The old cockpit: the display electronics unit, the CRT and the keyboard of each of the four IDPs: 610 W together (Spacelab 1, NTRS 19760025144, table 4.1-II) [E] shared equally. */
 	inline constexpr double CRT_UNIT_W = 610.0 / IDP_COUNT;
 }

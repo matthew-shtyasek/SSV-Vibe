@@ -27,6 +27,8 @@ static char g_debugstring[1024];
 #include "../OV/RCSJets.h"
 #include "../OV/RCSValves.h"
 #include "../OV/EPSModel.h"
+#include "../OV/DisplayPower.h"
+#include "../OV/vc/TalkbackSegments.h"
 #include "../OV/EPSItems.h"
 #include "../OV/EPSNoise.h"
 #include "../OV/RMSMotors.h"
@@ -6362,6 +6364,36 @@ static void test_mdu_core( void )
 }
 
 
+// INV PWR talkback orientation (USA005437 Fig. 4-16: ON upper half, OFF lower half) and pure MDU auto-port selection.
+static void test_acc3_mdu_auto_port_and_talkback_uv( void )
+{
+	using namespace displaypower;
+	// INV PWR PanelR1 wiring: SetInput(..., TB_ON) -> flags = 5; usCover = 8 (TB_GRAY); SetInactiveSegment(TB_OFF) -> usInactiveFlag = 6 (TB_OFF).
+	constexpr unsigned short TB_ON_V = 5, TB_OFF_V = 6, TB_GRAY_V = 8;
+	unsigned short u = 0, l = 0;
+	// line set = inverters powered (ON) -> upper segment ON, lower segment blank cover
+	vc_talkback::TwoSegmentStates( true, TB_ON_V, TB_GRAY_V, TB_OFF_V, false, u, l );
+	CHECK( u == TB_ON_V && l == TB_GRAY_V );
+	// line clear = inverters unpowered (OFF) -> upper blank cover, lower segment OFF
+	vc_talkback::TwoSegmentStates( false, TB_ON_V, TB_GRAY_V, TB_OFF_V, false, u, l );
+	CHECK( u == TB_GRAY_V && l == TB_OFF_V );
+	// legacy flagInLower=true mode stays intact (other callers)
+	vc_talkback::TwoSegmentStates( true, TB_ON_V, TB_GRAY_V, TB_OFF_V, true, u, l );
+	CHECK( u == TB_GRAY_V && l == TB_ON_V );
+	vc_talkback::TwoSegmentStates( false, TB_ON_V, TB_GRAY_V, TB_OFF_V, true, u, l );
+	CHECK( u == TB_GRAY_V && l == TB_OFF_V );
+
+	// Auto-port data selection: AUTO switches only to a powered other port and never flaps when both dead; MAN holds hand choice.
+	CHECK( MduAutoPortUseSecondary( false, false, false, true ) == true );// prim off, sec on -> secondary
+	CHECK( MduAutoPortUseSecondary( false, true, true, false ) == false );// sec off, prim on -> back to primary
+	CHECK( MduAutoPortUseSecondary( false, false, true, true ) == false );// prim healthy -> stays primary
+	CHECK( MduAutoPortUseSecondary( false, true, true, true ) == true );// sec healthy -> stays secondary (no ping-pong)
+	CHECK( MduAutoPortUseSecondary( false, false, false, false ) == false );// both dead -> holds
+	CHECK( MduAutoPortUseSecondary( false, true, false, false ) == true );// both dead -> holds
+	CHECK( MduAutoPortUseSecondary( true, true, false, true ) == true );// MAN sec despite sec unpowered
+	CHECK( MduAutoPortUseSecondary( true, false, false, true ) == false );// MAN prim despite prim unpowered
+}
+
 static void test_eps_flickering_voltage_drops_the_supply( void )
 {
 	using namespace epsmodel;
@@ -6568,6 +6600,7 @@ static const TestCase TESTS[] = {
 		{"keyboard_core", test_keyboard_core},
 		{"mdu_core", test_mdu_core},
 		{"eps_flickering_voltage_drops_the_supply", test_eps_flickering_voltage_drops_the_supply},
+		{"acc3_mdu_auto_port_and_talkback_uv", test_acc3_mdu_auto_port_and_talkback_uv},
 		{"eps_bus_that_sags_at_every_other_step_drops_the_load", test_eps_bus_that_sags_at_every_other_step_drops_the_load},
 };
 

@@ -225,12 +225,14 @@ namespace vc
 		// an IDP that has no power: the MDU goes to its other IDP by itself (port moding), unless the port was chosen by hand
 		// (DPS Workbook 2.5.4). Done in the simulation step, before IsDisplayPowered() gates painting and on every page, so a
 		// screen whose primary IDP lost power still lights up on its powered secondary IDP (and the switch is not driven by external paint).
-		const dps::IDP* cur = GetIDP();
-		const dps::IDP* other = bUseSecondaryPort ? prim_idp : sec_idp;
-		if ( displaypower::MduShouldAutoSwitchPort( bPortConfigMan, cur != NULL && cur->IsPowered(), other != NULL && other->IsPowered() ) )
+		const bool primOk = (prim_idp != NULL) && prim_idp->IsPowered();
+		const bool secOk = (sec_idp != NULL) && sec_idp->IsPowered();
+		if ( displaypower::MduAutoPortUseSecondary( bPortConfigMan, bUseSecondaryPort, primOk, secOk ) != bUseSecondaryPort )
 		{
 			TogglePort();
 		}
+		const bool powerNow = IsDisplayPowered();
+		if ( !lastEmissiveKnown || (powerNow != lastEmissivePowered) ) ApplyEmissiveForPower( powerNow );
 		if ( bPowerKnob ) knobOffOut.ResetLine();
 		else knobOffOut.SetLine();
 	}
@@ -258,16 +260,28 @@ namespace vc
 		return;
 	}
 
-	void MDU::VisualCreated( void )
+	void MDU::ApplyEmissiveForPower( bool powered )
 	{
-		if (STS()->vis)
+		lastEmissivePowered = powered;
+		lastEmissiveKnown = true;
+		if ( STS()->vis )
 		{
 			DEVMESHHANDLE hMesh = STS()->GetDevMesh( STS()->vis, mfdspec.nmesh );
-			MATERIAL mat;
-			oapiMeshMaterial( hMesh, mat_idx, &mat );
-			mat.emissive.r = mat.emissive.g = mat.emissive.b = (float)fBrightness;
-			oapiSetMaterial( hMesh, mat_idx, &mat );
+			if ( hMesh )
+			{
+				MATERIAL mat;
+				oapiMeshMaterial( hMesh, mat_idx, &mat );
+				// an unpowered MDU must not self-illuminate the screen glass (zero emissive = no blue/emissive glow on a dark screen)
+				const float e = powered ? (float)fBrightness : 0.0f;
+				mat.emissive.r = mat.emissive.g = mat.emissive.b = e;
+				oapiSetMaterial( hMesh, mat_idx, &mat );
+			}
 		}
+	}
+
+	void MDU::VisualCreated( void )
+	{
+		ApplyEmissiveForPower( IsDisplayPowered() );
 		return;
 	}
 
@@ -323,6 +337,7 @@ namespace vc
 			{
 				// the power knob of the bezel (the display is dark with the knob off)
 				bPowerKnob = !bPowerKnob;
+				ApplyEmissiveForPower( IsDisplayPowered() );
 			}
 		}
 		else if ((y >= 0.843f) && (y <= 0.917f) && (x >= 0.907f) && (x <= 0.9385f))
@@ -349,6 +364,8 @@ namespace vc
 		}
 		else if ((y >= 0.928f) && (y <= 0.976f))
 		{
+			// dead bezel buttons of an unpowered MDU do not respond (same as external MDU)
+			if ( !IsDisplayPowered() ) return true;
 			float edgekeyClickPos = (x - 0.215f) / (0.802f - 0.215f); // calculate horizontal position of click relative to left edge of edgekey area (scaled between 0 and 1)
 			if ((edgekeyClickPos >= 0.0) && (edgekeyClickPos <= 0.08))
 			{
@@ -497,32 +514,32 @@ namespace vc
 	bool MDU::PressEdgeKey( int button )
 	{
 		if ((button < 0) || (button >= EDGE_KEY_COUNT)) return false;
+		if ( !IsDisplayPowered() ) return false;
 		oapiProcessMFDButton( usMDUID, button, PANEL_MOUSE_LBDOWN );
 		return true;
 	}
 
 	void MDU::PaintDisplay( oapi::Sketchpad* skp )
 	{
+		PaintDisplay( skp, 512, 512 );
+	}
+
+	void MDU::PaintDisplay( oapi::Sketchpad* skp, int width, int height )
+	{
 		if (!IsDisplayPowered())
 		{
 			if (UseSketchpad())
 			{
+				if ( !skpBlackBrush ) CreateSketchpadObjects();
 				skp->SetBrush( skpBlackBrush );
 				skp->SetPen( skpBlackPen );
-				skp->Rectangle( 0, 0, 512, 512 );
+				skp->Rectangle( 0, 0, width, height );
 				skp->SetBrush( NULL );
 			}
 			else
 			{
 				HDC hDC = skp->GetDC();
-				if (hDC)
-				{
-					int save = SaveDC( hDC );
-					SelectObject( hDC, gdiBlackBrush );
-					SelectObject( hDC, gdiBlackPen );
-					Rectangle( hDC, 0, 0, 512, 512 );
-					RestoreDC( hDC, save );
-				}
+				if ( hDC ) PatBlt( hDC, 0, 0, width, height, BLACKNESS );
 			}
 			return;
 		}

@@ -767,13 +767,13 @@ namespace vc
 		pMNBusTieCTB->SetInactiveSegment( TB_OFF );
 
 		pInvPwr1TB->DefineMeshGroups( GetVCMeshIndex(), GRP_A1_DS7_U_R1_VC, GRP_A1_DS7_L_R1_VC );
-		pInvPwr1TB->SetInactiveSegment( TB_ON );
+		pInvPwr1TB->SetInactiveSegment( TB_OFF );
 
 		pInvPwr2TB->DefineMeshGroups( GetVCMeshIndex(), GRP_A1_DS9_U_R1_VC, GRP_A1_DS9_L_R1_VC );
-		pInvPwr2TB->SetInactiveSegment( TB_ON );
+		pInvPwr2TB->SetInactiveSegment( TB_OFF );
 
 		pInvPwr3TB->DefineMeshGroups( GetVCMeshIndex(), GRP_A1_DS11_U_R1_VC, GRP_A1_DS11_L_R1_VC );
-		pInvPwr3TB->SetInactiveSegment( TB_ON );
+		pInvPwr3TB->SetInactiveSegment( TB_OFF );
 
 		pInvACBus1TB->DefineMeshGroups( GetVCMeshIndex(), GRP_A1_DS8_U_R1_VC, GRP_A1_DS8_L_R1_VC );
 		pInvACBus1TB->SetInactiveSegment( TB_OFF );
@@ -989,7 +989,7 @@ namespace vc
 
 			tbFcBus[k]->SetInput( tbb[BundleOf( TBL_FCBUS + k )], LineOf( TBL_FCBUS + k ), TB_ON );
 			tbTie[k]->SetInput( tbb[BundleOf( TBL_TIE + k )], LineOf( TBL_TIE + k ), TB_ON );
-			tbInvPwr[k]->SetInput( tbb[BundleOf( TBL_INVPWR_OFF + k )], LineOf( TBL_INVPWR_OFF + k ), TB_OFF );
+			tbInvPwr[k]->SetInput( tbb[BundleOf( TBL_INVPWR + k )], LineOf( TBL_INVPWR + k ), TB_ON );
 			tbInvAc[k]->SetInput( tbb[BundleOf( TBL_INVAC + k )], LineOf( TBL_INVAC + k ), TB_ON );
 			tbReady[k]->SetInput( tbb[BundleOf( TBL_READY + k )], LineOf( TBL_READY + k ), TB_GRAY );
 			tbCoolant[k]->SetInput( tbb[BundleOf( TBL_COOLANT + k )], LineOf( TBL_COOLANT + k ), TB_GRAY );

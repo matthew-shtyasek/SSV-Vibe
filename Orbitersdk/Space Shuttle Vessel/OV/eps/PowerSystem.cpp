@@ -1132,7 +1132,7 @@ namespace eps
 			put( TBL_FCBUS + k, model.br[BR_FC_MAIN + k].closed );
 			put( TBL_TIE + k, tieSwitch[k] );
 			const Inverter* iv = &model.inv[3 * k];
-			put( TBL_INVPWR_OFF + k, !(iv[0].pwrOn && iv[1].pwrOn && iv[2].pwrOn) );
+			put( TBL_INVPWR + k, iv[0].pwrOn && iv[1].pwrOn && iv[2].pwrOn );
 			put( TBL_INVAC + k, iv[0].acOn && iv[1].acOn && iv[2].acOn );
 			const FuelCell& f = model.fc[k];
 			// READY FOR LOAD and COOLANT PUMP dP are sensors of the electronics unit: barberpole without the essential bus power (COM 2.8); the contactors, the inverters and the ties are latched, they keep their flags

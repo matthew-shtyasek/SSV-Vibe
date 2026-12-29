@@ -14,6 +14,7 @@ Date         Developer
 2024/12/30   GLS
 ********************************************/
 #include "Talkback.h"
+#include "TalkbackSegments.h"
 #include "../Atlantis.h"
 #include "vc_defs.h"
 #include <cassert>
@@ -78,25 +79,7 @@ namespace vc
 	{
 		unsigned short tmp_U;
 		unsigned short tmp_L;
-
-		if (input.IsSet())
-		{
-			if (flagInLower)
-			{
-				tmp_U = usCover;
-				tmp_L = flags;
-			}
-			else
-			{
-				tmp_U = flags;
-				tmp_L = usCover;
-			}
-		}
-		else
-		{
-			tmp_U = usCover;
-			tmp_L = usInactiveFlag;
-		}
+		vc_talkback::TwoSegmentStates( input.IsSet(), flags, usCover, usInactiveFlag, flagInLower, tmp_U, tmp_L );
 
 		if ((tmp_U != tkbk_state_U) || (tmp_L != tkbk_state_L))
 		{

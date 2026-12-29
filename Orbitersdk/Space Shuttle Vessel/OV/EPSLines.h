@@ -70,7 +70,7 @@ namespace epslines
 	{
 		TBL_FCBUS = 0,// FC MAIN BUS A, B, C: set = ON
 		TBL_TIE = 3,// MN BUS TIE A, B, C: set = ON
-		TBL_INVPWR_OFF = 6,// INV PWR 1, 2, 3: set = OFF (the talkback shows ON when it is clear)
+		TBL_INVPWR = 6,// INV PWR 1, 2, 3: set = ON (USA005437 Fig. 4-16: ON flag in the upper half, OFF in the lower half when clear)
 		TBL_INVAC = 9,// INV/AC BUS 1, 2, 3: set = ON
 		TBL_READY = 12,// FUEL CELL READY FOR LOAD 1, 2, 3: set = gray (ready)
 		TBL_COOLANT = 15,// FUEL CELL COOLANT PUMP dP 1, 2, 3: set = gray (the pump works)

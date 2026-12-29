@@ -318,7 +318,7 @@ namespace
 
 		const bool powered = s.haveVessel && s.info.available && s.info.powered;
 		RECT pwr = {right.right + 12, 8, right.right + 12 + 70, bar.h - 8};
-		DrawLamp( dc, pwr, powered ? "POWER" : "NO POWER", powered || s.haveVessel, powered ? GREEN : RED, fSmall );
+		DrawLamp( dc, pwr, "POWER", powered, GREEN, fSmall );
 		if (s.haveVessel && s.info.available && s.info.idp > 0)
 		{
 			char idp[16];

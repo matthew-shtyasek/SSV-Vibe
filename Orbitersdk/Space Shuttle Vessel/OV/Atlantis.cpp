@@ -1442,9 +1442,13 @@ void Atlantis::clbkLoadStateEx( FILEHANDLE scn, void* status )
 				mdus[vc::MDUID_CDR2]->SetPrimaryIDP( pIDP[0] );
 				mdus[vc::MDUID_CDR2]->SetSecondaryIDP( pIDP[1] );
 				mdus[vc::MDUID_CRT1]->SetPrimaryIDP( pIDP[0] );
+				mdus[vc::MDUID_CRT1]->SetSecondaryIDP( pIDP[1] );
 				mdus[vc::MDUID_CRT2]->SetPrimaryIDP( pIDP[1] );
+				mdus[vc::MDUID_CRT2]->SetSecondaryIDP( pIDP[0] );
 				mdus[vc::MDUID_CRT3]->SetPrimaryIDP( pIDP[2] );
+				mdus[vc::MDUID_CRT3]->SetSecondaryIDP( pIDP[1] );
 				mdus[vc::MDUID_CRT4]->SetPrimaryIDP( pIDP[3] );
+				mdus[vc::MDUID_CRT4]->SetSecondaryIDP( pIDP[1] );
 				mdus[vc::MDUID_MFD1]->SetPrimaryIDP( pIDP[1] );
 				mdus[vc::MDUID_MFD1]->SetSecondaryIDP( pIDP[2] );
 				mdus[vc::MDUID_MFD2]->SetPrimaryIDP( pIDP[0] );
@@ -1744,6 +1748,13 @@ void Atlantis::clbkPreStep( double simt, double simdt, double mjd )
 		StepProfiler::Scope subsystemTiming( profile, "subsystems", "pre", simt );
 		psubsystems->PreStep( simt, simdt, mjd, profile );
 		subsystemTiming.Finish();
+		// A dark (unpowered) MDU must never sit on Orbiter's blue default MFD screen or another MFD app: an unpowered MDU slot runs CRT
+		// so PaintDisplay paints it black (and its emissive is zero). Powered MDUs freely keep any MFD mode chosen by the crew.
+		if ( mfdID > 0 )
+		{
+			for (int i = 0; i < 11; i++)
+				if ((mdus[i] != NULL) && !mdus[i]->IsDisplayPowered() && (oapiGetMFDMode( i ) != mfdID)) oapiOpenMFD( mfdID, i );
+		}
 		StepProfiler::Scope panelTiming( profile, "panels", "pre", simt );
 		pgForward->OnPreStep( simt, simdt, mjd );
 		pgLeft->OnPreStep( simt, simdt, mjd );
@@ -5945,6 +5956,8 @@ int Atlantis::clbkGeneric( int msgid, int prm, void* context )
 		if ((request == NULL) || (request->keyboard < 0) || (request->keyboard >= ssvapi::KEYBOARD_COUNT) || (request->key < 1) || (request->key > ssvapi::KEY_COUNT)) return 0;
 		// as the keyboard of the cockpit: every IDP gets the key and takes it when it is powered and has the keyboard selected
 		request->accepted = 0;
+		// External SSV Keyboard keys sound exactly like the VC keyboard keys (same vessel key_press.wav; cockpit keys play it directly and do not use MSG_KEYBOARD_KEY).
+		SoundPlay( pXRSound, KEY_PRESS_SOUND );
 		for (int i = 0; i < ssvapi::IDP_COUNT; i++)
 		{
 			if (pIDP[i]->PutKey( static_cast<unsigned short>(request->keyboard + 1), static_cast<char>(request->key) )) request->accepted = 1;
