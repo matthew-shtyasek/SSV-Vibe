@@ -55,8 +55,9 @@ def apply_modifier(obj, modifier):
     bpy.ops.object.modifier_apply(modifier=modifier.name)
 
 
-def punch(obj, depth, holes=HOLES):
-    for x,y in holes:
+def punch(obj, depth):
+    # Each production format sets HOLES before constructing its leaves.
+    for x,y in HOLES:
         bpy.ops.mesh.primitive_cylinder_add(vertices=24,radius=RADIUS,depth=depth,location=(x,y,.004))
         cutter=bpy.context.object
         mod=obj.modifiers.new('Round punched hole','BOOLEAN');mod.operation='DIFFERENCE';mod.object=cutter
@@ -147,6 +148,10 @@ def book(mats,opened=False):
         objs.append(sheet('visible_procedure_leaf',.00225,mats['sys']))
     else:
         objs.append(card('title_cover',.00255,.00078,mats['cover'],printed=True))
+        x0,x1=-W/2+.015,-W/2+.039
+        y0,y1=-H/2+.008,H/2-.008
+        objs.append(mesh('storage_title',[(x0,y0,.00306),(x1,y0,.00306),(x1,y1,.00306),(x0,y1,.00306)],
+                         [(0,1,2,3)],mats['labels'],lambda v:((v.y-y0)/(y1-y0),1-(v.x-x0)/(x1-x0)*.15)))
     objs.extend(ring_set(mats))
     return objs
 

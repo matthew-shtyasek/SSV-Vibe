@@ -17,6 +17,7 @@
 #include <filesystem>
 #include <stdexcept>
 #include <iomanip>
+#include <gcCoreAPI.h>
 
 namespace
 {
@@ -87,8 +88,8 @@ namespace
 	};
 	struct Link { double left, top, right, bottom; std::string book; int page; };
 	struct Page { std::string asset; std::vector<Link> links; };
-	struct Edition { std::string labels; std::vector<Page> pages; std::vector<int> legacy; std::array<int,4> tabs = {1,1,1,1}; };
-	struct Saved { std::string id, surface; int page = 1, bookmark = -1, clip = -1; double x = 0, y = 0, angle = 0; bool open = true, legacy = false; };
+	struct Edition { std::string labels; std::vector<Page> pages; std::vector<int> legacy; std::array<int,4> tabs = {0,0,0,0}; };
+	struct Saved { std::string id, surface; int page = 1, bookmark = -1, clip = -1; double x = 0, y = 0, angle = 0; bool open = true, legacy = false, tether = false; };
 	struct SavedClip { int clip; std::string surface; double x,y,angle; Format format; };
 	struct TextureSlot { SURFHANDLE original = nullptr, handle = nullptr; std::string key; };
 	struct Mesh
@@ -100,23 +101,25 @@ namespace
 		bool visible = false, rotated = false, failed = false;
 		Frame frame;
 		double depth = 1;
+		double scaleX = 1, scaleY = 1;
+		int tint = -1, tabs = -1;
 	};
-	struct WorkSurface { std::string id; Frame frame; };
+	struct WorkSurface { std::string id; Frame frame; double pickWidth, pickHeight; };
 	struct Locker { std::string id; Frame frame; Format format; int count; };
 	struct Cell { Frame frame; int locker; };
 	struct View
 	{
-		Mesh closed, open, leaf, bookmark;
+		Mesh closed, open, leaf, bookmark, tether;
 		Frame displayed, start;
-		bool positioned = false, ready = false, reverse = false, closing = false;
-		double motion = 0, turn = 0, depth = 1;
+		bool positioned = false, ready = false, closing = false;
+		double motion = 0, turn = 0, depth = 1, lift = 0;
 		std::string turningPage;
 	};
 }
 
 namespace vc
 {
-	struct FdfBookRack::Impl
+	struct FdfBookRack::Impl : private fdfbook::Transfer
 	{
 		Atlantis* sts;
 		fdfbook::State state;
@@ -125,7 +128,7 @@ namespace vc
 		std::vector<Locker> lockers;
 		std::vector<Cell> cells;
 		std::vector<View> views;
-		std::vector<Mesh> clipMeshes, lockerMeshes;
+		std::vector<Mesh> clipMeshes, lockerMeshes, surfaceOutlines, bookOutlines, detailOutlines;
 		struct ClipMotion { Frame start, target; double time = 0; };
 		std::vector<ClipMotion> clipMotions;
 		std::vector<Saved> saved;
@@ -134,9 +137,8 @@ namespace vc
 		std::string assetRoot;
 		VISHANDLE visual = nullptr;
 		bool initialized = false, inCabin = false, pendingVisual = false;
-		int selected = -1, selectedClip = -1;
-		Pose draft;
-		bool preview = false, rotating = false, dragging = false;
+		int hovered = -1;
+		bool debugAreas = false, cancelKeyDown = false;
 		double retry = 0, previousAperture = 0;
 		int zoomed = -1;
 		explicit Impl( Atlantis* sts_ ) : sts( sts_ ) {}
@@ -185,8 +187,8 @@ namespace vc
 		}
 		void ReleaseAll()
 		{
-			for (auto& view : views) for (auto* mesh : {&view.closed,&view.open,&view.leaf,&view.bookmark}) { Release( *mesh ); mesh->device = nullptr; mesh->rotated = false; mesh->failed = false; }
-			for (auto& mesh : clipMeshes) { Release( mesh ); mesh.device = nullptr; mesh.rotated = false; mesh.failed = false; }
+			for (auto& view : views) for (auto* mesh : {&view.closed,&view.open,&view.leaf,&view.bookmark,&view.tether}) { Release( *mesh ); mesh->device = nullptr; mesh->rotated = false; mesh->failed = false; mesh->tint = mesh->tabs = -1; }
+			for (auto* meshes : {&clipMeshes,&surfaceOutlines,&bookOutlines,&detailOutlines}) for (auto& mesh : *meshes) { Release( mesh ); mesh.device = nullptr; mesh.rotated = false; mesh.failed = false; mesh.tint = -1; }
 		}
 		void Hide( Mesh& mesh )
 		{
@@ -208,7 +210,7 @@ namespace vc
 			slot.key = key;
 			return true;
 		}
-		bool Display( Mesh& mesh, const Frame& frame, double depth = 1, double turn = -1, Format format = Format::Small )
+		bool Display( Mesh& mesh, const Frame& frame, double depth = 1, double turn = -1, Format format = Format::Small, double scaleX = 1, double scaleY = 1 )
 		{
 			if (mesh.index == Undefined || mesh.failed) return false;
 			if (!mesh.visible) { sts->SetMeshVisibilityMode( mesh.index, MESHVIS_VC ); mesh.visible = true; }
@@ -219,7 +221,7 @@ namespace vc
 				if (length( delta ) > 1e-8) sts->ShiftMesh( mesh.index,delta );
 			}
 			if (!Device( mesh )) return false;
-			if (turn < 0 && mesh.rotated && length( frame.normal-mesh.frame.normal ) < 1e-8 && length( frame.up-mesh.frame.up ) < 1e-8 && depth == mesh.depth) return true;
+			if (turn < 0 && mesh.rotated && length( frame.normal-mesh.frame.normal ) < 1e-8 && length( frame.up-mesh.frame.up ) < 1e-8 && depth == mesh.depth && scaleX == mesh.scaleX && scaleY == mesh.scaleY) return true;
 			const double hinge = -fdfbook::Width( format )*.5 + .002;
 			for (DWORD g = 0; g < oapiMeshGroupCount( mesh.source ); g++)
 			{
@@ -238,7 +240,7 @@ namespace vc
 						x = hinge + dx*c-dy*s; y = .0017*depth + dx*s+dy*c;
 						const double a = nx*c-ny*s; ny = nx*s+ny*c; nx = a;
 					}
-					const VECTOR3 p = frame.right*x+frame.normal*y+frame.up*v.z;
+					const VECTOR3 p = frame.right*(x*scaleX)+frame.normal*y+frame.up*(v.z*scaleY);
 					const VECTOR3 n = unit( frame.right*nx+frame.normal*ny+frame.up*v.nz );
 					scratch[i] = v;
 					scratch[i].x = static_cast<float>(p.x); scratch[i].y = static_cast<float>(p.y); scratch[i].z = static_cast<float>(p.z);
@@ -255,21 +257,59 @@ namespace vc
 					return false;
 				}
 			}
-			mesh.frame = frame; mesh.depth = depth; mesh.rotated = turn < 0;
+			mesh.frame = frame; mesh.depth = depth; mesh.scaleX = scaleX; mesh.scaleY = scaleY; mesh.rotated = turn < 0;
 			return true;
+		}
+		void Tint( Mesh& mesh, int mode )
+		{
+			if (!Device( mesh ) || mesh.tint == mode) return;
+			for (DWORD i = 0; i < oapiMeshMaterialCount( mesh.source ); i++)
+			{
+				const MATERIAL* source = oapiMeshMaterial( mesh.source,i );
+				if (!source) continue;
+				MATERIAL mat = *source;
+				if (mode != 0)
+				{
+					const bool invalid = mode == 2;
+					mat.diffuse.a = mode <= 2 ? .48f : .85f;
+					mat.ambient.a = mat.diffuse.a;
+					mat.emissive.r = invalid ? .55f : .035f;
+					mat.emissive.g = invalid ? .03f : .40f;
+					mat.emissive.b = invalid ? .025f : .20f;
+				}
+				oapiSetMaterial( mesh.device,i,&mat );
+			}
+			mesh.tint = mode;
+		}
+		void ShowTabs( Mesh& mesh, const Edition& edition )
+		{
+			if (!Device( mesh )) return;
+			const int count = static_cast<int>(std::count_if( edition.tabs.begin(),edition.tabs.end(),[](int p){return p > 0;} ));
+			if (mesh.tabs == count) return;
+			for (int tab = 0; tab < 4; tab++)
+			{
+				GROUPEDITSPEC spec = {};
+				spec.flags = tab < count ? GRPEDIT_DELUSERFLAG : GRPEDIT_ADDUSERFLAG;
+				spec.UsrFlag = 2;
+				oapiEditMeshGroup( mesh.device,14+tab,&spec );
+			}
+			mesh.tabs = count;
 		}
 		void LoadLayout()
 		{
 			const Json layout = ReadJson( "Config\\SSV\\FDF\\layout.json" );
 			if (!layout || Integer( layout.get(), "schema" ) != 2) throw std::runtime_error( "FDF layout version" );
+			debugAreas = cJSON_IsTrue( Field( layout.get(),"debugAreas" ) );
 			const cJSON* array = Field( layout.get(), "mounts" );
 			for (int i = 0; i < cJSON_GetArraySize( array ); i++)
 			{
 				const auto* item = cJSON_GetArrayItem( array, i );
 				const auto id = String( item, "id" );
 				if (!SafeId( id ) || i >= 100) throw std::runtime_error( "FDF surface ID" );
-				surfaces.push_back( {id,Frame( Vector( item,"center" ),Vector( item,"normal" ) )} );
-				state.surfaces.push_back( {ParseFormat( String( item,"format" ) ),Dimension( item,"width" ),Dimension( item,"height" )} );
+				const double width = Dimension( item,"width" ), height = Dimension( item,"height" );
+				const bool window = cJSON_IsTrue( Field( item,"window" ) );
+				surfaces.push_back( {id,Frame( Vector( item,"center" ),Vector( item,"normal" ) ),width+(window ? .20 : .04),height+(window ? .14 : .04)} );
+				state.surfaces.push_back( {ParseFormat( String( item,"format" ) ),width,height} );
 			}
 			const Json clearance = ReadJson( "Config\\SSV\\FDF\\clearance.json" );
 			if (!clearance) throw std::runtime_error( "FDF clearance missing" );
@@ -368,11 +408,20 @@ namespace vc
 				if (const auto* checklist = sts->GetChecklist()) { const std::filesystem::path path( checklist->GetLoadedFileName() ); if (!path.stem().empty()) mission = path.stem().string(); }
 				if (!LoadEditions( mission ) && !LoadEditions( "SSV Default Checklist" )) throw std::runtime_error( "FDF mission resources missing" );
 				AssignStorage(); state.clips.resize( state.books.size() ); views.resize( state.books.size() ); clipMeshes.resize( state.clips.size() ); clipMotions.resize( state.clips.size() ); lockerMeshes.resize( lockers.size() );
+				surfaceOutlines.resize( surfaces.size() ); bookOutlines.resize( views.size() );
+				for (auto& outline : surfaceOutlines) Add( outline,"area_outline" );
+				for (auto& outline : bookOutlines) Add( outline,"area_outline" );
+				if (debugAreas)
+				{
+					detailOutlines.resize(6*views.size());
+					for (auto& outline : detailOutlines) Add( outline,"area_outline" );
+				}
 				for (size_t i = 0; i < lockers.size(); i++) Add( lockerMeshes[i],lockers[i].id );
 				for (size_t i = 0; i < views.size(); i++)
 				{
 					View& view = views[i]; const std::string suffix = state.books[i].format == Format::Small ? "_small" : "_large";
 					Add( view.closed,"closed"+suffix ); Add( view.open,"open"+suffix ); Add( view.leaf,"leaf"+suffix ); Add( view.bookmark,"bookmark"+suffix );
+					Add( view.tether,"tether"+suffix );
 					view.depth = std::clamp( .75 + state.books[i].pageCount*.025,.85,2.4 );
 					Add( clipMeshes[i],"clamp" );
 				}
@@ -382,7 +431,7 @@ namespace vc
 					if (book < 0) continue;
 					const auto& legacy = editions[book].legacy;
 					const auto map = [&](int page) { return entry.legacy && page > 0 && page < static_cast<int>(legacy.size()) ? legacy[page] : page; };
-					state.Restore( book,{SurfaceIndex( entry.surface ),entry.x,entry.y,entry.angle},map( entry.page ),map( entry.bookmark ),entry.open,entry.clip );
+					if (state.Restore( book,{SurfaceIndex( entry.surface ),entry.x,entry.y,entry.angle},map( entry.page ),map( entry.bookmark ),entry.open,entry.clip ) && entry.tether) state.ToggleTether( book );
 				}
 				for (const auto& entry : savedClips) state.PlaceClip( entry.clip,{SurfaceIndex( entry.surface ),entry.x,entry.y,entry.angle},entry.format );
 				if (sts->GetSound())
@@ -398,12 +447,15 @@ namespace vc
 		Frame Target( int book ) const
 		{
 			if (selected == book && preview) return SurfaceFrame( draft );
-			return state.books[book].pose.surface >= 0 ? SurfaceFrame( state.books[book].pose ) : cells[book].frame;
+			if (state.books[book].pose.surface >= 0) return SurfaceFrame( state.books[book].pose );
+			Frame frame = cells[book].frame;
+			frame.center += lockers[cells[book].locker].frame.up*views[book].lift;
+			return frame;
 		}
 		void RefreshBook( int book, double dt = 0 )
 		{
 			View& view = views[book]; const auto& instance = state.books[book];
-			if (!inCabin) { view.ready = false; Hide( view.closed ); Hide( view.open ); Hide( view.leaf ); Hide( view.bookmark ); return; }
+			if (!inCabin) { view.ready = false; Hide( view.closed ); Hide( view.open ); Hide( view.leaf ); Hide( view.bookmark ); Hide( view.tether ); return; }
 			Frame frame = Target( book );
 			if (view.motion > 0)
 			{
@@ -423,22 +475,28 @@ namespace vc
 			Hide( hidden );
 			const bool displayed = Display( visible,frame,view.depth );
 			view.ready = displayed && Texture( visible,1,editions[book].pages[open ? instance.page : 0].asset ) && Texture( visible,2,editions[book].labels );
+			if (displayed)
+			{
+				Tint( visible,selected == book && preview ? (allowed ? 1 : 2) : selected == book ? 3 : 0 );
+				ShowTabs( visible,editions[book] );
+			}
 			if (!view.ready)
 			{
 				// A new D3D9 device mesh can be created on the next visual frame.
 				// Retain visibility for that retry, but disable its click areas.
 				if (displayed || visible.failed) Hide( visible );
-				Hide( view.leaf ); Hide( view.bookmark ); view.turn = 0;
+				Hide( view.leaf ); Hide( view.bookmark ); Hide( view.tether ); view.turn = 0;
 				return;
 			}
 			if (view.turn > 0 && mounted)
 			{
-				const double progress = view.turn/TurnDuration;
-				if (Display( view.leaf,frame,view.depth,view.reverse ? progress : 1-progress,instance.format )) Texture( view.leaf,1,view.turningPage );
+				const double progress = view.closing ? view.turn/TurnDuration : 1-view.turn/TurnDuration;
+				if (fdfbook::TurningLeafVisible( progress ) && Display( view.leaf,frame,view.depth,progress,instance.format )) Texture( view.leaf,1,view.turningPage );
 				else Hide( view.leaf );
 			}
 			else Hide( view.leaf );
 			if (mounted && instance.bookmark >= 1) Display( view.bookmark,frame,view.depth ); else Hide( view.bookmark );
+			if (mounted && instance.tether && !(selected == book && preview)) Display( view.tether,frame ); else Hide( view.tether );
 		}
 		int DraftClip() const { return selectedClip >= 0 ? selectedClip : selected >= 0 ? (state.books[selected].clip >= 0 ? state.books[selected].clip : state.FreeClip()) : -1; }
 		void RefreshClips( double dt = 0 )
@@ -448,8 +506,8 @@ namespace vc
 			{
 				const auto& clip = state.clips[i]; auto& mesh = clipMeshes[i]; auto& motion = clipMotions[i];
 				if (!inCabin) { Hide( mesh ); continue; }
-				if (static_cast<int>(i) == moving) { motion.time = 0; Display( mesh,ClipFrame( draft,selected >= 0 ? state.books[selected].format : clip.format,selected >= 0 ? views[selected].depth : 1 ) ); }
-				else if (clip.pose.surface >= 0) { motion.time = 0; Display( mesh,ClipFrame( clip.pose,clip.format,clip.book >= 0 ? views[clip.book].depth : 1 ) ); }
+				if (static_cast<int>(i) == moving) { motion.time = 0; if (Display( mesh,ClipFrame( draft,selected >= 0 ? state.books[selected].format : clip.format,selected >= 0 ? views[selected].depth : 1 ) )) Tint( mesh,allowed ? 1 : 2 ); }
+				else if (clip.pose.surface >= 0) { motion.time = 0; if (Display( mesh,ClipFrame( clip.pose,clip.format,clip.book >= 0 ? views[clip.book].depth : 1 ) )) Tint( mesh,0 ); }
 				else if (motion.time > 0)
 				{
 					motion.time = (std::max)( 0.0,motion.time-dt );
@@ -459,6 +517,32 @@ namespace vc
 				else Hide( mesh );
 			}
 		}
+		void RefreshOutlines()
+		{
+			if (!inCabin) for (auto& outline : detailOutlines) Hide( outline );
+			for (size_t i = 0; i < surfaces.size(); i++)
+			{
+				if (!inCabin || !(Active() || debugAreas)) { Hide( surfaceOutlines[i] ); continue; }
+				const auto& s = surfaces[i];
+				const bool pointed = preview && draft.surface == static_cast<int>(i);
+				const double w = debugAreas ? s.pickWidth : state.surfaces[i].width, h = debugAreas ? s.pickHeight : state.surfaces[i].height;
+				if (Display( surfaceOutlines[i],s.frame,1,-1,Format::Small,w,h )) Tint( surfaceOutlines[i],pointed && !allowed ? 2 : 3 );
+			}
+			for (size_t i = 0; i < views.size(); i++)
+			{
+				if (!inCabin || !(debugAreas || (selected == static_cast<int>(i) && !preview) || hovered == static_cast<int>(i))) { Hide( bookOutlines[i] ); continue; }
+				const auto& b = state.books[i]; Frame f = Target( static_cast<int>(i) );
+				double w = fdfbook::Width( b.format ), h = fdfbook::Height( b.format );
+				if (b.pose.surface < 0 && !(selected == static_cast<int>(i) && preview))
+				{
+					f = lockers[cells[i].locker].frame;
+					f.center = Target( static_cast<int>(i) ).center + f.up*(w*.5-.018-views[i].lift*.5)+f.normal*.009;
+					w = h; h = .040+views[i].lift;
+				}
+				else f.center += f.normal*.010;
+				if (Display( bookOutlines[i],f,1,-1,Format::Small,w,h )) Tint( bookOutlines[i],3 );
+			}
+		}
 		void Refresh()
 		{
 			if (!initialized) return;
@@ -466,11 +550,26 @@ namespace vc
 			for (size_t i = 0; i < lockers.size(); i++) if (inCabin) Display( lockerMeshes[i],lockers[i].frame ); else Hide( lockerMeshes[i] );
 			for (size_t i = 0; i < views.size(); i++) RefreshBook( static_cast<int>(i) );
 			RefreshClips();
+			RefreshOutlines();
 		}
-		void Quad( int id, const Frame& frame, const VECTOR3& center, double width, double height ) const
+		void Quad( int id, const Frame& frame, const VECTOR3& center, double width, double height )
 		{
 			const VECTOR3 c = center + Offset(); const VECTOR3 r = frame.right*(width*.5), u = frame.up*(height*.5);
 			oapiVCSetAreaClickmode_Quadrilateral( id,c-r+u,c+r+u,c-r-u,c+r-u );
+			if (debugAreas)
+			{
+				const int n = static_cast<int>(views.size());
+				int index = -1;
+				if (id >= ClipArea && id < ClipArea+n) index = id-ClipArea;
+				else if (id >= TabArea && id < TabArea+4*n) index = n+id-TabArea;
+				else if (id >= MarkArea && id < MarkArea+n) index = 5*n+id-MarkArea;
+				if (index >= 0)
+				{
+					auto& outline = detailOutlines[index];
+					if (center.y < -50) Hide( outline );
+					else { Frame f = frame; f.center = center; if (Display( outline,f,1,-1,Format::Small,width,height )) Tint( outline,3 ); }
+				}
+			}
 		}
 		void SyncAreas()
 		{
@@ -482,19 +581,19 @@ namespace vc
 				const Frame f = Target( static_cast<int>(i) );
 				const bool placed = book.pose.surface >= 0;
 				const bool moving = selected == static_cast<int>(i) && preview;
-				const bool failed = !views[i].ready || (placed && book.open ? views[i].open.failed : views[i].closed.failed);
+				const bool failed = !views[i].ready || views[i].motion > 0 || (placed && book.open ? views[i].open.failed : views[i].closed.failed);
 				if (failed) Quad( BookArea+static_cast<int>(i),f,inactive,w,h );
 				else if (placed && !moving) Quad( BookArea+static_cast<int>(i),f,f.center+f.normal*.009,w,h );
 				else if (!moving)
 				{
 					const Frame& locker = lockers[cells[i].locker].frame;
-					Quad( BookArea+static_cast<int>(i),locker,f.center+locker.up*(w*.5-.010)+locker.normal*.005,h,.025 );
+					Quad( BookArea+static_cast<int>(i),locker,f.center+locker.up*(w*.5-.018-views[i].lift*.5)+locker.normal*.009,h,.040+views[i].lift );
 				}
 				else Quad( BookArea+static_cast<int>(i),f,inactive,w,h );
 				for (int tab = 0; tab < 4; tab++)
 				{
 					const VECTOR3 center = f.center+f.right*(w*.5+.006)+f.up*(h*.5-.022-tab*.038)+f.normal*.004;
-					Quad( TabArea+4*static_cast<int>(i)+tab,f,placed && book.open && !moving && !failed ? center : inactive,.013,.0254 );
+					Quad( TabArea+4*static_cast<int>(i)+tab,f,placed && book.open && !moving && !failed && editions[i].tabs[tab] > 0 ? center : inactive,.013,.0254 );
 				}
 				Quad( MarkArea+static_cast<int>(i),f,placed && book.bookmark >= 1 && !moving && !failed && !views[i].bookmark.failed ? f.center+f.right*(w*.5-.022)+f.up*(h*.5+.007)+f.normal*.006 : inactive,.012,.014 );
 			}
@@ -507,7 +606,7 @@ namespace vc
 			for (size_t i = 0; i < surfaces.size(); i++)
 			{
 				const Frame& frame = surfaces[i].frame;
-				Quad( SurfaceArea+static_cast<int>(i),frame,selected >= 0 || selectedClip >= 0 ? frame.center : inactive,state.surfaces[i].width,state.surfaces[i].height );
+				Quad( SurfaceArea+static_cast<int>(i),frame,Active() ? frame.center : inactive,surfaces[i].pickWidth,surfaces[i].pickHeight );
 			}
 		}
 		void RegisterVC()
@@ -517,7 +616,7 @@ namespace vc
 			inCabin = (mode >= VC_CDR && mode <= VC_AFTWORKSTATION) || mode == VC_PANELR4 || mode == VC_PANELL4;
 			if (inCabin)
 			{
-				const int click = PANEL_MOUSE_LBDOWN | PANEL_MOUSE_RBDOWN | PANEL_MOUSE_ONREPLAY;
+				const int click = PANEL_MOUSE_LBDOWN;
 				for (size_t i = 0; i < state.books.size(); i++)
 				{
 					oapiVCRegisterArea( BookArea+static_cast<int>(i),PANEL_REDRAW_NEVER,click );
@@ -525,22 +624,22 @@ namespace vc
 					for (int t = 0; t < 4; t++) oapiVCRegisterArea( TabArea+4*static_cast<int>(i)+t,PANEL_REDRAW_NEVER,click );
 				}
 				for (size_t i = 0; i < state.clips.size(); i++) oapiVCRegisterArea( ClipArea+static_cast<int>(i),PANEL_REDRAW_NEVER,click );
-				for (size_t i = 0; i < surfaces.size(); i++) oapiVCRegisterArea( SurfaceArea+static_cast<int>(i),PANEL_REDRAW_NEVER,click|PANEL_MOUSE_LBUP|PANEL_MOUSE_LBPRESSED );
+				for (size_t i = 0; i < surfaces.size(); i++) oapiVCRegisterArea( SurfaceArea+static_cast<int>(i),PANEL_REDRAW_NEVER,click );
 			}
 			Refresh();
 			SyncAreas();
 		}
 		void Cancel()
 		{
-			selected = selectedClip = -1; preview = rotating = dragging = false; draft = {}; Refresh(); SyncAreas();
+			fdfbook::Transfer::Cancel(); Refresh(); SyncAreas();
 		}
 		void BeginBook( int book )
 		{
-			Cancel(); selected = book; draft = state.books[book].pose; ResetZoom(); Sound( ClipSound ); SyncAreas();
+			Cancel(); fdfbook::Transfer::BeginBook( book,state.books[book].pose ); ResetZoom(); Sound( ClipSound ); Refresh(); SyncAreas();
 		}
 		void BeginClip( int clip )
 		{
-			Cancel(); selectedClip = clip; draft = state.clips[clip].pose; Sound( ClipSound ); SyncAreas();
+			Cancel(); fdfbook::Transfer::BeginClip( clip,state.clips[clip].pose ); Sound( ClipSound ); Refresh(); SyncAreas();
 		}
 		void StartMotion( int book )
 		{
@@ -559,12 +658,12 @@ namespace vc
 			if (previous == page || !state.Page( book,page )) return;
 			View& view = views[book];
 			if (state.books[book].open && visual && inCabin && !Texture( view.open,1,editions[book].pages[page].asset )) { state.Page( book,previous ); return; }
-			view.turningPage = editions[book].pages[previous].asset; view.turn = state.books[book].open ? TurnDuration : 0; view.reverse = page < previous; view.closing = false; Sound( PageSound ); RefreshBook( book );
+			view.turningPage = editions[book].pages[previous].asset; view.turn = state.books[book].open ? TurnDuration : 0; view.closing = false; Sound( PageSound ); RefreshBook( book );
 		}
 		void ToggleOpen( int book )
 		{
 			auto& instance = state.books[book]; instance.open = !instance.open;
-			View& view = views[book]; view.turningPage = editions[book].pages[0].asset; view.turn = TurnDuration; view.reverse = !instance.open; view.closing = !instance.open;
+			View& view = views[book]; view.turningPage = editions[book].pages[0].asset; view.turn = TurnDuration; view.closing = !instance.open;
 			Sound( PageSound ); RefreshBook( book ); SyncAreas();
 		}
 		bool DraftValid( const Pose& pose, int attachment = -1 ) const
@@ -594,52 +693,112 @@ namespace vc
 			}
 			return true;
 		}
-		bool SurfaceMouse( int surface, int event, const VECTOR3& point )
+		bool CursorRay( VECTOR3& origin, VECTOR3& direction ) const
 		{
-			if (selected < 0 && selectedClip < 0) return false;
-			if (event & PANEL_MOUSE_RBDOWN) { Cancel(); return true; }
-			if (event & PANEL_MOUSE_LBDOWN)
+			if (sts->Playback() || !oapiCameraInternal() || oapiCockpitMode() != COCKPIT_VIRTUAL || oapiCameraTarget() != sts->GetHandle() || !sts->D3D9()) return false;
+			const HWND window = sts->D3D9()->GetRenderWindow();
+			if (!window || GetAncestor( window,GA_ROOT ) != GetForegroundWindow()) return false;
+			POINT cursor; RECT client;
+			if (!GetCursorPos( &cursor ) || !ScreenToClient( window,&cursor ) || !GetClientRect( window,&client )) return false;
+			const double width = client.right-client.left, height = client.bottom-client.top;
+			if (width <= 0 || height <= 0 || cursor.x < 0 || cursor.y < 0 || cursor.x >= width || cursor.y >= height) return false;
+			const double aperture = std::tan( oapiCameraAperture() );
+			MATRIX3 camera, vessel;
+			oapiCameraRotationMatrix( &camera ); sts->GetRotationMatrix( vessel );
+			VECTOR3 global;
+			oapiCameraGlobalPos( &global ); sts->Global2Local( global,origin ); origin -= Offset();
+			direction = unit( tmul( vessel,mul( camera,_V( (2*cursor.x-width)/height*aperture,(1-2*cursor.y/height)*aperture,1 ) ) ) );
+			return true;
+		}
+		bool Hit( const Frame& frame, const VECTOR3& origin, const VECTOR3& direction, double& x, double& y, double& distance ) const
+		{
+			const double denominator = dotp( direction,frame.normal );
+			if (denominator >= -1e-6) return false;
+			distance = dotp( frame.center-origin,frame.normal )/denominator;
+			if (distance <= 0) return false;
+			const VECTOR3 delta = origin+direction*distance-frame.center;
+			x = dotp( delta,frame.right ); y = dotp( delta,frame.up );
+			return true;
+		}
+		int PickSurface( const VECTOR3& origin, const VECTOR3& direction, double& x, double& y ) const
+		{
+			int best = -1; double score = 1e9;
+			for (size_t i = 0; i < surfaces.size(); i++)
 			{
-				rotating = (GetKeyState( VK_SHIFT ) & 0x8000) != 0;
-				if (rotating) draft.angle += ((GetKeyState( VK_CONTROL ) & 0x8000) ? -1 : 1)*PI/12;
-				dragging = true;
+				const auto& s = surfaces[i]; double sx,sy,d;
+				if (!Hit( s.frame,origin,direction,sx,sy,d ) || std::abs( sx ) > s.pickWidth*.5 || std::abs( sy ) > s.pickHeight*.5) continue;
+				const double outside = (std::max)(0.0,std::abs( sx )-state.surfaces[i].width*.5)+(std::max)(0.0,std::abs( sy )-state.surfaces[i].height*.5);
+				const double candidate = d+20*outside;
+				if (candidate < score) { best = static_cast<int>(i); score = candidate; x = sx; y = sy; }
 			}
-			if (!dragging) return true;
-			const auto& s = state.surfaces[surface];
-			Pose candidate = {surface,(point.x-.5)*s.width,(.5-point.y)*s.height,draft.angle};
+			return best;
+		}
+		int PickStorage( const VECTOR3& origin, const VECTOR3& direction ) const
+		{
+			int best = -1; double nearest = 1e9;
+			for (size_t i = 0; i < views.size(); i++)
+			{
+				const auto& b = state.books[i]; if (b.pose.surface >= 0 || !views[i].ready || views[i].motion > 0) continue;
+				Frame f = lockers[cells[i].locker].frame;
+				f.center = Target( static_cast<int>(i) ).center + f.up*(fdfbook::Width( b.format )*.5-.018)+f.normal*.009;
+				double x,y,d;
+				if (Hit( f,origin,direction,x,y,d ) && std::abs( x ) <= fdfbook::Height( b.format )*.5 && std::abs( y ) <= .020 && d < nearest) { best = static_cast<int>(i); nearest = d; }
+				if (hovered == static_cast<int>(i) && views[i].lift > 0)
+				{
+					f.center -= f.up*(views[i].lift*.5);
+					if (Hit( f,origin,direction,x,y,d ) && std::abs( x ) <= fdfbook::Height( b.format )*.5 && std::abs( y ) <= .020+views[i].lift*.5) return static_cast<int>(i);
+				}
+			}
+			return best;
+		}
+		void UpdateDraft( int surface, double x, double y )
+		{
+			const Format format = selected >= 0 ? state.books[selected].format : state.clips[selectedClip].format;
+			Pose candidate = {surface,x,y,draft.angle};
 			if (selectedClip >= 0)
 			{
-				const double shift = fdfbook::Height( state.clips[selectedClip].format )*.5+.012;
+				const double shift = fdfbook::Height( format )*.5+.012;
 				candidate.x += shift*std::sin( candidate.angle ); candidate.y -= shift*std::cos( candidate.angle );
 			}
-			if (DraftValid( candidate )) { draft = candidate; preview = true; Refresh(); }
-			else { preview = false; Refresh(); }
-			if (event & PANEL_MOUSE_LBUP)
-			{
-				dragging = false;
-				if (!rotating && preview && (selected < 0 || views[selected].ready) && DraftClip() >= 0 && clipMeshes[DraftClip()].visible && clipMeshes[DraftClip()].rotated && !clipMeshes[DraftClip()].failed)
-				{
-					const bool result = selected >= 0 ? state.Place( selected,draft ) : state.PlaceClip( selectedClip,draft,state.clips[selectedClip].format );
-					if (result) { Sound( ClipSound ); Cancel(); }
-				}
-				rotating = false;
-			}
+			candidate = fdfbook::ClampToSurface( candidate,state.surfaces[surface],format,selected >= 0 );
+			const bool ok = DraftValid( candidate );
+			if (preview && allowed == ok && draft.surface == candidate.surface && std::abs( draft.x-candidate.x ) < .0005 && std::abs( draft.y-candidate.y ) < .0005 && draft.angle == candidate.angle) return;
+			Hover( candidate,ok );
+			if (selected >= 0) RefreshBook( selected );
+			RefreshClips(); RefreshOutlines();
+		}
+		void LeavePreview()
+		{
+			if (!preview) return;
+			Leave(); Refresh();
+		}
+		bool SurfaceMouse( int surface, int event, const VECTOR3& point )
+		{
+			if (!Active() || !(event & PANEL_MOUSE_LBDOWN)) return false;
+			const auto& s = surfaces[surface];
+			double x = (point.x-.5)*s.pickWidth, y = (.5-point.y)*s.pickHeight;
+			VECTOR3 origin,direction;
+			if (CursorRay( origin,direction )) { double px,py; const int picked = PickSurface( origin,direction,px,py ); if (picked >= 0) { surface = picked; x = px; y = py; } }
+			const bool rotate = (GetKeyState( VK_SHIFT ) & 0x8000) != 0;
+			if (rotate) { draft.angle += ((GetKeyState( VK_CONTROL ) & 0x8000) ? -1 : 1)*PI/12; preview = false; }
+			UpdateDraft( surface,x,y );
+			if (rotate || !allowed) return true;
+			const bool result = selected >= 0 ? state.Place( selected,draft ) : state.PlaceClip( selectedClip,draft,state.clips[selectedClip].format );
+			if (result) { Sound( ClipSound ); Cancel(); }
 			return true;
 		}
 		bool Mouse( int id, int event, const VECTOR3& point )
 		{
-			if (!initialized || !inCabin) return false;
-			const bool left = (event & PANEL_MOUSE_LBDOWN) != 0, right = (event & PANEL_MOUSE_RBDOWN) != 0;
-			const bool ctrl = (GetKeyState( VK_CONTROL ) & 0x8000) != 0, shift = (GetKeyState( VK_SHIFT ) & 0x8000) != 0;
+			if (!initialized || !inCabin || sts->Playback() || !(event & PANEL_MOUSE_LBDOWN)) return false;
+			const bool ctrl = (GetKeyState( VK_CONTROL ) & 0x8000) != 0, shift = (GetKeyState( VK_SHIFT ) & 0x8000) != 0, alt = (GetKeyState( VK_MENU ) & 0x8000) != 0;
 			if (id >= SurfaceArea && id < SurfaceArea+static_cast<int>(surfaces.size())) return SurfaceMouse( id-SurfaceArea,event,point );
 			const bool bookArea = id >= BookArea && id < BookArea+static_cast<int>(state.books.size());
 			const bool clipArea = id >= ClipArea && id < ClipArea+static_cast<int>(state.clips.size());
 			const bool tabArea = id >= TabArea && id < TabArea+4*static_cast<int>(state.books.size());
 			const bool markArea = id >= MarkArea && id < MarkArea+static_cast<int>(state.books.size());
-			if (selected >= 0 || selectedClip >= 0)
+			if (Active())
 			{
-				if (right && (bookArea || clipArea || tabArea || markArea)) { Cancel(); return true; }
-				if (left && selected >= 0 && clipArea)
+				if (selected >= 0 && clipArea)
 				{
 					const int clip = id-ClipArea; const auto& c = state.clips[clip];
 					if (c.book < 0 && c.pose.surface >= 0)
@@ -650,35 +809,49 @@ namespace vc
 					}
 					return true;
 				}
-				if (bookArea && left) { BeginBook( id-BookArea ); return true; }
+				// A registered panel behind the preview may win the SDK area test.
+				// Resolve the ray again so the placement click never reaches it.
+				VECTOR3 origin,direction;
+				if (CursorRay( origin,direction ))
+				{
+					double x,y; const int surface = PickSurface( origin,direction,x,y );
+					if (surface >= 0) return SurfaceMouse( surface,event,_V( x/surfaces[surface].pickWidth+.5,.5-y/surfaces[surface].pickHeight,0 ) );
+				}
+				if (bookArea) { BeginBook( id-BookArea ); return true; }
 				return bookArea || clipArea || tabArea || markArea;
 			}
 			if (clipArea)
 			{
 				const int clip = id-ClipArea; const int book = state.clips[clip].book;
-				if (right && book >= 0) Return( book,true );
-				else if (right && state.clips[clip].pose.surface >= 0)
+				if (alt && book >= 0) Return( book,true );
+				else if (alt && state.clips[clip].pose.surface >= 0)
 				{
 					clipMotions[clip] = {ClipFrame( state.clips[clip].pose,state.clips[clip].format ),lockers.front().frame,MoveDuration};
 					if (state.ReturnClip( clip )) { Sound( ClipSound ); Refresh(); SyncAreas(); }
 				}
-				else if (left && book >= 0) BeginBook( book );
-				else if (left && state.clips[clip].pose.surface >= 0) BeginClip( clip );
+				else if (book >= 0) BeginBook( book );
+				else if (state.clips[clip].pose.surface >= 0) BeginClip( clip );
 				return true;
 			}
-			if (tabArea) { if (left) Turn( (id-TabArea)/4,editions[(id-TabArea)/4].tabs[(id-TabArea)%4] ); return true; }
+			if (tabArea) { Turn( (id-TabArea)/4,editions[(id-TabArea)/4].tabs[(id-TabArea)%4] ); return true; }
 			if (markArea)
 			{
 				const int book = id-MarkArea;
-				if (right) { state.books[book].bookmark = -1; RefreshBook( book ); SyncAreas(); }
-				else if (left) Turn( book,state.books[book].bookmark );
+				if (alt) { state.books[book].bookmark = -1; RefreshBook( book ); SyncAreas(); }
+				else Turn( book,state.books[book].bookmark );
 				return true;
 			}
 			if (!bookArea) return false;
-			const int book = id-BookArea; const auto& instance = state.books[book];
-			if (instance.pose.surface < 0) { if (left) BeginBook( book ); return true; }
-			if (right) { Return( book,ctrl ); return true; }
-			if (!left) return true;
+			int book = id-BookArea;
+			if (state.books[book].pose.surface < 0)
+			{
+				VECTOR3 origin,direction;
+				if (CursorRay( origin,direction )) { const int picked = PickStorage( origin,direction ); if (picked >= 0) book = picked; }
+				BeginBook( book ); return true;
+			}
+			const auto& instance = state.books[book];
+			if (alt) { Return( book,shift ); return true; }
+			if (ctrl && shift) { if (state.ToggleTether( book )) { Sound( ClipSound ); RefreshBook( book ); } return true; }
 			if (shift) { state.Mark( book ); Sound( ClipSound ); RefreshBook( book ); SyncAreas(); return true; }
 			if (ctrl) { Zoom( book ); return true; }
 			if (point.x < .10) { BeginBook( book ); return true; }
@@ -697,8 +870,40 @@ namespace vc
 		{
 			if (!initialized || !inCabin) return;
 			if (pendingVisual && visual) { retry += dt; if (retry >= .25) { retry = 0; Refresh(); SyncAreas(); } }
-			for (size_t i = 0; i < views.size(); i++) if (views[i].turn > 0 || views[i].motion > 0) RefreshBook( static_cast<int>(i),dt );
+			VECTOR3 origin,direction;
+			if (CursorRay( origin,direction ) && !(GetAsyncKeyState( VK_RBUTTON ) & 0x8000))
+			{
+				if (Active())
+				{
+					double x,y; const int surface = PickSurface( origin,direction,x,y );
+					if (surface >= 0) UpdateDraft( surface,x,y ); else LeavePreview();
+					hovered = -1;
+				}
+				else hovered = PickStorage( origin,direction );
+			}
+			else { hovered = -1; LeavePreview(); }
+			bool lifted = false, movementFinished = false;
+			for (size_t i = 0; i < views.size(); i++)
+			{
+				auto& view = views[i];
+				const double target = state.books[i].pose.surface < 0 && (hovered == static_cast<int>(i) || selected == static_cast<int>(i)) ? .055 : 0;
+				const double old = view.lift;
+				view.lift = old+std::clamp( target-old,-.26*dt,.26*dt );
+				if (view.lift != old) lifted = true;
+				const bool moving = view.motion > 0;
+				if (view.turn > 0 || moving || view.lift != old) RefreshBook( static_cast<int>(i),dt );
+				if (moving && view.motion <= 0) movementFinished = true;
+			}
+			if (lifted || movementFinished) { SyncAreas(); RefreshOutlines(); }
 			if (std::any_of( clipMotions.begin(),clipMotions.end(),[]( const ClipMotion& m ) { return m.time > 0; } )) RefreshClips( dt );
+		}
+		bool Key( DWORD key, bool down, char* stateKeys )
+		{
+			if (key != OAPI_KEY_F) return false;
+			if (cancelKeyDown) { if (!down) cancelKeyDown = false; return true; }
+			if (!down || !initialized || !inCabin || !Active() || oapiCockpitMode() != COCKPIT_VIRTUAL || oapiCameraTarget() != sts->GetHandle() || !KEYMOD_CONTROL( stateKeys ) || !KEYMOD_SHIFT( stateKeys )) return false;
+			cancelKeyDown = true; Sound( ClipSound ); Cancel();
+			return true;
 		}
 		void VisualCreated( VISHANDLE vis ) { visual = vis; Refresh(); SyncAreas(); }
 		void VisualDestroyed( VISHANDLE vis )
@@ -717,11 +922,12 @@ namespace vc
 	void FdfBookRack::RegisterVC() { impl->RegisterVC(); }
 	void FdfBookRack::Step( double dt ) { impl->Step( dt ); }
 	bool FdfBookRack::OnVCMouseEvent( int id, int event, VECTOR3& point ) { return impl->Mouse( id,event,point ); }
+	bool FdfBookRack::OnKey( DWORD key, bool down, char* state ) { return impl->Key( key,down,state ); }
 	void FdfBookRack::Save( FILEHANDLE scn ) const
 	{
 		for (const auto& book : impl->state.books)
 		{
-			std::ostringstream data; data << std::setprecision( 12 ) << book.id << ' ' << (book.pose.surface >= 0 ? impl->surfaces[book.pose.surface].id : "-") << ' ' << book.page << ' ' << book.bookmark << ' ' << book.pose.x << ' ' << book.pose.y << ' ' << book.pose.angle << ' ' << book.open << ' ' << book.clip;
+			std::ostringstream data; data << std::setprecision( 12 ) << book.id << ' ' << (book.pose.surface >= 0 ? impl->surfaces[book.pose.surface].id : "-") << ' ' << book.page << ' ' << book.bookmark << ' ' << book.pose.x << ' ' << book.pose.y << ' ' << book.pose.angle << ' ' << book.open << ' ' << book.clip << ' ' << book.tether;
 			const std::string line = data.str(); oapiWriteScenario_string( scn,"FDF_BOOK",const_cast<char*>(line.c_str()) );
 		}
 		for (size_t i = 0; i < impl->state.clips.size(); i++)
@@ -744,6 +950,7 @@ namespace vc
 		if (!(input >> entry.surface >> entry.page >> entry.bookmark) || !SafeId( entry.id )) return;
 		// Previous FDF saves end at the bookmark and use the recommended center.
 		if (!(input >> entry.x >> entry.y >> entry.angle >> entry.open >> entry.clip)) { entry.x = 0; entry.y = -.017; entry.angle = 0; entry.open = true; entry.clip = -1; entry.legacy = true; }
+		else input >> entry.tether;
 		impl->saved.push_back( entry );
 	}
 }

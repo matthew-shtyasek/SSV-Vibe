@@ -28,6 +28,7 @@ namespace fdfbook
 		int page = 1, bookmark = -1, clip = -1;
 		Pose pose;
 		bool open = false;
+		bool tether = false;
 	};
 	struct Clip { Pose pose; Format format = Format::Small; int book = -1; };
 	struct Footprint
@@ -55,6 +56,31 @@ namespace fdfbook
 		}
 		return true;
 	}
+	// Cursor picking extends beyond the placement envelope. Keep the entire
+	// physical footprint on the actual surface when the cursor approaches an edge.
+	inline Pose ClampToSurface( Pose pose, const Surface& surface, Format format, bool book )
+	{
+		const Footprint bounds = Bounds( pose, format, book );
+		const double dx = bounds.x - pose.x, dy = bounds.y - pose.y;
+		const double mx = surface.width*.5 - Projection( bounds, 0 );
+		const double my = surface.height*.5 - Projection( bounds, 1.5707963267948966 );
+		if (mx >= 0) { const double limit = (std::max)(0.0,mx-1e-8); pose.x = std::clamp( bounds.x,-limit,limit )-dx; }
+		if (my >= 0) { const double limit = (std::max)(0.0,my-1e-8); pose.y = std::clamp( bounds.y,-limit,limit )-dy; }
+		return pose;
+	}
+	struct Transfer
+	{
+		int selected = -1, selectedClip = -1;
+		Pose draft;
+		bool preview = false, allowed = false;
+		bool Active() const { return selected >= 0 || selectedClip >= 0; }
+		void BeginBook( int book, Pose pose ) { *this = {}; selected = book; draft = pose; }
+		void BeginClip( int clip, Pose pose ) { *this = {}; selectedClip = clip; draft = pose; }
+		void Hover( Pose pose, bool valid ) { draft = pose; preview = true; allowed = valid; }
+		void Leave() { preview = allowed = false; }
+		void Cancel() { *this = {}; }
+	};
+	inline bool TurningLeafVisible( double progress ) { return progress >= 0 && progress < 2.0/3.0; }
 	class State
 	{
 		public:
@@ -119,6 +145,7 @@ namespace fdfbook
 				instance.clip = -1;
 				instance.pose = {};
 				instance.open = false;
+				instance.tether = false;
 				return true;
 			}
 			bool PlaceClip( int clip, Pose pose, Format format )
@@ -144,6 +171,12 @@ namespace fdfbook
 			{
 				if (!ValidBook( book )) return false;
 				books[book].bookmark = books[book].page;
+				return true;
+			}
+			bool ToggleTether( int book )
+			{
+				if (!ValidBook( book ) || books[book].pose.surface < 0) return false;
+				books[book].tether = !books[book].tether;
 				return true;
 			}
 			bool Restore( int book, Pose pose, int page, int bookmark, bool open, int clip = -1 )

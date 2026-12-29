@@ -2320,6 +2320,7 @@ int Atlantis::clbkConsumeBufferedKey( DWORD key, bool down, char* kstate )
 {
 	try
 	{
+		if (pFdfBooks && pFdfBooks->OnKey( key,down,kstate )) return 1;
 		// record the keys that operate the vehicle (RMS controls), so they are shown in playback
 		if (Recording() && !Playback() && (!down || KEYMOD_CONTROL( kstate )) && ((key == OAPI_KEY_RETURN) || (key == OAPI_KEY_BACK) || (key == OAPI_KEY_O) || (key == OAPI_KEY_Y) || (key == OAPI_KEY_A) || (key == OAPI_KEY_G)))
 		{
@@ -3041,6 +3042,8 @@ bool Atlantis::clbkVCMouseEvent( int id, int event, VECTOR3& p )
 {
 	try
 	{
+		// FDF input depends on the instantaneous cursor ray; do not record it as a panel switch event.
+		if (pFdfBooks && pFdfBooks->OnVCMouseEvent( id,event,p )) return true;
 		// record the panel inputs, so the switch and button operations are shown in playback
 		if (Recording() && !Playback())
 		{
@@ -3063,7 +3066,6 @@ bool Atlantis::clbkVCMouseEvent( int id, int event, VECTOR3& p )
 			}
 		}
 
-		if ((pFdfBooks != NULL) && pFdfBooks->OnVCMouseEvent( id, event, p )) return true;// book click quads take priority over panels behind them
 		if (pgForward->OnVCMouseEvent( id, event, p ))
 			return true;
 		if (pgLeft->OnVCMouseEvent( id, event, p ))

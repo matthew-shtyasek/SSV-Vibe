@@ -44,6 +44,27 @@ def printed_title(name):
     return re.sub(r'^Fork\s+', '', name, flags=re.I)
 
 
+def section_tabs(sections):
+    """Select up to three distinct procedure starts, with meaningful short labels."""
+    tabs = [{'label': 'CONT', 'page': 1}]
+    used = {'CONT'}
+    candidates = [sections[i] for i in dict.fromkeys(i * len(sections) // 3 for i in range(3))]
+    for section in candidates + sections:
+        if len(tabs) == 4:
+            break
+        if section['page'] in {tab['page'] for tab in tabs}:
+            continue
+        words = re.findall(r'[A-Z0-9]+', printed_title(section['group']).upper())
+        meaningful = [word for word in words if word not in {'DEORBIT', 'DEORB', 'CHECK', 'CHECKLIST', 'PROCEDURE', 'AND', 'THE', 'FOR'}]
+        labels = [word[:7] for word in meaningful + words]
+        labels += [''.join(word[0] for word in words)[:7]]
+        label = next((name for name in labels if name and name not in used), None)
+        if label:
+            used.add(label)
+            tabs.append({'label': label, 'page': section['page']})
+    return tabs
+
+
 @lru_cache(maxsize=1)
 def orbiter_silhouette():
     """Orthographic top projection of the shipped orbiter's exterior groups."""
@@ -469,11 +490,7 @@ def build_mission(path, catalogue, fonts, output=None, preview=False):
         for number, page in enumerate(pages):
             page['number'] = number
             page['asset'] = f'{definition["id"]}/{number:04d}.dds'
-        tabs = [{'label': 'CONT', 'page': 1}]
-        for index in range(3):
-            section = sections[min(len(sections)-1, index*len(sections)//3)]
-            label = printed_title(section['group']).upper().split()[0][:5]
-            tabs.append({'label': label, 'page': section['page']})
+        tabs = section_tabs(sections)
         legacy_map=[]
         for title, row in legacy.get(definition['id'],[]):
             matches=[p for p in pages if p['title']==title]
@@ -506,16 +523,22 @@ def build_mission(path, catalogue, fonts, output=None, preview=False):
                                      'pages': [{'asset': p['asset'], 'links': p['links']} for p in book['pages']]})
             spine = Image.new('RGB', (1024, 1024), PAPER)
             draw = ImageDraw.Draw(spine)
-            bold = ImageFont.truetype(str(fonts / 'arialbd.ttf'), 92)
-            regular = ImageFont.truetype(str(fonts / 'arial.ttf'), 40)
-            draw.text((512, 38), book['id'], font=bold, anchor='ma', fill=INK)
-            lines = PageLayout(book, fonts).wrap(book['title'], regular, 950)
-            for index, line in enumerate(lines):
-                draw.text((512, 150 + 46 * index), line, font=regular, anchor='ma', fill=INK)
+            title = f'{book["id"]} — {book["title"]}'
+            size = 58
+            font = ImageFont.truetype(str(fonts/'arialbd.ttf'), size)
+            while font.getlength(title) > 950:
+                size -= 2
+                font = ImageFont.truetype(str(fonts/'arialbd.ttf'), size)
+            draw.text((512, 77), title, font=font, anchor='mm', fill=INK)
             for index,tab in enumerate(book['tabs']):
                 x=index*256
                 draw.rectangle((x,160,x+255,512),fill=((173,191,167),(163,187,190),(216,192,145),(180,193,154))[index])
-                draw.text((x+128,336),tab['label'],font=ImageFont.truetype(str(fonts/'arialbd.ttf'),48),anchor='mm',fill=INK)
+                size = 48
+                font = ImageFont.truetype(str(fonts/'arialbd.ttf'),size)
+                while font.getlength(tab['label']) > 238:
+                    size -= 2
+                    font = ImageFont.truetype(str(fonts/'arialbd.ttf'),size)
+                draw.text((x+128,336),tab['label'],font=font,anchor='mm',fill=INK)
             spine.save(output / mission / book['id'] / 'spine.dds', format='DDS', pixel_format='DXT1')
         (output / mission / 'runtime.json').write_text(json.dumps(compact, separators=(',', ':')), encoding='utf-8')
     return result

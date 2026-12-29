@@ -36,7 +36,33 @@ def main():
         # A removable coloured bookmark protrudes above the upper-right margin.
         marker=p.vc.box(f'bookmark_{fmt}',(w/2-.022,h/2+.004,.004),(.012,.024,.0006),mats['velcro'],.00015)
         counts['bookmark_'+fmt]=p.export('bookmark_'+fmt,[marker]);p.hide([marker])
+        # 16-inch separate safety lanyard. The removable anchor location and
+        # gathering of slack along the binding are engineering choices [E].
+        import math
+        left=-w/2+.002;top=h/2
+        def lanyard_path(radius):
+            path=[]
+            for i in range(257):
+                t=i/256; a=t*math.tau*16; r=radius*math.sin(math.pi*t)
+                path.append((left+r*math.sin(a),(top+.011)*(1-t),.012+r*math.cos(a)))
+            return path
+        low,high=0,.010
+        for _ in range(24):
+            radius=(low+high)/2; points=lanyard_path(radius)
+            if sum(math.dist(a,b) for a,b in zip(points,points[1:])) < .4064: low=radius
+            else: high=radius
+        points=lanyard_path((low+high)/2)
+        cord=p.tube('lanyard',points,.00125,mats['cord'],res=2)
+        anchor=p.vc.box('removable_anchor',(left,top+.011,.002),(.024,.024,.004),mats['velcro'],.001)
+        hook=p.tube('snap_hook',[(left+.004*math.cos(i*math.tau/24),.008*math.sin(i*math.tau/24),.012) for i in range(24)],.0012,mats['metal'],closed=True,res=2)
+        counts['tether_'+fmt]=p.export('tether_'+fmt,[cord,anchor,hook]);p.hide([cord,anchor,hook])
     counts['clamp']=p.export('clamp',p.clamp(mats))
+    # Unit rectangular outline, scaled to actual interaction dimensions.
+    outline=[]
+    for i,(x,y) in enumerate(((0,-.496),(0,.496),(-.496,0),(.496,0))):
+        dims=(1,.008,.001) if i<2 else (.008,1,.001)
+        outline.append(p.vc.box('area_edge',(x,y,.007),dims,mats['velcro'],.0002))
+    counts['area_outline']=p.export('area_outline',outline)
     for identifier in ('C4F','C4A','R3F','R3A'):
         label=p.vc.material(identifier,(.9,.89,.82),0,.9);label['texture']=identifier;mats['pocket_label']=label
         w,h=(.2413,.2921) if identifier.endswith('F') else (.2921,.2413)

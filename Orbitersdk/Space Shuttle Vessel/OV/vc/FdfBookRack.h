@@ -24,6 +24,7 @@ namespace vc
 			void Save( FILEHANDLE scn ) const;
 			void Parse( const char* line );
 			bool OnVCMouseEvent( int id, int event, VECTOR3& p );
+			bool OnKey( DWORD key, bool down, char* state );
 		private:
 			struct Impl;
 			std::unique_ptr<Impl> impl;

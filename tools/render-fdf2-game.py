@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import math
+import sys
 from pathlib import Path
 import bpy
 from mathutils import Matrix, Vector
@@ -10,8 +11,9 @@ ROOT=Path(__file__).resolve().parents[1]
 spec=importlib.util.spec_from_file_location('prototype',Path(__file__).with_name('gen-fdf2-model.py'))
 p=importlib.util.module_from_spec(spec);spec.loader.exec_module(p)
 vc=p.vc;p.MESHES=ROOT/'Meshes/SSV/FDF'
-ASSETS=ROOT/'build/fdf2-runtime/STS-31'
-OUT=ROOT/'build/fdf2-game-views';OUT.mkdir(parents=True,exist_ok=True)
+REV21='fdf21' in sys.argv
+ASSETS=ROOT/('build/fdf21-runtime/STS-31' if REV21 else 'build/fdf2-runtime/STS-31')
+OUT=ROOT/('build/fdf21-game-views' if REV21 else 'build/fdf2-game-views');OUT.mkdir(parents=True,exist_ok=True)
 LAYOUT=json.loads((ROOT/'Config/SSV/FDF/layout.json').read_text())
 EDITIONS={b['id']:b for b in json.loads((ASSETS/'runtime.json').read_text())['books']}
 
@@ -83,6 +85,11 @@ def main():
         rotated=frame@Matrix.Rotation(-math.pi/2,3,'Z')
         stored[b['id']]=game_book(b['id'],False,(rotated,position))[0]
     render('storage-CDR',(-.71,2.25,14.08),(-.28,1.77,14.04),25)
+    if REV21:
+        # Render the actual lifted position of the approved stored ASC book.
+        c=LAYOUT['containers'][0]; frame,_=holder_frames[0]
+        for obj in stored['ASC']: obj.location+=frame@Vector((0,.055,0))
+        render('storage-hover-CDR',(-.71,2.25,14.08),(-.28,1.77,14.04),30)
     render('storage-PLT',(.68,2.25,14.08),(.944,1.77,14.04),25)
     if 'storage-only' in __import__('sys').argv: return
     mounts={m['id']:m for m in LAYOUT['mounts']}
@@ -93,6 +100,13 @@ def main():
     place('ORB','FWD_CDR_GLASS');place('ASC','FWD_CENTER_CDR');place('POST','FWD_CENTER_PLT');place('DOP','FWD_PLT_GLASS')
     render('front', (0,2.6,13.64),(0,2.35,14.95),15)
     render('CDR-glass',(-.671,2.629,14.10),(-1.147,2.607,14.618),30)
+    if REV21:
+        p.hide(placed);placed.clear()
+        place('ENT','FWD_CENTER')
+        mount=mounts['FWD_CENTER']; f=vc.frame(mount['center'],mount['normal']);
+        placed.extend(imported('tether_small'));p.transform(placed[-3:],f[0],f[1]+f[0]@Vector((0,-.017,0)))
+        render('central', (0,2.6,14.04),(0,2.536,15.034),25)
+        return
     p.hide(placed);placed.clear()
     place('ASC','STBD_CRT4');render('starboard',(.6,2.95,13),(1.2,2.57,13.36),18)
     p.hide(placed);placed.clear()

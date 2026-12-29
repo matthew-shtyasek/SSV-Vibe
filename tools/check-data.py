@@ -126,6 +126,36 @@ def check_mesh_project(project, textures_index, checked):
         check_mesh(meshpath, groups, textures, textures_index)
 
 
+def check_fdf_page_holes(filename, groups):
+    """Check both physical paper formats after Blender export, in paper coordinates."""
+    width, height = (.1524,.2032) if '_small' in filename else (.2159,.2794)
+    for group in groups:
+        label = group['label'].split('.')[0]
+        if label not in ('visible_procedure_leaf','title_cover','turning_leaf_small','turning_leaf_large','turning_leaf_reverse_small','turning_leaf_reverse_large'):
+            continue
+        vertices = [tuple(float(line.split()[j]) for j in (0,2)) for line in group['v']]
+        triangles = [tuple(vertices[int(j)] for j in line.split()[:3]) for line in group['t']]
+        def covered(x,y):
+            for a,b,c in triangles:
+                den = (b[1]-c[1])*(a[0]-c[0])+(c[0]-b[0])*(a[1]-c[1])
+                if abs(den) < 1e-14:
+                    continue
+                u = ((b[1]-c[1])*(x-c[0])+(c[0]-b[0])*(y-c[1]))/den
+                v = ((c[1]-a[1])*(x-c[0])+(a[0]-c[0])*(y-c[1]))/den
+                if min(u,v,1-u-v) >= -1e-8:
+                    return True
+            return False
+        for y in (-height*.354,0,height*.354):
+            if covered(-width/2+.011,y):
+                errors.append(f'{filename}: missing punched hole in {label}')
+        # A stale small-format hole inside a large-format procedure is exactly
+        # the physical-acceptance defect. The entire text margin must be solid.
+        if '_large' in filename:
+            for y in (-.072,0,.072):
+                if not covered(-.1524/2+.011,y):
+                    errors.append(f'{filename}: misplaced small-format hole in {label}')
+
+
 def check_mesh(path, groups, textures, textures_index):
     name = os.path.basename(path)
     for g in groups:
@@ -242,6 +272,9 @@ def main():
                 required = {'visible_procedure_leaf'} if filename.startswith('open_') else {'title_cover'} if filename.startswith('closed_') else set()
                 if not required.issubset(labels) or (filename.startswith('leaf_') and len(groups) != 2):
                     errors.append(filename + ': missing physical page geometry')
+                if filename.startswith(('open_', 'closed_')) and not all(groups[14+i]['label'].startswith('divider_') for i in range(4)):
+                    errors.append(filename + ': divider group indices changed')
+                check_fdf_page_holes(filename, groups)
     check_scenarios()
     check_cabin_lighting()
     for w in warnings:

@@ -6415,6 +6415,32 @@ static void test_fdf_book_map_and_click_quads( void )
 	CHECK( fdf.Find( "3" ) == 3 && fdf.Find( "missing" ) == -1 );
 	CHECK_NEAR( Width( Format::Small ), .1524, 1e-12 );
 	CHECK_NEAR( Height( Format::Large ), .2794, 1e-12 );
+	Transfer transfer;
+	CHECK( !transfer.Active() );
+	transfer.BeginBook( 0,{} );
+	CHECK( transfer.Active() && transfer.selected == 0 && !transfer.preview && !transfer.allowed );
+	const Pose edge = ClampToSurface( {0,.45,.45,0},fdf.surfaces[0],Format::Small,true );
+	State emptySurface; emptySurface.surfaces.push_back( fdf.surfaces[0] );
+	CHECK( emptySurface.Fits( edge,Format::Small,true ) );
+	const Footprint footprint = Bounds( edge,Format::Small,true );
+	CHECK_NEAR( footprint.x+footprint.halfWidth,fdf.surfaces[0].width*.5,1e-7 );
+	CHECK_NEAR( footprint.y+footprint.halfHeight,fdf.surfaces[0].height*.5,1e-7 );
+	transfer.Hover( edge,true );
+	CHECK( transfer.preview && transfer.allowed && transfer.selected == 0 );
+	transfer.Leave();// camera rotation or focus loss: keep the selected document
+	CHECK( transfer.Active() && !transfer.preview && !transfer.allowed );
+	transfer.Hover( {1,0,0,.2},false );
+	CHECK( transfer.Active() && transfer.preview && !transfer.allowed );
+	transfer.Cancel();
+	CHECK( !transfer.Active() && !transfer.preview );
+	transfer.BeginClip( 2,{1,0,0,0} );
+	CHECK( transfer.selectedClip == 2 && transfer.selected == -1 );
+	transfer.Cancel();
+	CHECK( TurningLeafVisible( 0 ) && TurningLeafVisible( .65 ) && !TurningLeafVisible( 2.0/3.0 ) && !TurningLeafVisible( 1 ) );
+	CHECK( !fdf.ToggleTether( 0 ) );
+	CHECK( fdf.Place( 0,{1,-.2,-.017,0} ) && fdf.ToggleTether( 0 ) && fdf.books[0].tether );
+	CHECK( fdf.Place( 0,{1,.15,-.017,0} ) && fdf.books[0].tether );
+	CHECK( fdf.Return( 0,true ) && !fdf.books[0].tether );
 }
 
 static void test_acc3_bfs_rules_and_clock( void )
