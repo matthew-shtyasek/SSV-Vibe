@@ -6373,37 +6373,48 @@ static void test_fdf_book_map_and_click_quads( void )
 {
 	using namespace fdfbook;
 	State fdf;
-	fdf.mounts = {Format::Small, Format::Large, Format::Small, Format::Large,
-		Format::Large, Format::Small, Format::Large, Format::Small, Format::Large};
-	for (int i = 0; i < 9; i++) fdf.books.push_back( {std::to_string( i ), Format::Small, 30} );
+	fdf.surfaces = {{Format::Small,.46,.39},{Format::Large,.65,.45}};
+	for (int i = 0; i < 4; i++) fdf.books.push_back( {std::to_string( i ), Format::Small, 30} );
+	fdf.clips.resize( 4 );
 	fdf.books[1].format = Format::Large;
-	CHECK( !fdf.Place( 1, 0 ) );
-	for (int i = 0; i < 9; i++) CHECK( fdf.Place( i, i ) );
-	for (int i = 0; i < 9; i++) CHECK( fdf.Occupant( i ) == i );
-	CHECK( !fdf.Place( 0, 1 ) );
-	CHECK( !fdf.Place( -1, 0 ) );
-	CHECK( !fdf.Place( 0, 9 ) );
+	CHECK( !fdf.Place( 1,{0,0,0,0} ) );
+	CHECK( fdf.Place( 0,{0,-.12,-.017,0} ) );
+	CHECK( fdf.Place( 2,{0,.12,-.017,0} ) );
+	CHECK( !fdf.Place( 3,{0,.10,-.01,0} ) );
+	CHECK( fdf.Place( 1,{1,0,-.017,0} ) );
+	CHECK( !fdf.Place( -1,{0,0,0,0} ) );
+	CHECK( !fdf.Place( 0,{9,0,0,0} ) );
+	CHECK( !fdf.Place( 0,{0,.4,0,0} ) );
 	CHECK( fdf.Page( 0, 12 ) );
 	CHECK( fdf.Mark( 0 ) );
 	CHECK( fdf.Page( 1, 7 ) );
 	CHECK( fdf.books[0].page == 12 && fdf.books[1].page == 7 );
 	CHECK( fdf.books[0].bookmark == 12 && fdf.books[1].bookmark == -1 );
-	CHECK( fdf.Close( 1 ) && fdf.Occupant( 1 ) == -1 );
-	CHECK( fdf.Place( 0, 1 ) && fdf.Occupant( 0 ) == -1 && fdf.Occupant( 1 ) == 0 );
+	const int detached = fdf.books[1].clip;
+	CHECK( fdf.Return( 1,true ) && fdf.clips[detached].book == -1 && fdf.clips[detached].pose.surface == 1 );
+	CHECK( !fdf.Place( 0,{1,0,-.017,0} ) );
+	CHECK( fdf.ReturnClip( detached ) && fdf.clips[detached].pose.surface == -1 );
+	CHECK( fdf.Place( 0,{1,.02,-.025,.18} ) && fdf.books[0].pose.surface == 1 );
 	CHECK( fdf.books[0].page == 12 && fdf.books[0].bookmark == 12 );
-	CHECK( !fdf.Place( 1, 0 ) );
-	CHECK( fdf.Close( 0 ) && fdf.books[0].mount == -1 );
-	CHECK( fdf.Restore( 1, 1, 7, 3 ) );
+	CHECK_NEAR( fdf.books[0].pose.angle,.18,1e-12 );
+	CHECK( fdf.Return( 0 ) && fdf.books[0].pose.surface == -1 );
+	CHECK( fdf.Restore( 1,{1,0,-.017,0},7,3,false ) );
 	CHECK( fdf.books[1].page == 7 && fdf.books[1].bookmark == 3 );
-	CHECK( !fdf.Restore( 0, 1, 200, -2 ) );
-	CHECK( fdf.books[0].mount == -1 && fdf.books[0].page == 29 && fdf.books[0].bookmark == -1 );
-	CHECK( fdf.Occupant( 1 ) == 1 );
+	CHECK( !fdf.books[1].open );
+	CHECK( !fdf.Restore( 0,{1,0,-.017,0},200,-2,true ) );
+	CHECK( fdf.books[0].pose.surface == -1 && fdf.books[0].page == 29 && fdf.books[0].bookmark == -1 );
+	CHECK( fdf.Return( 1,true ) );
+	const int clip = fdf.FreeClip();
+	CHECK( fdf.PlaceClip( clip,{1,-.15,-.06,0},Format::Small ) );
+	CHECK( fdf.Place( 3,{1,-.15,-.06,0},clip ) );
+	CHECK( fdf.clips[clip].book == 3 && fdf.books[3].clip == clip );
+	CHECK( !fdf.PlaceClip( clip,{1,.15,-.15,0},Format::Small ) );
+	CHECK( fdf.Return( 3 ) && fdf.clips[clip].book == -1 );
+	CHECK( !fdf.CanPlace( 0,{1,0,0,std::numeric_limits<double>::quiet_NaN()} ) );
 	CHECK( !fdf.Page( 0, 0 ) && !fdf.Page( 0, 30 ) );
-	CHECK( fdf.Find( "8" ) == 8 && fdf.Find( "missing" ) == -1 );
+	CHECK( fdf.Find( "3" ) == 3 && fdf.Find( "missing" ) == -1 );
 	CHECK_NEAR( Width( Format::Small ), .1524, 1e-12 );
 	CHECK_NEAR( Height( Format::Large ), .2794, 1e-12 );
-	for (int i = 0; i < 6; i++) CHECK( FooterAction( (i + .5) / 6, .985 ) == i );
-	CHECK( FooterAction( .5, .5 ) == -1 && FooterAction( 1.0, .99 ) == -1 );
 }
 
 static void test_acc3_bfs_rules_and_clock( void )

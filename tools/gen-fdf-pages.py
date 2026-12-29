@@ -10,16 +10,21 @@ sections and source rows for consumers of the textures.
 import argparse
 import json
 import os
+import re
+import random
+import math
 import zipfile
 from collections import defaultdict
+from functools import lru_cache
 from pathlib import Path
 
 import xlrd
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageFilter
 
 
 ROOT = Path(__file__).resolve().parent.parent
 CATALOG = Path(__file__).with_name('fdf-catalog.json')
+LEGACY_CATALOG = Path(__file__).with_name('fdf-legacy-pages.json')
 WORKBOOKS = ROOT / 'Doc/SSV/Checklists'
 MISSION_DATA = ROOT / 'Missions/SSV'
 TEXTURE_SIZE = 1024
@@ -27,12 +32,63 @@ PAPER_WIDTH = {'small': 768, 'large': 791}
 PAPER = (247, 246, 240)
 INK = (25, 26, 25)
 NOTE = (62, 62, 58)
-HEADER_Y = 45
-CONTENT_Y = 132
+HEADER_Y = 102
+CONTENT_Y = 220
 CONTENT_BOTTOM = 930
-LEFT = 90
+LEFT = 105
 RIGHT = 40
 LINE_HEIGHT = 28
+
+
+def printed_title(name):
+    return re.sub(r'^Fork\s+', '', name, flags=re.I)
+
+
+@lru_cache(maxsize=1)
+def orbiter_silhouette():
+    """Orthographic top projection of the shipped orbiter's exterior groups."""
+    names = {'FUSELAGE_WING', 'FUSELAGE_FWD_MID_AFT', 'FUSELAGE_UNDERSIDE','FRCS_POD','WINDOWS',
+             'PLBD_EXTERIOR_RIGHT','PLBD_EXTERIOR_LEFT',
+             'OMS_POD_LEFT', 'OMS_POD_RIGHT', 'OME_LEFT', 'OME_RIGHT', 'BODYFLAP',
+             'LEFT_OUTBOARD_ELEVON', 'LEFT_INBOARD_ELEVON', 'RIGHT_OUTBOARD_ELEVON', 'RIGHT_INBOARD_ELEVON'}
+    projected = []
+    def project(path, groups, transform):
+        lines=path.read_text(encoding='latin-1').splitlines(); label=''
+        for i,line in enumerate(lines):
+            if line.startswith('LABEL '):label=line[6:]
+            elif line.startswith('GEOM ') and label in groups:
+                nv,nt=map(int,line.split()[1:3]);vertices=[transform(*map(float,s.split()[:3])) for s in lines[i+1:i+1+nv]]
+                for t in lines[i+1+nv:i+1+nv+nt]:projected.append([vertices[j] for j in map(int,t.split()[:3])])
+    project(ROOT/'Meshes/SSV/OV/OV.msh',names,lambda x,y,z:(x,-z))
+    # SSME_FPL is an independent mesh in SSV. Use the actual nozzle groups
+    # at SSME_REF and installation angles from OV/ParameterValues.h.
+    for (ox,oy,oz),pitch,yaw in zip(((0,.6651,-12.464),(-1.3462,-1.884044,-13.052518),(1.3462,-1.884044,-13.052518)),(-16,-10,-10),(0,-3.5,3.5)):
+        c,s=math.cos(math.radians(pitch)),math.sin(math.radians(pitch));cy,sy=math.cos(math.radians(yaw)),math.sin(math.radians(yaw))
+        def engine(x,y,z):
+            z=y*s+z*c
+            return ox+x*cy+z*sy,-(oz-x*sy+z*cy)
+        project(ROOT/'Meshes/SSV/OV/SSME_FPL.msh',{'NOZZLE'},engine)
+    x0 = min(p[0] for t in projected for p in t); x1 = max(p[0] for t in projected for p in t)
+    y0 = min(p[1] for t in projected for p in t); y1 = max(p[1] for t in projected for p in t)
+    scale = 420 / (y1-y0)
+    mask = Image.new('L', (int((x1-x0)*scale)+8, 448), 0)
+    d = ImageDraw.Draw(mask)
+    for t in projected:
+        d.polygon([((x-x0)*scale+4, (y-y0)*scale+4) for x,y in t], fill=255)
+    mask=mask.filter(ImageFilter.MaxFilter(3)).filter(ImageFilter.MinFilter(3))
+    # Heal tiny internal seams between the multiple exterior mesh groups.
+    ImageDraw.floodfill(mask,(0,0),128)
+    mask=mask.point(lambda value:0 if value==128 else 255)
+    return mask.crop(mask.getbbox())
+
+
+def draw_orbiter_mark(image, center, top, size):
+    draw = ImageDraw.Draw(image)
+    draw.polygon([(center,top),(center-size*.60,top+size),(center+size*.60,top+size)], outline=INK,width=4)
+    source = orbiter_silhouette()
+    target_height = int(size*.75)
+    mask = source.resize((int(source.width*target_height/source.height),target_height), Image.Resampling.LANCZOS)
+    image.paste(INK,(int(center-mask.width/2),int(top+size*.15)),mask)
 
 
 def value(row, index):
@@ -177,6 +233,65 @@ def paper_words(row):
         info = info.replace(': press PRO.', '.')
     info = info.replace('Use NAV Deorbit preparation early', 'Refer to Deorbit preparation early')
     info = info.replace('are available in NAV.', 'are available in the FDF.')
+    # Explicit editorial changes for simulator-only commentary; actual OPS,
+    # ITEM, EXEC, PRO, physical AUTO/NAV switch positions remain untouched.
+    translations = {
+        'Review the mission PDF first. AUTO only checks the labeled indication; confirm loads, temperatures, leak status and failure procedures manually.':
+            'Confirm loads, temperatures, leak status and applicable failure procedures.',
+        'For degraded power use Procedures_checklist_RU.pdf and EPS indications.':
+            'For degraded power, refer to appropriate contingency procedures and EPS indications.',
+        'Use the mission PDF and PDRS display; check stow/latches, EE and payload constraints.':
+            'Use PDRS display; check stow/latches, EE and payload constraints.',
+        'Configure orbit systems per mission PDF': 'Configure orbit systems per mission plan',
+        'Perform boiler and hydraulic readiness steps in the mission PDF.': 'Perform boiler and hydraulic readiness steps.',
+        'Use mission PDF and monitor launch sequence.': 'Monitor launch sequence.',
+        'Use mission-specific PDF and I-loads. Confirm planned OMS Assist and launch configuration.':
+            'Confirm planned OMS Assist, I-loads and launch configuration.',
+        'Completes by itself at SRB separation. Backup AUTO SEP at 2:21.': 'Verify SRB separation. Backup AUTO SEP at 2:21.',
+        'DFI is passive in SSV. Nominal STS-1 flight test measurements cannot be reproduced by opening a payload control page.': 'DFI measurements are passive.',
+        'If the doors do not move in SSV, check PL BAY MECH PWR SYS (two) - ON (SSV only, not in the FDF step).':
+            'If doors do not move, verify PL BAY MECH PWR SYS (two) - ON.',
+        'SSV disengages BFS via OUTPUT 5 leaving BACKUP: BFS releases FC buses, PASS GPC 1 FC writes resume. A dedicated F6 BFC DISENGAGE physical switch is not on the F6 mesh (documented limitation).':
+            'Set OUTPUT 5 out of BACKUP; verify BFS releases FC buses and PASS GPC 1 FC writes resume.',
+        'Real experiments have no working electronics in SSV. No RMS or ODS operations are applicable.': 'No RMS or ODS operations applicable.',
+        'The SSU checklist says CSM; the switch positions are PL, SM and GNC.': 'Switch positions: PL, SM and GNC.',
+        'R11L in the FDF; R12L in SSV.': 'Verify panel R12L.',
+        'R11L in the FDF; SSV names this panel R12L.': 'Verify panel R12L.',
+        'A7L in the FDF; SSV names this panel A8 when the ODS is fitted, so items have no panel prefix.': 'Verify A8 with ODS installed.',
+        'A7L in the FDF; SSV names this panel A8 when the ODS is fitted, so the item has no panel prefix.': 'Verify A8 with ODS installed.',
+        'The simplified SSV GPC does not implement these memory configuration, BFS mode or TFL transfer commands. Verify the intended CRT mode/display, then continue.':
+            'Verify the intended CRT mode/display, then continue.',
+        'The generic ORB OPS book is not part of the STS-126 set; the called list is a short SSV version.': '',
+        'The FDF calls KU-BD ANT DEPLOY/ACTIVATION from the generic ORB OPS book, which is not in the STS-126 set. These steps only drive the SSV switches; end state matches the RNDZ book (KU ANT GND, KU MODE COMM, sel GPC, CNTL CMD).':
+            'Verify KU ANT GND, KU MODE COMM, sel GPC, CNTL CMD.',
+        'The generic Deorbit Prep book is not in the STS-126 set (the Flight Plan says GO TO DEORBIT PREP). These are the TIG- milestones named in PI 2-4; the PLBD/Ku lists below drive the SSV switches.':
+            'TIG milestones per PI 2-4. GO TO DEORBIT PREP per Flight Plan.',
+        'Retired diagnostic card. CLOSE or PRO to continue.': '',
+        'Confirm switch position; thermal response of this heater is not modeled.':'Confirm heater switch position.',
+        'GPC/CRT 3/n EXEC uses the desired powered CRT number n (1-4); historical CONFIG 45/46/47 only if implemented and required.':'GPC/CRT 3/n EXEC; n = desired powered CRT (1-4).',
+        'L1 and L2 are not modelled as checklist items in SSV.':'Verify L1 and L2 indications.',
+        'Not modelled as checklist items in SSV: visual check.':'Visual check.',
+        'Nominal automatic vacuum inerting is modeled. Historical R4 vent/fill-drain controls are not modeled.':'Verify nominal automatic vacuum inerting.',
+        'R4 isolation valves are not modeled; verify engine stow and guidance status.':'Verify engine stow and guidance status.',
+        'STS-1 and STS-8 FDF cooling control is not modeled. It is not the A12 heater.':'Historical cooling control is separate from the A12 heater.',
+    }
+    title = translations.get(title, title).replace(' (SSV short version)', '').replace('without modeled faults', 'with no fault indications')
+    info = translations.get(info, info)
+    info = re.sub(r'\bFork\s+', '', info, flags=re.I)
+    info = re.sub(r'\b(?:SSV default)\b', 'Nominal', info, flags=re.I)
+    info = re.sub(r'\b(?:next INFO shows)\b', 'Verify', info, flags=re.I)
+    # These are implementation notes about individual simulated controls,
+    # not flight instructions; any operational clause before them is retained.
+    info = re.sub(r'[^.!?]*(?:not (?:modelled|modeled|checklist items?|a checklist item)(?: as (?:an )?items?)? in SSV|not (?:a )?checklist items? in SSV|not implemented in SSV)[^.!?]*(?:[.!?]|$)', '', info, flags=re.I)
+    info = re.sub(r'\b(?:in|of) SSV(?: v\d+(?:\.\d+)*)?\b', '', info, flags=re.I)
+    info = info.replace('Only switches modelled  are listed; everything else is per the paper list.', '')
+    info = info.replace('SSV also accepts BFS bundle line 0 command.', '')
+    info = info.replace('Do not select early merely to advance the checklist.', 'Select only at the planned mission time.')
+    info = info.replace('do not advance solely to satisfy the checklist.', 'advance only when targeting and guidance are confirmed.')
+    info = info.replace('Real LSS damping and exact AUTO 1-4 trajectories are not simulated/verified.', '')
+    info = info.replace('Historical IUS state transfer itself is not modeled.', '')
+    info = info.replace('ITEM 25 memory XFER is not modeled; BFS software is resident in main memory.', 'Verify BFS software resident in main memory.')
+    info = re.sub(r'\s{2,}', ' ', info).strip()
     return title, info
 
 
@@ -214,15 +329,19 @@ class PageLayout:
         page = None
         y = CONTENT_Y
 
-        def append(text, style, source_row, indent=0, target=None):
+        def append(text, style, source_row, indent=0, target=None, panel=''):
             nonlocal page, y
             font = getattr(self, style)
+            first=True
             for line in self.wrap(text, font, self.width - LEFT - RIGHT - indent):
                 if page is None or y + LINE_HEIGHT > CONTENT_BOTTOM:
                     page = {'title': name, 'lines': [], 'links': [], 'source_rows': []}
                     pages.append(page)
                     y = CONTENT_Y
                 page['lines'].append({'text': line, 'style': style, 'x': LEFT + indent, 'y': y})
+                if first and panel:
+                    page['lines'].append({'text': panel, 'style': 'bold', 'x': LEFT, 'y': y})
+                first=False
                 if source_row is not None and source_row not in page['source_rows']:
                     page['source_rows'].append(source_row)
                 if target is not None:
@@ -237,22 +356,25 @@ class PageLayout:
             idx = row['source_row']
             if row['heading'] and row['heading'] != heading:
                 heading = row['heading']
-                append(heading, 'bold', idx)
+                append(printed_title(heading), 'bold', idx)
             if row['subheading'] and row['subheading'] != subheading:
                 subheading = row['subheading']
-                append(subheading, 'bold', idx)
+                append(printed_title(subheading), 'bold', idx)
             title, info = paper_words(row)
             if row['event']:
                 append(f"{row['event'].replace('_', ' ')} {row['time']} s", 'small', idx)
-            prefix = f"{row['panel']}   " if row['panel'] else ''
-            append(prefix + title, 'normal', idx)
+            panel=row['panel']
+            if panel and self.bold.getlength(panel)>95:
+                append(panel+'  '+printed_title(title),'normal',idx,100)
+            else:
+                append(printed_title(title), 'normal', idx, 100, panel=panel)
             if info:
-                append(info, 'small', idx, 26)
+                append(info, 'small', idx, 112)
             for field, label in (('call', 'SEE'), ('fail', 'IF CONTINGENCY: SEE')):
                 target = row[field]
                 if target:
                     destination = '/'.join(routes[target])
-                    append(f'{label} {destination} - {target}', 'bold', idx, 26, target)
+                    append(f'{label} {destination} - {printed_title(target)}', 'bold', idx, 112, target)
             y += 14
         return pages
 
@@ -261,7 +383,7 @@ class PageLayout:
         page = None
         y = CONTENT_Y
         for section in sections:
-            lines = self.wrap(section['group'], self.normal, self.width - LEFT - RIGHT - 60)
+            lines = self.wrap(printed_title(section['group']), self.normal, self.width - LEFT - RIGHT - 60)
             height = len(lines) * LINE_HEIGHT + 10
             if page is None or y + height > CONTENT_BOTTOM:
                 page = {'title': 'Contents', 'lines': [], 'links': [], 'source_rows': []}
@@ -282,18 +404,33 @@ class PageLayout:
         image = Image.new('RGB', (TEXTURE_SIZE, TEXTURE_SIZE), PAPER)
         draw = ImageDraw.Draw(image)
         if page['title'] == 'Cover':
-            draw.text((LEFT, 125), 'SPACE SHUTTLE', font=self.title, fill=INK)
-            draw.text((LEFT, 166), 'FLIGHT DATA FILE', font=self.title, fill=INK)
-            y = 340
-            for line in self.wrap(book['title'].upper(), self.title, self.width - LEFT - RIGHT):
-                draw.text((LEFT, y), line, font=self.title, fill=INK)
+            colors = {'ASC': (220,204,163), 'POST': (211,155,141), 'ORB': (211,155,141), 'ENT': (211,155,141)}
+            image.paste(colors.get(book['id'], (232,229,210)), (0,0,self.width,1024))
+            draw.rectangle((LEFT,98,self.width-RIGHT,912),outline=INK,width=2)
+            center=(LEFT+self.width-RIGHT)//2
+            draw.text((center,134), 'NATIONAL SPACE TRANSPORTATION SYSTEM', font=self.small, fill=INK,anchor='ma')
+            draw.text((center,174), 'FLIGHT DATA FILE', font=self.title, fill=INK,anchor='ma')
+            draw_orbiter_mark(image,center,244,240)
+            y = 520
+            cover_title = 'ORBIT OPS\nCHECKLIST' if book['id']=='ORB' else book['title'].upper()
+            for line in self.wrap(cover_title, self.title, self.width - LEFT - RIGHT):
+                draw.text((center, y), line, font=self.title, fill=INK,anchor='ma')
                 y += 40
-            draw.text((LEFT, y + 45), mission, font=self.bold, fill=INK)
-            draw.text((LEFT, 865), 'SSV SIMULATION EDITION', font=self.small, fill=NOTE)
+            draw.text((center, y + 45), mission, font=self.bold, fill=INK,anchor='ma')
+            draw.text((center, 865), 'SSV SIMULATION EDITION', font=self.small, fill=NOTE,anchor='ma')
+            spine=Image.new('RGBA',(620,26),(0,0,0,0));ImageDraw.Draw(spine).text((310,13),f'{book["id"]} C/L  •  {mission}',font=self.small,fill=INK,anchor='mm')
+            spine=spine.rotate(90,expand=True);image.paste(spine,(77,(1024-spine.height)//2),spine)
             return image
-        for index, line in enumerate(self.wrap(page['title'].upper(), self.title, self.width - LEFT - RIGHT)):
-            draw.text((LEFT, HEADER_Y + 32 * index), line, font=self.title, fill=INK)
-        draw.line((LEFT, 116, self.width - RIGHT, 116), fill=NOTE, width=2)
+        heading_lines = self.wrap(printed_title(page['title']).upper(), self.title, self.width - LEFT - RIGHT)
+        heading_font = self.title if len(heading_lines) <= 2 else self.bold
+        heading_lines = self.wrap(printed_title(page['title']).upper(), heading_font, self.width - LEFT - RIGHT)
+        for index, line in enumerate(heading_lines):
+            draw.text((LEFT, HEADER_Y + 26 * index), line, font=heading_font, fill=INK)
+        draw.line((LEFT, 166, self.width - RIGHT, 166), fill=NOTE, width=2)
+        if page['title'] != 'Contents':
+            draw.text((LEFT,181),'PANEL',font=self.small,fill=INK)
+            draw.text((LEFT+100,181),'PROCEDURE',font=self.small,fill=INK)
+            draw.line((LEFT,209,self.width-RIGHT,209),fill=NOTE,width=1)
         for line in page['lines']:
             font = getattr(self, line['style'])
             color = NOTE if line['style'] == 'small' else INK
@@ -301,11 +438,6 @@ class PageLayout:
         draw.line((LEFT, 948, self.width - RIGHT, 948), fill=NOTE, width=1)
         draw.text((LEFT, 961), f'{book["id"]}/{mission}', font=self.small, fill=INK)
         draw.text((self.width - RIGHT, 961), str(page['number']), font=self.small, anchor='ra', fill=INK)
-        # Simulator navigation printed in the page footer. The flight text
-        # above remains independent of the Checklist MFD interface.
-        for index, label in enumerate(('PREV', 'TOC', 'SET', 'MARK', 'MOVE', 'NEXT')):
-            x = (index + .5) * self.width / 6
-            draw.text((x, 992), label, font=self.small, anchor='ma', fill=INK)
         return image
 
 
@@ -314,6 +446,7 @@ def build_mission(path, catalogue, fonts, output=None, preview=False):
     features = mission_features(path)
     routes = route_procedures(procedures, catalogue, features)
     mission = path.stem
+    legacy = json.loads(LEGACY_CATALOG.read_text(encoding='utf-8')).get(mission,{})
     books = []
     group_index = defaultdict(list)
     for definition in catalogue['books']:
@@ -336,8 +469,17 @@ def build_mission(path, catalogue, fonts, output=None, preview=False):
         for number, page in enumerate(pages):
             page['number'] = number
             page['asset'] = f'{definition["id"]}/{number:04d}.dds'
+        tabs = [{'label': 'CONT', 'page': 1}]
+        for index in range(3):
+            section = sections[min(len(sections)-1, index*len(sections)//3)]
+            label = printed_title(section['group']).upper().split()[0][:5]
+            tabs.append({'label': label, 'page': section['page']})
+        legacy_map=[]
+        for title, row in legacy.get(definition['id'],[]):
+            matches=[p for p in pages if p['title']==title]
+            legacy_map.append(next((p['number'] for p in matches if row in p['source_rows']),matches[0]['number'] if matches else 1))
         books.append({'id': definition['id'], 'title': definition['title'], 'format': definition['format'],
-                      'uv': [0, 0, layout.width / TEXTURE_SIZE, 1], 'sections': sections, 'pages': pages})
+                      'uv': [0, 0, 1, 1], 'tabs': tabs, 'legacy':legacy_map,'sections': sections, 'pages': pages})
 
     for book in books:
         for page in book['pages']:
@@ -349,7 +491,7 @@ def build_mission(path, catalogue, fonts, output=None, preview=False):
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 layout = PageLayout(book, fonts)
                 image = layout.image(page, book, mission)
-                image.save(destination, format='DDS', pixel_format='DXT1')
+                image.crop((0,0,layout.width,TEXTURE_SIZE)).resize((1024,1024),Image.Resampling.LANCZOS).save(destination, format='DDS', pixel_format='DXT1')
                 if preview and page['number'] in (0, 1, 2):
                     image.crop((0, 0, layout.width, TEXTURE_SIZE)).save(destination.with_suffix('.png'))
     result = {'schema': 1, 'mission': mission, 'books': books,
@@ -360,7 +502,7 @@ def build_mission(path, catalogue, fonts, output=None, preview=False):
         compact = {'schema': 1, 'mission': mission, 'books': []}
         for book in books:
             compact['books'].append({'id': book['id'], 'format': book['format'], 'title': book['title'],
-                                     'uv': book['uv'], 'spine': f'{book["id"]}/spine.dds',
+                                     'uv': book['uv'], 'spine': f'{book["id"]}/spine.dds', 'tabs':book['tabs'], 'legacy':book['legacy'],
                                      'pages': [{'asset': p['asset'], 'links': p['links']} for p in book['pages']]})
             spine = Image.new('RGB', (1024, 1024), PAPER)
             draw = ImageDraw.Draw(spine)
@@ -370,6 +512,10 @@ def build_mission(path, catalogue, fonts, output=None, preview=False):
             lines = PageLayout(book, fonts).wrap(book['title'], regular, 950)
             for index, line in enumerate(lines):
                 draw.text((512, 150 + 46 * index), line, font=regular, anchor='ma', fill=INK)
+            for index,tab in enumerate(book['tabs']):
+                x=index*256
+                draw.rectangle((x,160,x+255,512),fill=((173,191,167),(163,187,190),(216,192,145),(180,193,154))[index])
+                draw.text((x+128,336),tab['label'],font=ImageFont.truetype(str(fonts/'arialbd.ttf'),48),anchor='mm',fill=INK)
             spine.save(output / mission / book['id'] / 'spine.dds', format='DDS', pixel_format='DXT1')
         (output / mission / 'runtime.json').write_text(json.dumps(compact, separators=(',', ':')), encoding='utf-8')
     return result
@@ -401,8 +547,20 @@ def main():
         args.package.parent.mkdir(parents=True, exist_ok=True)
         placeholders = ROOT / 'Textures/SSV/FDF'
         placeholders.mkdir(parents=True, exist_ok=True)
-        for name in ('blank.dds', 'turn.dds'):
+        for name in ('blank.dds', 'turn.dds', 'labels_blank.dds'):
             Image.new('RGB', (16,16), PAPER).save(placeholders/name,format='DDS',pixel_format='DXT1')
+        rng=random.Random(31); fabric=Image.new('RGB',(512,512)); pixels=fabric.load()
+        for y in range(512):
+            for x in range(512):
+                weave=(3 if x%4<2 else -3)+(3 if y%4<2 else -3)+rng.randint(-4,4)
+                pixels[x,y]=(177+weave,169+weave,148+weave)
+        fabric.save(placeholders/'fabric.dds',pixel_format='DXT1')
+        for identifier in ('C4F','C4A','R3F','R3A'):
+            badge=Image.new('RGB',(512,256),(209,204,186)); draw=ImageDraw.Draw(badge)
+            draw.rectangle((15,15,497,241),outline=(125,119,105),width=4)
+            draw.text((256,100),identifier,font=ImageFont.truetype(str(args.fonts/'arialbd.ttf'),78),anchor='mm',fill=INK)
+            draw.text((256,181),'FDF',font=ImageFont.truetype(str(args.fonts/'arialbd.ttf'),35),anchor='mm',fill=INK)
+            badge.save(placeholders/(identifier+'.dds'),pixel_format='DXT1')
         with zipfile.ZipFile(args.package, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
             for path in paths:
                 mission_dir = args.output / path.stem

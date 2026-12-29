@@ -1669,7 +1669,6 @@ void Atlantis::clbkPreStep( double simt, double simdt, double mjd )
 
 	try
 	{
-		if (pFdfBooks) pFdfBooks->Step( oapiGetSysStep() );
 		StepProfiler* profile = (options->StepProfile() && options->FlightDataLog()) ? &stepProfiler : nullptr;
 		StepProfiler::Scope frameTiming( profile, "Atlantis", "pre", simt );
 		if (profile)
@@ -1684,6 +1683,11 @@ void Atlantis::clbkPreStep( double simt, double simdt, double mjd )
 			}
 		}
 		else stepProfiler.ResetFrame();
+		if (pFdfBooks)
+		{
+			StepProfiler::Scope fdfTiming( profile, "FDF", "pre", simt );
+			pFdfBooks->Step( oapiGetSysStep() );
+		}
 		if (firstStep) {
 			// Reconcile once on startup after Orbiter applied scenario BEGIN_MFD (some scenarios only set MODE CRT on 1-2 slots).
 			// Never force MFD modes continuously: afterwards the crew/plugins may freely open Checklist MFD, FDO, Settings or built-in MFDs.

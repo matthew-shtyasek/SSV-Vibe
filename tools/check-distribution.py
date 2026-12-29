@@ -14,15 +14,13 @@ def fdf_assets(root):
     if not layout_path.is_file():
         return {}, {}
     layout = json.loads(layout_path.read_text(encoding='utf-8'))
-    static = ['Config/SSV/FDF/layout.json', 'Meshes/SSV/FDF/containers.msh',
-              'Textures/SSV/FDF/blank.dds', 'Textures/SSV/FDF/turn.dds',
+    static = ['Config/SSV/FDF/layout.json', 'Config/SSV/FDF/clearance.json', 'Meshes/SSV/FDF/clamp.msh',
+              'Textures/SSV/FDF/blank.dds', 'Textures/SSV/FDF/labels_blank.dds', 'Textures/SSV/FDF/fabric.dds',
               'Sound/_CustomVesselsSounds/SSV/FDF_page.wav', 'Sound/_CustomVesselsSounds/SSV/FDF_clip.wav']
-    for mount in layout['mounts']:
-        static += [f'Meshes/SSV/FDF/clip_{mount["id"]}.msh', f'Meshes/SSV/FDF/book_{mount["id"]}_small.msh']
-        if mount['format'] == 'large':
-            static.append(f'Meshes/SSV/FDF/book_{mount["id"]}_large.msh')
+    for fmt in ('small','large'):
+        static += [f'Meshes/SSV/FDF/{variant}_{fmt}.msh' for variant in ('open','closed','leaf','bookmark')]
     for container in layout['containers']:
-        static += [f'Meshes/SSV/FDF/store_{container["id"]}_{i}.msh' for i in range(container['count'])]
+        static += [f'Meshes/SSV/FDF/{container["id"]}.msh', f'Textures/SSV/FDF/{container["id"]}.dds']
     expected_static = {path: hashlib.sha256((root / path).read_bytes()).digest() for path in static}
     expected_pages = {}
     with zipfile.ZipFile(root / 'tools/fdf-pages.zip') as archive:
@@ -42,6 +40,8 @@ def fdf_assets(root):
                 raise ValueError(f'Duplicate physical FDF books in {mission}')
             for book in data['books']:
                 required.add(f'{mission}/{book["spine"]}')
+                if len(book['tabs']) != 4 or any(not 1 <= tab['page'] < len(book['pages']) for tab in book['tabs']):
+                    raise ValueError(f'Invalid divider references in {mission}')
                 for page in book['pages']:
                     required.add(f'{mission}/{page["asset"]}')
                     for link in page['links']:

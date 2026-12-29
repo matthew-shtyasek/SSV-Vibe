@@ -84,9 +84,7 @@ def main():
     d.rectangle((145, 127, 945, 1207), outline=INK, width=3)
     d.text((545, 180), 'NATIONAL SPACE TRANSPORTATION SYSTEM', font=font(27, True), fill=INK, anchor='ma')
     d.text((545, 235), 'FLIGHT DATA FILE', font=font(38, True), fill=INK, anchor='ma')
-    # Original schematic insignia inspired by period document covers.
-    d.polygon([(545,345),(395,610),(695,610)], outline=INK, width=7)
-    d.polygon([(545,395),(520,479),(520,529),(480,570),(610,570),(570,529),(570,479)], fill=INK)
+    fdf.draw_orbiter_mark(book,545,345,265)
     d.text((545, 695), 'ORBIT OPS', font=font(68, True), fill=INK, anchor='ma')
     d.text((545, 780), 'CHECKLIST', font=font(56, True), fill=INK, anchor='ma')
     d.text((545, 920), 'STS-31', font=font(54, True), fill=INK, anchor='ma')

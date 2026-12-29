@@ -20,6 +20,7 @@ HOLES = [(-W/2+.011,y) for y in (-.072,0,.072)]
 RADIUS = .0028
 THICKNESS = .0046  # 13 procedural leaves plus card dividers and covers
 TEXTURES = ['cover','contents','orb','sys','eps','labels','fabric','pocket_label']
+TEXTURE_PREFIX = 'FDF2'
 spec=importlib.util.spec_from_file_location('previous',Path(__file__).with_name('gen-fdf-vc.py'))
 vc=importlib.util.module_from_spec(spec);spec.loader.exec_module(vc)
 
@@ -171,11 +172,11 @@ def panel_polygon(name,verts,material,uv):
     return o
 
 
-def pocket(mats):
+def pocket(mats,w=.2921,h=.2413,identifier='C4A'):
     # C4A (not the MS seat bag) is permanently mounted, with an upright
     # rectangular opening: SFOM fig. 3.2-2, 11.5 x 9.5 x 3 in.
     # Surface finish and exact fasteners are [E].
-    w,h=.2921,.2413;depth=.0762
+    depth=.0762
     objs=[vc.box('fixed_backboard',(0,0,.004),(w,h,.008),mats['back'],.002)]
     front=cloth_panel('structured_front_wall',w-.006,h-.008,mats['fabric']);objs.append(front)
     for sign in (-1,1):
@@ -186,14 +187,14 @@ def pocket(mats):
     objs.append(panel_polygon('closed_locker_bottom',[(-w/2,-h/2,.008),(-w/2,-h/2,.068),(w/2,-h/2,.068),(w/2,-h/2,.008)],mats['back'],lambda v:(v.x/w+.5,v.z/depth)))
     objs.append(tube('upper_front_lip',[(-w/2,h/2,.070),(w/2,h/2,.070)],.0027,mats['thread'],res=3))
     objs.append(tube('upper_rear_lip',[(-w/2,h/2,.008),(w/2,h/2,.008)],.0025,mats['thread'],res=2))
-    for i in range(54):
-        x=-.135+i*.005
+    for i in range(int((w-.022)/.005)):
+        x=-w/2+.011+i*.005
         objs.append(tube(f'edge_stitch_{i}',[(x,h/2-.007,.071),(x+.0029,h/2-.007,.071)],.0004,mats['thread'],res=1))
-    for x in (-.108,.108):
+    for x in (-w*.37,w*.37):
         objs.append(vc.box('mount_flange',(x,-.055,-.002),(.030,.100,.014),mats['metal'],.0015))
         for y in (-.09,-.02):
             bpy.ops.mesh.primitive_uv_sphere_add(segments=16,ring_count=8,radius=.004,location=(x,y,.013));s=bpy.context.object;s.name='mount_fastener';s.scale.z=.35;s.data.materials.append(mats['metal']);objs.append(s)
-    objs.append(mesh('C4A_identification',[(-.037,-.046,.075),(.037,-.046,.075),(.037,-.013,.075),(-.037,-.013,.075)],[(0,1,2,3)],mats['pocket_label'],lambda v:(v.x/.074+.5,(v.y+.046)/.033)))
+    objs.append(mesh(identifier+'_identification',[(-.037,-.046,.075),(.037,-.046,.075),(.037,-.013,.075),(-.037,-.013,.075)],[(0,1,2,3)],mats['pocket_label'],lambda v:(v.x/.074+.5,(v.y+.046)/.033)))
     return objs
 
 
@@ -241,7 +242,7 @@ def export(name,objects):
     lines += [f'MATERIALS {len(materials)}']+[m.name for m in materials]
     for m in materials:
         rgb=' '.join(f'{q:.6f}' for q in m.diffuse_color[:3]);lines += [f'MATERIAL {m.name}',f'{rgb} 1',f'{rgb} 1','0.18 0.18 0.18 1 32','0 0 0 1']
-    lines += [f'TEXTURES {len(TEXTURES)}']+[f'FDF2\\{x}.dds' for x in TEXTURES]
+    lines += [f'TEXTURES {len(TEXTURES)}']+[f'{TEXTURE_PREFIX}\\{x}.dds' for x in TEXTURES]
     (MESHES/(name+'.msh')).write_text('\n'.join(lines)+'\n',encoding='ascii')
     return {'groups':len(groups),'vertices':sum(len(g[3]) for g in groups),'triangles':sum(len(g[4]) for g in groups)}
 

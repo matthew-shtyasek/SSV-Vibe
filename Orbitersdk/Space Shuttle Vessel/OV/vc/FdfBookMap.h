@@ -1,66 +1,137 @@
 /****************************************************************************
   This file is part of Space Shuttle Vessel
-  Independent physical Flight Data File instance and place state.
+  Physical FDF instance, portable clamp and continuous surface placement state.
   Space Shuttle Vessel is free software under GPL version 2 or later.
   **************************************************************************/
 #ifndef _FDFBOOKMAP_H_
 #define _FDFBOOKMAP_H_
 #include <algorithm>
+#include <cmath>
 #include <string>
 #include <vector>
 
 namespace fdfbook
 {
 	enum class Format { Small, Large };
+	inline double Width( Format format ) { return format == Format::Small ? .1524 : .2159; }
+	inline double Height( Format format ) { return format == Format::Small ? .2032 : .2794; }
+	struct Pose
+	{
+		int surface = -1;
+		double x = 0, y = 0, angle = 0;
+	};
 	struct Instance
 	{
 		std::string id;
 		Format format;
 		int pageCount;
-		int page = 1;
-		int bookmark = -1;
-		int mount = -1;
+		int page = 1, bookmark = -1, clip = -1;
+		Pose pose;
+		bool open = false;
 	};
-	inline bool Compatible( Format book, Format maximum )
+	struct Clip { Pose pose; Format format = Format::Small; int book = -1; };
+	struct Footprint
 	{
-		return book == Format::Small || maximum == Format::Large;
+		double x, y, angle, halfWidth, halfHeight;
+	};
+	struct Surface { Format maximum; double width, height; std::vector<Footprint> blocked; };
+	inline Footprint Bounds( const Pose& pose, Format format, bool book )
+	{
+		const double shift = book ? .017 : Height( format ) * .5 + .012;
+		return {pose.x - shift * std::sin( pose.angle ), pose.y + shift * std::cos( pose.angle ), pose.angle,
+			book ? Width( format ) * .5 + .015 : .031, book ? Height( format ) * .5 + .026 : .028};
 	}
-	// Placement is the sole source of mount occupancy: a document has exactly
-	// one location and a mount never silently evicts another document.
+	inline double Projection( const Footprint& box, double axis )
+	{
+		return box.halfWidth * std::abs( std::cos( axis - box.angle ) ) + box.halfHeight * std::abs( std::sin( axis - box.angle ) );
+	}
+	inline bool Intersects( const Footprint& a, const Footprint& b )
+	{
+		constexpr double halfPi = 1.5707963267948966;
+		for (double axis : {a.angle, a.angle + halfPi, b.angle, b.angle + halfPi})
+		{
+			const double distance = std::abs( (a.x - b.x) * std::cos( axis ) + (a.y - b.y) * std::sin( axis ) );
+			if (distance >= Projection( a, axis ) + Projection( b, axis )) return false;
+		}
+		return true;
+	}
 	class State
 	{
 		public:
 			std::vector<Instance> books;
-			std::vector<Format> mounts;
-
-			int Occupant( int mount ) const
-			{
-				if (mount < 0 || mount >= static_cast<int>(mounts.size())) return -1;
-				for (size_t i = 0; i < books.size(); i++) if (books[i].mount == mount) return static_cast<int>(i);
-				return -1;
-			}
+			std::vector<Surface> surfaces;
+			std::vector<Clip> clips;
+			bool ValidBook( int book ) const { return book >= 0 && book < static_cast<int>(books.size()); }
+			bool ValidClip( int clip ) const { return clip >= 0 && clip < static_cast<int>(clips.size()); }
 			int Find( const std::string& id ) const
 			{
 				for (size_t i = 0; i < books.size(); i++) if (books[i].id == id) return static_cast<int>(i);
 				return -1;
 			}
-			bool ValidBook( int book ) const { return book >= 0 && book < static_cast<int>(books.size()); }
-			bool CanPlace( int book, int mount ) const
+			int FreeClip() const
 			{
-				if (!ValidBook( book ) || mount < 0 || mount >= static_cast<int>(mounts.size())) return false;
-				const int occupant = Occupant( mount );
-				return (occupant < 0 || occupant == book) && Compatible( books[book].format, mounts[mount] );
+				for (size_t i = 0; i < clips.size(); i++) if (clips[i].pose.surface < 0 && clips[i].book < 0) return static_cast<int>(i);
+				return -1;
 			}
-			bool Place( int book, int mount )
+			bool Fits( const Pose& pose, Format format, bool book, int ignoreClip = -1, int secondIgnore = -1 ) const
 			{
-				if (!CanPlace( book, mount )) return false;
-				books[book].mount = mount;
+				if (pose.surface < 0 || pose.surface >= static_cast<int>(surfaces.size()) || !std::isfinite( pose.x ) || !std::isfinite( pose.y ) || !std::isfinite( pose.angle )) return false;
+				const Surface& surface = surfaces[pose.surface];
+				if (book && format == Format::Large && surface.maximum == Format::Small) return false;
+				const Footprint bounds = Bounds( pose, format, book );
+				if (std::abs( bounds.x ) + Projection( bounds, 0 ) > surface.width * .5 || std::abs( bounds.y ) + Projection( bounds, 1.5707963267948966 ) > surface.height * .5) return false;
+				for (const auto& obstacle : surface.blocked) if (Intersects( bounds,obstacle )) return false;
+				for (size_t i = 0; i < clips.size(); i++)
+				{
+					const auto& clip = clips[i];
+					if (static_cast<int>(i) != ignoreClip && static_cast<int>(i) != secondIgnore && clip.pose.surface == pose.surface && Intersects( bounds, Bounds( clip.pose, clip.format, clip.book >= 0 ) )) return false;
+				}
 				return true;
 			}
-			bool Close( int book )
+			bool CanPlace( int book, const Pose& pose, int clip = -1 ) const
 			{
-				if (!ValidBook( book ) || books[book].mount < 0) return false;
-				books[book].mount = -1;
+				if (!ValidBook( book )) return false;
+				const int own = books[book].clip;
+				if (clip < 0) clip = own >= 0 ? own : FreeClip();
+				if (!ValidClip( clip ) || (clips[clip].book >= 0 && clips[clip].book != book)) return false;
+				return Fits( pose, books[book].format, true, clip, own );
+			}
+			bool Place( int book, Pose pose, int clip = -1 )
+			{
+				if (!CanPlace( book, pose, clip )) return false;
+				Instance& instance = books[book];
+				if (clip < 0) clip = instance.clip >= 0 ? instance.clip : FreeClip();
+				if (instance.clip >= 0 && instance.clip != clip) clips[instance.clip] = {};
+				pose.angle = std::remainder( pose.angle, 6.283185307179586 );
+				const bool first = instance.pose.surface < 0;
+				instance.pose = pose;
+				instance.clip = clip;
+				if (first) instance.open = true;
+				clips[clip] = {pose, instance.format, book};
+				return true;
+			}
+			bool Return( int book, bool leaveClip = false )
+			{
+				if (!ValidBook( book ) || books[book].clip < 0) return false;
+				Instance& instance = books[book];
+				if (leaveClip) clips[instance.clip].book = -1;
+				else clips[instance.clip] = {};
+				instance.clip = -1;
+				instance.pose = {};
+				instance.open = false;
+				return true;
+			}
+			bool PlaceClip( int clip, Pose pose, Format format )
+			{
+				if (!ValidClip( clip ) || clips[clip].book >= 0 || !Fits( pose, format, false, clip )) return false;
+				pose.angle = std::remainder( pose.angle, 6.283185307179586 );
+				clips[clip] = {pose, format, -1};
+				return true;
+			}
+			bool ReturnClip( int clip )
+			{
+				if (!ValidClip( clip ) || clips[clip].book >= 0 || clips[clip].pose.surface < 0) return false;
+				clips[clip] = {};
 				return true;
 			}
 			bool Page( int book, int page )
@@ -75,22 +146,18 @@ namespace fdfbook
 				books[book].bookmark = books[book].page;
 				return true;
 			}
-			bool Restore( int book, int mount, int page, int bookmark )
+			bool Restore( int book, Pose pose, int page, int bookmark, bool open, int clip = -1 )
 			{
 				if (!ValidBook( book )) return false;
 				Instance& instance = books[book];
+				Return( book );
 				instance.page = std::clamp( page, 1, instance.pageCount - 1 );
 				instance.bookmark = (bookmark >= 1 && bookmark < instance.pageCount) ? bookmark : -1;
-				instance.mount = -1;
-				return mount < 0 || Place( book, mount );
+				if (pose.surface < 0) return true;
+				if (!Place( book, pose, clip )) return false;
+				instance.open = open;
+				return true;
 			}
 	};
-	inline double Width( Format format ) { return format == Format::Small ? .1524 : .2159; }
-	inline double Height( Format format ) { return format == Format::Small ? .2032 : .2794; }
-	inline int FooterAction( double x, double y )
-	{
-		if (x < 0 || x >= 1 || y < .965 || y > 1) return -1;
-		return static_cast<int>(x * 6);
-	}
 }
 #endif

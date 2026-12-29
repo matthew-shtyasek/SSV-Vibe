@@ -31,11 +31,11 @@ try
 	Step 'gen-code-reference.py --check (descriptions of the files, to read)' { python tools/gen-code-reference.py --check | Select-Object -Last 1 }
 	if ($Tests)
 	{
-		$args = @('-SdkInclude', $SdkInclude, '-Workers', $Workers)
-		if ($Sequential) { $args += '-Sequential' }
-		if ($Clean) { $args += '-Clean' }
-		if ($Asan) { $args += '-Asan' }
-		Step 'run_tests.ps1 (math and harness)' { & (Join-Path $root 'Orbitersdk\Space Shuttle Vessel\tests\run_tests.ps1') @args; if (-not $?) { $global:LASTEXITCODE = 1 } }
+		$testArgs = @{ SdkInclude = $SdkInclude; Workers = $Workers; Sequential = $Sequential; Clean = $Clean; Asan = $Asan }
+		Step 'run_tests.ps1 (math and harness)' {
+			try { & (Join-Path $root 'Orbitersdk\Space Shuttle Vessel\tests\run_tests.ps1') @testArgs; if (-not $?) { $global:LASTEXITCODE = 1 } }
+			catch { Write-Host $_; $global:LASTEXITCODE = 1 }
+		}
 	}
 }
 finally

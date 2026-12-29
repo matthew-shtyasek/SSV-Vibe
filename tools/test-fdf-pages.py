@@ -27,9 +27,15 @@ class PaperFdfTests(unittest.TestCase):
                 books = {book['id']: book for book in result['books']}
                 for book in books.values():
                     layout = FDF.PageLayout(book, FONTS)
+                    self.assertEqual(len(book['tabs']),4)
+                    self.assertTrue(all(1 <= tab['page'] < len(book['pages']) for tab in book['tabs']))
+                    self.assertTrue(all(0 <= page < len(book['pages']) for page in book['legacy']))
+                    self.assertGreater(len(book['legacy']),1)
                     for number, page in enumerate(book['pages']):
                         self.assertEqual(page['number'], number)
                         for line in page['lines']:
+                            self.assertNotIn('FORK ',line['text'].upper())
+                            self.assertNotIn('AUTO ONLY CHECKS',line['text'].upper())
                             font = getattr(layout, line['style'])
                             self.assertLessEqual(line['x'] + font.getlength(line['text']), layout.width - FDF.RIGHT + 1)
                             self.assertLessEqual(line['y'] + FDF.LINE_HEIGHT, FDF.CONTENT_BOTTOM)

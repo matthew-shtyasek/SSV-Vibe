@@ -30,7 +30,10 @@
     "Doc/SSV/STS-126_checklist_RU.pdf",
     "Doc/SSV/README_RU.md",
     "Doc/SSV/ChecklistMFD_RU.md",
-    "Doc/SSV/FDF_Research_RU.md"
+    "Doc/SSV/FDF_Research_RU.md",
+    "Doc/SSV/FDF_UserGuide_RU.md",
+    "Doc/SSV/FDF_Dev6_Acceptance_RU.md",
+    "Doc/SSV/FDF_Dev6_Acceptance_RU.pdf"
   ],
   "checklist_resources": [
     "Doc/SSV/Checklists/LICENSE.txt",

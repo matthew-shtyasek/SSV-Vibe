@@ -237,8 +237,11 @@ def main():
             groups, textures = parse_mesh(path)
             check_mesh(path, groups, textures, textures_index)
             stats['meshes'] += 1
-            if filename.startswith('book_') and (len(groups) < 4 or groups[2]['label'].split('.')[0] != 'page_base' or groups[3]['label'].split('.')[0] != 'page_leaf'):
-                errors.append(filename + ': unexpectedly ordered book page geometry')
+            if filename.startswith(('open_', 'closed_', 'leaf_')):
+                labels = {group['label'].split('.')[0] for group in groups}
+                required = {'visible_procedure_leaf'} if filename.startswith('open_') else {'title_cover'} if filename.startswith('closed_') else set()
+                if not required.issubset(labels) or (filename.startswith('leaf_') and len(groups) != 2):
+                    errors.append(filename + ': missing physical page geometry')
     check_scenarios()
     check_cabin_lighting()
     for w in warnings:
