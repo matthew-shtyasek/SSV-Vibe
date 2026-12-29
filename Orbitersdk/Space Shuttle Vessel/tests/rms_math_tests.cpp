@@ -29,6 +29,7 @@ static char g_debugstring[1024];
 #include "../OV/EPSModel.h"
 #include "../OV/DisplayPower.h"
 #include "../OV/vc/TalkbackSegments.h"
+#include "../OV/dps/BfsRules.h"
 #include "../OV/EPSItems.h"
 #include "../OV/EPSNoise.h"
 #include "../OV/RMSMotors.h"
@@ -6365,6 +6366,35 @@ static void test_mdu_core( void )
 
 
 // INV PWR talkback orientation (USA005437 Fig. 4-16: ON upper half, OFF lower half) and pure MDU auto-port selection.
+// BFS pure rules: resident MM set, BFS TIME UPDATES parsing and independent clock fields/formatting.
+static void test_acc3_bfs_rules_and_clock( void )
+{
+	using namespace bfsclk;
+	CHECK( IsBfsMajorMode( 0 ) && IsBfsMajorMode( 101 ) && IsBfsMajorMode( 106 ) && IsBfsMajorMode( 301 ) && IsBfsMajorMode( 305 ) && IsBfsMajorMode( 601 ) && IsBfsMajorMode( 603 ) );
+	CHECK( !IsBfsMajorMode( 1 ) && !IsBfsMajorMode( 100 ) && !IsBfsMajorMode( 107 ) && !IsBfsMajorMode( 201 ) && !IsBfsMajorMode( 202 ) && !IsBfsMajorMode( 401 ) );
+
+	CHECK( IsBfsGncPage( 0 ) && IsBfsGncPage( 2 ) && IsBfsGncPage( 6 ) && IsBfsGncPage( 18 ) && IsBfsGncPage( 19 ) && IsBfsGncPage( 51 ) && IsBfsGncPage( 55 ) && IsBfsGncPage( 99 ) );
+	CHECK( !IsBfsGncPage( 20 ) && !IsBfsGncPage( 78 ) );// SM/pass specialist pages handled by IDP SM routing or base-page fallback, not GNC page filter
+
+	double sec = -1.0;
+	CHECK( ParseBfsTimeSeconds( "120/08:30:00", sec ) && sec == (120.0 * 86400.0 + 8.0 * 3600.0 + 30.0 * 60.0) );
+	CHECK( ParseBfsTimeSeconds( "01:02:03.5", sec ) && sec > 3723.49 && sec < 3723.51 );
+	CHECK( ParseBfsTimeSeconds( "3661", sec ) && sec == 3661.0 );
+	CHECK( ParseBfsTimeSeconds( "12.25", sec ) && sec == 12.25 );
+	CHECK( !ParseBfsTimeSeconds( "", sec ) && !ParseBfsTimeSeconds( "abc", sec ) && !ParseBfsTimeSeconds( "-5", sec ) );
+	CHECK( !ParseBfsTimeSeconds( "12:99:00", sec ) && !ParseBfsTimeSeconds( "12:00:60", sec ) && !ParseBfsTimeSeconds( "120/25:00:00", sec ) );
+	CHECK( !ParseBfsTimeSeconds( "12:30", sec ) && !ParseBfsTimeSeconds( "10 extra", sec ) && !ParseBfsTimeSeconds( ".5", sec ) );
+
+	unsigned short d = 9, h = 9, m = 9, s = 9;
+	BfsClockFields( 120.0 * 86400.0 + 3661.0, d, h, m, s );
+	CHECK( (d == 120) && (h == 1) && (m == 1) && (s == 1) );
+	char buf[16];
+	FormatBfsClock( 120.0 * 86400.0 + 3661.0, buf, sizeof( buf ) );
+	CHECK( strcmp( buf, "120/01:01:01" ) == 0 );
+	FormatBfsClock( -1.0, buf, sizeof( buf ) );
+	CHECK( strcmp( buf, "000/00:00:00" ) == 0 );
+}
+
 static void test_acc3_mdu_auto_port_and_talkback_uv( void )
 {
 	using namespace displaypower;
@@ -6601,6 +6631,7 @@ static const TestCase TESTS[] = {
 		{"mdu_core", test_mdu_core},
 		{"eps_flickering_voltage_drops_the_supply", test_eps_flickering_voltage_drops_the_supply},
 		{"acc3_mdu_auto_port_and_talkback_uv", test_acc3_mdu_auto_port_and_talkback_uv},
+		{"acc3_bfs_rules_and_clock", test_acc3_bfs_rules_and_clock},
 		{"eps_bus_that_sags_at_every_other_step_drops_the_load", test_eps_bus_that_sags_at_every_other_step_drops_the_load},
 };
 

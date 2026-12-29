@@ -98,6 +98,10 @@ namespace dps
 			bool timer2before;
 
 			void OnPaint_GPCMEMORY_PASS( vc::MDU* pMDU ) const;
+			void OnPaint_BFS_MEMORY( vc::MDU* pMDU ) const;
+			bool ItemInput_BFS_MEMORY( int item, const char* Data );
+			double bfsGmtEntry = 0.0, bfsMetEntry = 0.0;
+			bool bfsHasGmtEntry = false, bfsHasMetEntry = false;
 	void OnPaint_DISP6( vc::MDU* pMDU ) const;
 			void OnPaint_SPEC1_PASS( vc::MDU* pMDU ) const;
 			void OnPaint_SPEC2_PASS( vc::MDU* pMDU ) const;

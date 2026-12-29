@@ -126,6 +126,13 @@ private:
 	void BfsPreStep( double simt, double simdt, double mjd );
 	void BfsPostStep( double simt, double simdt, double mjd );
 	void BfsSyncCompoolFromPass( void );
+	void BfsSyncClockFromSource( void );// sync BFS clock from MTU/PASS GMT-MET source (pre-engage tracking / first start only)
+	double bfsClockSec = 0.0;// BFS own clock state [s] (free runs on simdt after engage, never overwritten by PASS when engaged)
+	bool bfsClockSynced = false;
+	int bfsManualMM = -1;// BFS manual pre-engage MM from OPS xxx PRO when BFS is not tracking PASS (-1 = follow PASS)
+	bool bfsOwnIoWindow = false;// true only inside engaged BFS own pFCOS_IO->input() call (own bus replies accepted, PASS broadcasts ignored)
+	uint64_t bfsCompoolSyncCount = 0;// diagnostic: number of passive pre-engage COMPOOL syncs from PASS (must freeze once engaged)
+	uint64_t bfsOwnBusReadCount = 0;// diagnostic: number of bus reply blocks consumed by BFS's own input() polls
 	bool hwSynced = false;
 	unsigned int hwRestarts = 0;// the restarts of the unit that this computer has taken into account
 	unsigned int failsSeen[4] = {0, 0, 0, 0};// the failures of each unit of the common set (1 to 4) that this computer has voted on
@@ -204,8 +211,15 @@ public:
 	bool IsBFS( void ) const {return bfsMode;}
 	/** Pre-engage BFS tracking PASS: in sync and listening to at least two healthy FC strings in OPS 1/3/6. */
 	bool BfsTracking( void ) const {return bfsTracking;}
+	/** BFS independent clock state [s] and split DDD/HH:MM:SS fields (COM 2.6 BFS TIME UPDATES; post-engage never read from PASS GPC 1). */
+	double BfsClockSeconds( void ) const {return bfsClockSec;}
+	void SetBfsClockSeconds( double totalSec );
+	void GetBfsClockFields( unsigned short& day, unsigned short& hour, unsigned short& min, unsigned short& sec ) const;
 	/** Number of bus write commands (cdw != NULL) forwarded to the data bus by busCommand (diagnostics/tests). */
 	uint64_t BusWriteCommandCount( void ) const {return busWriteCommands;}
+	/** Diagnostics for BFS independence tests: passive COMPOOL copies from PASS and own FC bus read blocks received. */
+	uint64_t BfsCompoolSyncCount( void ) const {return bfsCompoolSyncCount;}
+	uint64_t BfsOwnBusReadCount( void ) const {return bfsOwnBusReadCount;}
 
 	// The time of the load of an overlay (DPS Workbook USA005350, 3.1.8: an OPS transition may take as long as 70 s with tape MMUs; JSC-12770 4.2.9: less than 15 s without errors, up to 75 s with
 	// errors; DPS Workbook 2.4.1: with the SSMMs "a time comparable to that of expanding the redundant set", a few seconds [E]; the page GPC MEMORY is shown during the load). Each load has its

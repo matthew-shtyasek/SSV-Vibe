@@ -165,6 +165,14 @@ namespace dps
 		OMSBurnSoftware* pOMSBurnSoftware;
 		UniversalPointing* pUniversalPointing;
 		DedicatedDisplay_SOP* pDedicatedDisplay_SOP;
+		void* DrivSwRaw( const char* name, void* fallback ) const;// software of the GPC that drives this IDP (GPC 5 for BFS-owned IDP), never hardcoded GPC 1 when BFS drives
+		IO_Control* SwIOControl() const {return static_cast<IO_Control*>( DrivSwRaw( "IO_Control", pIO_Control ) );}
+		SSME_Operations* SwSSMESop() const {return static_cast<SSME_Operations*>( DrivSwRaw( "SSME_Operations", pSSME_Operations ) );}
+		AscentDAP* SwAscentDAP() const {return static_cast<AscentDAP*>( DrivSwRaw( "AscentDAP", pAscentDAP ) );}
+		AerojetDAP* SwAerojetDAP() const {return static_cast<AerojetDAP*>( DrivSwRaw( "AerojetDAP", pAerojetDAP ) );}
+		Landing_SOP* SwLandingSop() const {return static_cast<Landing_SOP*>( DrivSwRaw( "Landing_SOP", pLanding_SOP ) );}
+		OMSBurnSoftware* SwOMSBurn() const {return static_cast<OMSBurnSoftware*>( DrivSwRaw( "OMSBurnSoftware", pOMSBurnSoftware ) );}
+		UniversalPointing* SwUnivPointing() const {return static_cast<UniversalPointing*>( DrivSwRaw( "UniversalPointing", pUniversalPointing ) );}
 
 		ADC* pADC1;
 		ADC* pADC2;

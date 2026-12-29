@@ -862,45 +862,42 @@ namespace dps
 		}
 		else
 		{
-			// BFS
+			// BFS: base major mode pages (same formats as PASS counterparts per COM 2.6 BFS major mode display sequencing) are painted by
+			// the BFS instance's own painters from GPC 5's own COMPOOL and software (never PASS GPC 1 pointers).
+			auto paintBfsBase = [this, pMDU]() -> bool
+			{
+				switch (GetMajorMode())
+				{
+					case 101: OnPaint_LAUNCHTRAJ1_PASS( pMDU ); return true;
+					case 102: OnPaint_ASCENTTRAJ1_PASS( pMDU ); return true;
+					case 103: OnPaint_ASCENTTRAJ2_PASS( pMDU ); return true;
+					case 104: case 105: case 106:
+						if (pOMSBurnSoftware != NULL) { pOMSBurnSoftware->OnPaint( pMDU ); return true; }
+						break;
+					case 301: case 302: case 303:
+						if (pOMSBurnSoftware != NULL) { pOMSBurnSoftware->OnPaint( pMDU ); return true; }
+						break;
+					case 304:
+						if (CurrentET == 1) OnPaint_ENTRYTRAJ1_PASS( pMDU );
+						else if (CurrentET == 2) OnPaint_ENTRYTRAJ2_PASS( pMDU );
+						else if (CurrentET == 3) OnPaint_ENTRYTRAJ3_PASS( pMDU );
+						else if (CurrentET == 4) OnPaint_ENTRYTRAJ4_PASS( pMDU );
+						else OnPaint_ENTRYTRAJ5_PASS( pMDU );
+						return true;
+					case 305:
+						if (ReadCOMPOOL_SD( SCP_H ) > 30000.0) OnPaint_VERTSIT1_PASS( pMDU );
+						else OnPaint_VERTSIT2_PASS( pMDU );
+						return true;
+					case 601: case 602: case 603: OnPaint_ASCENTTRAJ2_PASS( pMDU ); return true;
+					default: break;
+				}
+				PrintCommonHeader( "       BFS", pMDU );
+				return true;
+			};
 			switch (GetMajorMode() / 100)
 			{
 				case 1:
-					switch (spec)
-					{
-						case 18:
-							OnPaint_DISP18_BFS( pMDU );// GNC SYS SUMM 1
-							return true;
-						case 19:
-							OnPaint_DISP19_BFS( pMDU );// GNC SYS SUMM 2
-							return true;
-						case 51:
-							OnPaint_SPEC51_BFS( pMDU );// OVERRIDE
-							return true;
-						case 55:
-							OnPaint_SPEC55_BFS( pMDU );// GPS STATUS
-							return true;
-						default:
-							return true;// the CRT of the BFS shows no other display (blank), not the PASS/SM ones
-					}
 				case 3:
-					switch (spec)
-					{
-						case 18:
-							OnPaint_DISP18_BFS( pMDU );// GNC SYS SUMM 1
-							return true;
-						case 19:
-							OnPaint_DISP19_BFS( pMDU );// GNC SYS SUMM 2
-							return true;
-						case 51:
-							OnPaint_SPEC51_BFS( pMDU );// OVERRIDE
-							return true;
-						case 55:
-							OnPaint_SPEC55_BFS( pMDU );// GPS STATUS
-							return true;
-						default:
-							return true;// the CRT of the BFS shows no other display (blank), not the PASS/SM ones
-					}
 				case 6:
 					switch (spec)
 					{
@@ -917,10 +914,10 @@ namespace dps
 							OnPaint_SPEC55_BFS( pMDU );// GPS STATUS
 							return true;
 						default:
-							return true;// the CRT of the BFS shows no other display (blank), not the PASS/SM ones
+							return paintBfsBase();// base page of the BFS MM (never a blank screen after engage)
 					}
 				default:
-					return true;// the CRT of the BFS shows no other display (blank), not the PASS/SM ones
+					return paintBfsBase();
 			}
 		}
 	}

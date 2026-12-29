@@ -8,6 +8,7 @@ import argparse
 import re
 import xlrd
 from xlutils.copy import copy
+from bfs_checklist_procedures import build_bfs_procedures
 
 
 def row(text, panel='', item='', position='', info='', kind=''):
@@ -601,6 +602,7 @@ def adapt(source, destination, panel_root):
                  system('Verify all actual APU speeds','DPS','APU_SPEED','ALL IN RANGE','Confirm ready indications and no unexpected faults.','GATE'),
                  row('Confirm MM101, flight computers, launch AUTO and actual C&W','DPS',info='Do not reenter OPS101 if already active. Verify both displays and identify alarms before acknowledging.',kind='CHECK'),
                  row('At launch commit confirm mission GO and monitor sequencer','DPS',kind='CHECK')]
+    extras.update(build_bfs_procedures())  # appended after all legacy groups so existing group indices stay unchanged
     for i, (name, items) in enumerate(extras.items(), group.nrows):
         event = PHASE_EVENTS.get(name, '')
         if name == 'Insertion Burn Setup': event = 'OMS1_MODE'

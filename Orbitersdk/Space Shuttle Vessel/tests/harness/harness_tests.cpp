@@ -4695,6 +4695,235 @@ static void test_bfs_tracking_bfccrt_and_pages( void )
 
 // BFS ENGAGE: gated on O6 OUTPUT 5 BACKUP and running BFS; engaged BFS takes FC bus commanding from PASS GPC 1 (real handoff),
 // talks backs and CAM diagonals per COM, controls BFC IDP pair (or 1&2 with DISPLAY OFF), blocks PL commands in STBY, and disengage restores PASS
+// Independent BFS architecture (dev.6): once engaged BFS never copies PASS COMPOOL, acquires and reads FC buses itself,
+// keeps flying when PASS GPC 1 is powered off/HALT, commands FC buses from its own software and drops that independence on disengage.
+// BFS training scenarios in Training scenarios/: real load, tracking in OPS 1 / OPS 3, BFC DISPLAY routing,
+// PASS GPC 1 loss -> lost track -> BFS engage -> own FC I/O and zero PASS COMPOOL copies while GPC 1 dead.
+static void test_bfs_training_scenarios_tracking_and_engage( void )
+{
+	CHECK( g_root != NULL );
+	const std::filesystem::path dir = std::filesystem::path( g_root ) / "Scenarios" / "Space Shuttle Vessel" / "Training scenarios";
+	const struct { const char* file; int wantGroup; } cases[2] = {
+		{ "BFS OPS 1 ascent tracking and engage training.scn", 1 },
+		{ "BFS OPS 3 deorbit tracking and engage training.scn", 3 },
+	};
+	for ( const auto& tc : cases )
+	{
+		const std::filesystem::path file = dir / tc.file;
+		CHECK( std::filesystem::exists( file ) );
+		const std::string text = ReadScenarioText( file );
+		Shuttle s;
+		s.AddVessel();
+		LoadScenario( s, text );
+		s.Realize();
+		ApplyScenarioPanelLinesForTest( s, text );
+		for ( unsigned short l = 0; l < 16; l++ ) s.Set( "MDM_Power", l, true );// O6 MDM power switches energized on real ship
+		s.Set( "BFCCRT", 0, true ); s.Set( "BFCCRT", 1, true ); s.Set( "BFCCRT", 2, false );// scenario BFC CRT DISPLAY ON, SELECT 3+1
+		s.Set( "ACA", 0, true ); s.Set( "ACA", 2, true );
+		s.Run( 5.0 );
+		s.gncGpc->IORESET();
+		if ( s.bfsGpc != NULL ) s.bfsGpc->IORESET();
+		s.Run( 0.5 );
+
+		dps::SimpleGPCSystem* bfs = s.bfsGpc;
+		CHECK( bfs != NULL && bfs->Alive() );
+		CHECK( bfs->BfsTracking() );// tracking PASS at scenario start in OPS 1 or OPS 3
+		CHECK( (bfs->GetMajorMode() / 100) == tc.wantGroup );
+		CHECK( s.Get( "ACA1_5", 9 ) < 2.5f && s.Get( "ACA3_3", 15 ) < 2.5f );// BFC lamps out while tracking
+		// BFC CRT DISPLAY ON with SELECT 3+1 -> IDP 3 driven by BFS pre-engage
+		CHECK( s.wiring.idp[2]->GetGPC() == bfs );
+		CHECK( !s.gpcHardware()->BFSEngaged() );
+
+		// PASS GNC loss: power off GPC 1 -> lost track
+		s.GpcSwitches( 1, false, Shuttle::GPC_MODE_RUN );
+		s.Run( 1.5 );
+		CHECK( !bfs->BfsTracking() && !s.gncGpc->Alive() );
+
+		// Engage via physical BFS ENGAGE discrete line 0 (same as RHC pushbutton)
+		s.Set( "BFS", 0, true ); s.Run( 0.2 ); s.Set( "BFS", 0, false ); s.Run( 0.5 );
+		CHECK( s.gpcHardware()->BFSEngaged() && bfs->Alive() );
+		CHECK( (bfs->GetMajorMode() / 100) == tc.wantGroup );// stays in tracked/manual MM group (ascent 1 or entry 3)
+
+		const uint64_t sync0 = bfs->BfsCompoolSyncCount();
+		const uint64_t rd0 = bfs->BfsOwnBusReadCount();
+		s.Run( 2.0 );
+		CHECK( bfs->BfsCompoolSyncCount() == sync0 );// zero COMPOOL copies from PASS after engage
+		CHECK( bfs->BfsOwnBusReadCount() > rd0 );// own FC input polls active and MDM replies consumed
+		CHECK( s.gpcHardware()->BFSEngaged() );
+	}
+}
+
+// BFS procedures in all 10 Checklist MFD workbooks: present, manually selectable, linked by name, legacy group indices intact.
+static void test_checklist_bfs_procedures_present_and_linked( void )
+{
+	const auto folder = std::filesystem::path( g_root ) / "Doc/SSV/Checklists";
+	int count = 0;
+	for ( const auto& entry : std::filesystem::directory_iterator( folder ) )
+	{
+		if ( entry.path().extension() != ".xls" ) continue;
+		++count;
+		ChecklistController c;
+		CHECK( c.init( entry.path().string().c_str() ) );
+		const auto groups = *c.getChecklistList();
+		auto findG = [&]( const char* name ) {
+			for ( const auto& g : groups ) if ( !strcmp( g.name, name ) ) return g.group;
+			return -1;
+		};
+		const int prep = findG( "BFS Prep and Tracking Check" );
+		const int eng = findG( "BFS Engage OPS Transition" );
+		const int dis = findG( "BFS Disengage and PASS Recovery" );
+		CHECK( prep >= 3 && eng >= 3 && dis >= 3 );// appended after all legacy groups, indices of old groups unchanged
+		// getChecklistList() returns only selectable groups: our 3 new manual groups sit at its very end, after all legacy groups
+		const int ng = static_cast<int>( groups.size() );
+		CHECK( (ng >= 3) && (groups[ng - 3].group == prep) && (groups[ng - 2].group == eng) && (groups[ng - 1].group == dis) );
+		for ( int idx : { prep, eng, dis } )
+		{
+			bool manOk = false;
+			for ( const auto& g : groups ) if ( g.group == idx ) manOk = g.manualSelect;
+			CHECK( manOk );
+			CHECK( c.getChecklistItem( idx, 0 ) != nullptr );
+			CHECK( c.activeGroup() == idx );
+			c.closeActive();
+		}
+		// Engage procedure links to the Prep child procedure via resolved callGroup index
+		CHECK( c.getChecklistItem( eng, 0 ) != nullptr );
+		bool linked = false;
+		for ( int n = 0; n < 20; n++ )
+		{
+			const auto* st = c.getChecklistItem( -1, n );
+			if ( st == nullptr ) break;
+			if ( st->callGroup == prep ) linked = true;
+		}
+		CHECK( linked );
+		c.closeActive();
+	}
+	CHECK( count == 10 );
+}
+
+static void test_bfs_independent_io_and_pass_loss( void )
+{
+	Shuttle s;
+	PoweredVessel( s );
+	// on the stand panel O6 MDM power switches are not component-driven: energize MDM_Power lines as O6 switches do in the game
+	for ( unsigned short l = 0; l < 16; l++ ) s.Set( "MDM_Power", l, true );
+	s.Run( 4.0 );
+	s.gncGpc->IORESET();
+	dps::GPCHardware* hw = s.gpcHardware();
+	dps::SimpleGPCSystem* bfs = s.bfsGpc;
+	CHECK( bfs != NULL && s.gncGpc != NULL );
+	if ( (bfs == NULL) || (s.gncGpc == NULL) || (hw == NULL) ) return;
+
+	s.gncGpc->SetMajorMode( 101 );
+	s.Run( 3.0 );
+	CHECK( bfs->BfsTracking() );
+	const uint64_t syncPre = bfs->BfsCompoolSyncCount();
+	s.Run( 0.5 );
+	CHECK( bfs->BfsCompoolSyncCount() > syncPre );// passive tracking actively syncs from PASS FC acquisition before engage
+	CHECK( bfs->BfsOwnBusReadCount() == 0 );// pre-engage BFS does not issue its own FC request polls
+
+	// Engage BFS in BACKUP from ascent OPS 1
+	s.Set( "O6_GPC5", 1, true );
+	s.Set( "ACA", 0, true ); s.Set( "ACA", 2, true );
+	s.Set( "BFS", 0, true ); s.Run( 0.2 ); s.Set( "BFS", 0, false ); s.Run( 0.3 );
+	CHECK( hw->BFSEngaged() && bfs->Alive() );
+	CHECK( bfs->GetMajorMode() == 101 );
+
+	const uint64_t syncAtEngage = bfs->BfsCompoolSyncCount();
+	const uint64_t ownRd0 = bfs->BfsOwnBusReadCount();
+	const uint64_t bWrites0 = bfs->BusWriteCommandCount();
+	s.Run( 2.0 );
+	CHECK( bfs->BfsCompoolSyncCount() == syncAtEngage );// zero COMPOOL overwrites from PASS GPC 1 after engage (COM 2.6)
+	CHECK( bfs->BfsOwnBusReadCount() > ownRd0 + 20 );// engaged BFS receives replies to its own FC input() polls
+	CHECK( bfs->BusWriteCommandCount() > bWrites0 );// engaged BFS commands FC outputs from its own software
+
+	// PASS GPC 1 lost (powered OFF): BFS stays engaged and keeps acquiring fresh bus inputs and commanding FC buses on its own
+	s.GpcSwitches( 1, false, Shuttle::GPC_MODE_RUN );
+	s.Run( 1.0 );
+	CHECK( !s.gncGpc->Alive() );
+	const uint64_t ownRdAfterLoss = bfs->BfsOwnBusReadCount();
+	const uint64_t bWrAfterLoss = bfs->BusWriteCommandCount();
+	const double bClkBefore = bfs->BfsClockSeconds();
+	s.Run( 2.0 );
+	CHECK( hw->BFSEngaged() && bfs->Alive() );
+	CHECK( bfs->BfsOwnBusReadCount() > ownRdAfterLoss );// still reading live bus replies with GPC 1 dead
+	CHECK( bfs->BusWriteCommandCount() > bWrAfterLoss );// still writing FC commands with GPC 1 dead
+	CHECK( bfs->BfsCompoolSyncCount() == syncAtEngage );// never resyncs from dead GPC 1 COMPOOL
+	CHECK( bfs->BfsClockSeconds() >= bClkBefore + 1.5 );// BFS clock advances independently
+
+	// Disengage via OUTPUT 5 out of BACKUP returns FC commanding to PASS and stops BFS own bus output commands (BFS passive again)
+	s.Set( "O6_GPC5", 1, false );
+	s.Run( 0.5 );
+	CHECK( !hw->BFSEngaged() );
+	const uint64_t bWrDis = bfs->BusWriteCommandCount();
+	s.Run( 1.0 );
+	CHECK( bfs->BusWriteCommandCount() == bWrDis );// disengaged BFS sends no FC writes
+}
+
+// BFS independent GMT/MET clock (BFS TIME UPDATES on SPEC 0 items 39/40 + UPDATE 38), manual pre-engage OPS xxx PRO when untracked,
+// BFS FAULT page (SPEC 99 PRO -> DISP 99) and save/load round-trip of engaged state with custom BFS clock.
+static void test_bfs_time_updates_manual_ops_and_save( void )
+{
+	Shuttle s;
+	PoweredVessel( s );
+	dps::SimpleGPCSystem* bfs = s.bfsGpc;
+	CHECK( bfs != NULL );
+	if ( bfs == NULL ) return;
+
+	// BFS TIME UPDATES: enter GMT item 39 and MET item 40, apply with UPDATE item 38
+	CHECK( bfs->ItemInput( 0, 39, "120/08:30:00", 1 ) );
+	CHECK( !bfs->ItemInput( 0, 39, "120/99:00:00", 1 ) );// invalid hour rejected (illegal entry latched honestly)
+	CHECK( bfs->ItemInput( 0, 40, "000/01:00:00", 1 ) );
+	CHECK( bfs->ItemInput( 0, 38, "", 1 ) );// UPDATE applies entered values (MET selected last)
+	CHECK( bfs->BfsClockSeconds() >= 3600.0 && bfs->BfsClockSeconds() < 3600.5 );
+	s.Run( 2.0 );
+	// BFS clock advanced ~2 s on its own while ship MTU did not jump to 3600
+	CHECK( bfs->BfsClockSeconds() >= 3601.5 && bfs->BfsClockSeconds() < 3603.0 );
+	CHECK( s.sts->MTU()->GetMETSec( 0 ) < 3600 || s.sts->MTU()->GetMETSec( 0 ) > 4000 );// ship MTU untouched by BFS time update
+	// UPDATE with nothing entered is an honest illegal entry
+	CHECK( !bfs->ItemInput( 0, 38, "", 1 ) );
+
+	// BFS FAULT page (DISP 99) and BFS pages accepted; OPS 2 rejected with illegal-entry flag on BFS
+	CHECK( bfs->SetSPECDISP( 99, 1 ) == 2 );// SPEC 99 PRO -> DISP 99 FAULT
+	CHECK( bfs->SetSPECDISP( 6, 1 ) == 2 );// DISP 6 GPC/BUS STATUS
+	CHECK( bfs->SetSPECDISP( 0, 1 ) == 1 );// SPEC 0 BFS MEMORY
+	const unsigned short illBefore = bfs->ReadCOMPOOL_IS( SCP_ILLEGAL_ENTRY_FAULT );
+	CHECK( !bfs->SetMajorModeKB( 201, 1 ) );// BFS has no OPS 2 major mode
+	CHECK( (bfs->ReadCOMPOOL_IS( SCP_ILLEGAL_ENTRY_FAULT ) != illBefore) || (illBefore != 0) );
+
+	// Pre-engage manual OPS selection while untracked (PASS in OPS 2 on orbit where BFS cannot track): manual OPS 301 PRO sets BFS MM 301
+	s.gncGpc->SetMajorMode( 201 );
+	s.Run( 2.0 );
+	CHECK( !bfs->BfsTracking() );
+	CHECK( bfs->SetMajorModeKB( 301, 1 ) );
+	s.Run( 0.5 );
+	CHECK( bfs->GetMajorMode() == 301 );// BFS holds manual MM 301 even though PASS is in 201 and untracked
+
+	// Now move PASS to MM 301 (tracking recovers) and engage BFS in entry OPS 3, set a unique BFS clock offset and save/reload
+	s.gncGpc->SetMajorMode( 301 );
+	s.Run( 2.0 );
+	CHECK( bfs->BfsTracking() && (bfs->GetMajorMode() == 301) );
+	s.Set( "O6_GPC5", 1, true );
+	s.Set( "BFS", 0, true ); s.Run( 0.2 ); s.Set( "BFS", 0, false ); s.Run( 0.3 );
+	CHECK( s.gpcHardware()->BFSEngaged() );
+	bfs->SetBfsClockSeconds( 12345.0 );
+	const std::string saved = SaveScenario( s );
+	CHECK( saved.find( "BFS_CLK 12345" ) != std::string::npos );
+
+	Shuttle e;
+	e.AddVessel();
+	LoadScenario( e, saved );
+	CHECK( e.gpcHardware()->BFSEngaged() );
+	CHECK( e.bfsGpc->BfsClockSeconds() >= 12344.0 && e.bfsGpc->BfsClockSeconds() <= 12346.0 );// BFS clock survived save/load
+	CHECK( e.bfsGpc->GetMajorMode() == 301 );// MM restored from scenario block
+	e.Realize();
+	e.GpcSwitches( 5, true, Shuttle::GPC_MODE_RUN );
+	e.Set( "O6_GPC5", 1, true );
+	e.Run( 2.0 );
+	CHECK( e.gpcHardware()->BFSEngaged() && e.bfsGpc->Alive() );
+	CHECK( e.bfsGpc->GetMajorMode() == 301 );
+	CHECK( e.bfsGpc->BfsClockSeconds() >= 12346.5 && e.bfsGpc->BfsClockSeconds() < 12360.0 );// engaged BFS clock runs from saved value, not ship clock
+}
+
 static void test_bfs_engage_handoff_and_disengage( void )
 {
 	Shuttle s;
@@ -8935,6 +9164,10 @@ static const TestCase TESTS[] = {
 		{"sm_sys_summ2_live_and_spec0_spec19_checks", test_sm_sys_summ2_live_and_spec0_spec19_checks},
 		{"bfs_tracking_bfccrt_and_pages", test_bfs_tracking_bfccrt_and_pages},
 		{"bfs_engage_handoff_and_disengage", test_bfs_engage_handoff_and_disengage},
+		{"bfs_independent_io_and_pass_loss", test_bfs_independent_io_and_pass_loss},
+		{"bfs_time_updates_manual_ops_and_save", test_bfs_time_updates_manual_ops_and_save},
+		{"bfs_training_scenarios_tracking_and_engage", test_bfs_training_scenarios_tracking_and_engage},
+		{"checklist_bfs_procedures_present_and_linked", test_checklist_bfs_procedures_present_and_linked},
 		{"gpc_halt_keeps_memory_and_needs_no_ipl", test_gpc_halt_keeps_memory_and_needs_no_ipl},
 		{"mmu_and_crt_bus_faults_and_mm_roundtrip", test_mmu_and_crt_bus_faults_and_mm_roundtrip},
 		{"overlay_load_takes_its_time", test_overlay_load_takes_its_time},

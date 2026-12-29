@@ -59,6 +59,9 @@ Date         Developer
 #include <cassert>
 #include "SimpleGPCSystem.h"
 #include "GPCHardware.h"
+#include "BfsRules.h"
+#include "MasterTimingUnit.h"
+#include "IDP.h"
 #include "../Dispersion.h"
 #include "../AtlantisSubsystemDirector.h"
 #include "Software/SimpleGPCSoftware.h"
@@ -334,7 +337,10 @@ void SimpleGPCSystem::busCommand( const SIMPLEBUS_COMMAND_WORD& cw, SIMPLEBUS_CO
 
 void SimpleGPCSystem::busRead( const SIMPLEBUS_COMMAND_WORD& cw, SIMPLEBUS_COMMANDDATA_WORD* cdw )
 {
-	if (bfsMode) return;// BFS inputs are synced from PASS acquisition data; raw bus broadcasts lack BFS request buffer offsets
+	// Engaged BFS accepts only the synchronous replies to its own FC data requests inside pFCOS_IO->input() (correct request buffer offsets);
+	// broadcasts of PASS GPC 1 polls outside that window are ignored. Pre-engage BFS tracks from PASS FC acquisition via BfsSyncCompoolFromPass.
+	if (bfsMode && !bfsOwnIoWindow) return;
+	if (bfsMode) bfsOwnBusReadCount++;
 	if (cdw == NULL) return;
 	if (!Alive()) return;
 	pFCOS_IO->busRead( cdw );
@@ -366,10 +372,16 @@ bool SimpleGPCSystem::SetMajorModeKB( unsigned short newMM, unsigned short crt )
 	if (!Alive()) return false;
 	if (bfsMode)
 	{
-		// BFS carries all its software in main memory (no MMU overlay loads, COM 2.6 BFS): request the BFS MM directly
-		if (!((newMM == 0) || ((newMM >= 101) && (newMM <= 106)) || ((newMM >= 301) && (newMM <= 305)) || ((newMM >= 601) && (newMM <= 603))))
+		// BFS carries all its software in main memory (no MMU overlay loads, COM 2.6 BFS): OPS 0, 1, 3 and 6 resident MMs directly
+		if (!bfsclk::IsBfsMajorMode( newMM ))
+		{
+			if ((crt >= 1) && (crt <= 4))
+				WriteCOMPOOL_IS( SCP_ILLEGAL_ENTRY_FAULT, ReadCOMPOOL_IS( SCP_ILLEGAL_ENTRY_FAULT ) | (1u << (crt - 1)) );
 			return false;
+		}
 		WriteCOMPOOL_IS( SCP_NEW_MM, newMM );
+		// pre-engage manual OPS xxx PRO on BFS holds that MM while BFS is not following PASS (manual OPS required when BFS not tracking)
+		if ((pHW == NULL) || !pHW->BFSEngaged()) bfsManualMM = static_cast<int>( newMM );
 		return true;
 	}
 	// the item 11 of SPEC 1 (GPC over the launch data bus) needs another GPC that has the overlay: there is none, the request is rejected (DPS Dictionary, SPEC 1 (4))
@@ -746,7 +758,7 @@ bool SimpleGPCSystem::IsValidSPEC_SM( unsigned short spec ) const
 
 bool SimpleGPCSystem::IsValidDISP( unsigned short disp ) const
 {
-	if (bfsMode) return (disp == 6) || (disp == 18) || (disp == 19);
+	if (bfsMode) return (disp == 6) || (disp == 18) || (disp == 19) || (disp == 99);// BFS SYS SUMMs, GPC/BUS STATUS, BFS FAULT (SPEC 99 PRO / FAULT SUMM)
 	if (GNC) return IsValidDISP_GNC( disp );
 	else return IsValidDISP_SM( disp );
 }
@@ -894,6 +906,7 @@ void SimpleGPCSystem::OnPreStep(double simt, double simdt, double mjd)
 		if (bfcPortsBound) { bfcLightF2.ResetLine(); bfcLightF4.ResetLine(); }
 		bfsTracking = false;
 		bfsEngagedPrev = false;
+		bfsManualMM = -1;
 		vActiveSoftware.clear();
 		return;
 	}
@@ -1013,6 +1026,16 @@ bool SimpleGPCSystem::OnReadState(FILEHANDLE scn)
 							WriteCOMPOOL_IS( SCP_MM, static_cast<unsigned short>(tmp) );
 							SetMajorMode( static_cast<unsigned short>(tmp) );
 						}
+					}
+					else if (!_strnicmp( pszKey, "BFS_CLK", 7 ))
+					{
+						int sec = 0;
+						if (sscanf_s( line, "%d", &sec ) == 1) SetBfsClockSeconds( static_cast<double>( sec ) );
+					}
+					else if (!_strnicmp( pszKey, "BFS_MAN_MM", 10 ))
+					{
+						int mm = -1;
+						if (sscanf_s( line, "%d", &mm ) == 1) bfsManualMM = (bfsclk::IsBfsMajorMode( static_cast<unsigned int>( mm ) ) ? mm : -1);
 					}
 					else if (!_strnicmp( pszKey, "SM_TONE_DURATION", 16 ))
 					{
@@ -1634,6 +1657,11 @@ void SimpleGPCSystem::OnSaveState(FILEHANDLE scn) const
 	// SimpleCOMPOOL vals
 	char cbuf[256];
 	oapiWriteScenario_int( scn, "MM", ReadCOMPOOL_IS( SCP_MM ) );
+	if (bfsMode)
+	{
+		oapiWriteScenario_int( scn, "BFS_CLK", static_cast<int>( bfsClockSec ) );
+		oapiWriteScenario_int( scn, "BFS_MAN_MM", bfsManualMM );
+	}
 	oapiWriteScenario_int( scn, "SM_TONE_DURATION", ReadCOMPOOL_IS( SCP_SM_TONE_DURATION ) );
 
 	if (GNC)
@@ -1872,9 +1900,31 @@ void SimpleGPCSystem::SetActiveSoftwareForMM( unsigned int mm )
 	}
 }
 
+void SimpleGPCSystem::BfsSyncClockFromSource( void )
+{
+	unsigned short d = 0, h = 0, m = 0, s = 0;
+	STS()->GetGPCClock( 1, d, h, m, s );// MTU/GPC time source (GMT before liftoff, MET after)
+	bfsClockSec = (static_cast<double>( d ) * 86400.0) + (static_cast<double>( h ) * 3600.0) + (static_cast<double>( m ) * 60.0) + static_cast<double>( s );
+	bfsClockSynced = true;
+}
+
+void SimpleGPCSystem::SetBfsClockSeconds( double totalSec )
+{
+	if (!(totalSec >= 0.0)) return;
+	bfsClockSec = totalSec;
+	bfsClockSynced = true;
+}
+
+void SimpleGPCSystem::GetBfsClockFields( unsigned short& day, unsigned short& hour, unsigned short& min, unsigned short& sec ) const
+{
+	bfsclk::BfsClockFields( bfsClockSec, day, hour, min, sec );
+}
+
 void SimpleGPCSystem::BfsSyncCompoolFromPass( void )
 {
+	// PRE-ENGAGE ONLY (called only when !engaged && bfsTracking): BFS listens on FC buses to PASS GNC acquisition (COM 2.6). After engage BFS never calls this.
 	if (pPassGnc == NULL) return;
+	bfsCompoolSyncCount++;
 	// BFS state vector and GNC parameters come from PASS FC acquisition (COM 2.6). Preserve BFS's own MC, MM, pending MM and fault/CW queues.
 	unsigned short faultKeep[SCP_MSGRESET_KEY - SCP_FAULT_IN_IDX + 1];
 	const unsigned int faultStart = SCP_FAULT_IN_IDX, faultCount = SCP_MSGRESET_KEY - SCP_FAULT_IN_IDX + 1;
@@ -1903,49 +1953,61 @@ void SimpleGPCSystem::BfsPreStep( double simt, double simdt, double mjd )
 	const int passMM = (pPassGnc != NULL) ? static_cast<int>(pPassGnc->GetMajorMode()) : 0;
 	const int passGroup = passMM / 100;
 	const bool passTrackable = (pPassGnc != NULL) && pPassGnc->Alive() && ((passGroup == 1) || (passGroup == 3) || (passGroup == 6));
-	bfsTracking = Alive() && passTrackable && (healthyStrings >= 2);
+	bfsTracking = Alive() && passTrackable && (healthyStrings >= 2) && (pPassGnc != NULL);
 
 	const bool engaged = (pHW != NULL) && pHW->BFSEngaged();
-	if (engaged || bfsTracking) BfsSyncCompoolFromPass();
 
-	// MM sequencing: pre-engage BFS follows PASS OPS 1/3/6 via listening and stays in its current page otherwise (initial BFS MEMORY / MM 0);
-	// on engage from an untracked page it enters BFS ascent (101) or entry (301)
+	// BFS clock: runs on its own integrator (free running in HALT-independent software while powered); pre-engage it synchronizes to the
+	// PASS/MTU time while tracking (COM 2.6 MTU/GMT sync). Once engaged BFS NEVER reads time from PASS GPC 1 again.
+	if (!bfsClockSynced) BfsSyncClockFromSource();
+	else bfsClockSec += simdt;
+	if (!engaged && bfsTracking) BfsSyncClockFromSource();
+
+	// Pre-engage passive tracking only: inputs and state vector come from PASS FC acquisition (COM 2.6: "After the BFS is engaged, the BFS
+	// GPC is on its own. It no longer listens to the PASS GPCs"). While engaged BFS never copies COMPOOL from PASS.
+	if (!engaged && bfsTracking) BfsSyncCompoolFromPass();
+
+	// MM sequencing: resident BFS MMs (no MMU loads). Pre-engage follows PASS MM transitions (including pending PASS SCP_NEW_MM in OPS 1/3/6)
+	// while tracking, or honors manual OPS xxx PRO from BFS keyboard while untracked. Post-engage BFS consumes its own pending transitions.
 	unsigned int targetMM = ReadCOMPOOL_IS( SCP_MM );
+	const unsigned int pending = ReadCOMPOOL_IS( SCP_NEW_MM );
+	const bool validPending = (pending != static_cast<unsigned int>(-1)) && bfsclk::IsBfsMajorMode( pending );
 	if (!engaged)
 	{
-		if (bfsTracking) targetMM = static_cast<unsigned int>(passMM);
+		if (validPending && (pending != 0)) { targetMM = pending; bfsManualMM = static_cast<int>( pending ); }
+		else if (bfsTracking) { targetMM = static_cast<unsigned int>(passMM); bfsManualMM = -1; }
+		else if ((bfsManualMM >= 0) && bfsclk::IsBfsMajorMode( static_cast<unsigned int>( bfsManualMM ) )) targetMM = static_cast<unsigned int>( bfsManualMM );
+		else if (validPending) targetMM = 0;
+		vActiveSoftware.clear();// passive pre-engage holds synced state without running a parallel GNC loop
+		if (targetMM != ReadCOMPOOL_IS( SCP_MM )) WriteCOMPOOL_IS( SCP_MM, static_cast<unsigned short>( targetMM ) );
 	}
 	else
 	{
-		// consume pending BFS MM request from keyboard (SetMajorModeKB) or automatic sequencing (SetMajorMode, RSLS 101->102 etc.)
-		const unsigned int pending = ReadCOMPOOL_IS( SCP_NEW_MM );
-		const bool validPending = (pending != static_cast<unsigned short>(-1)) && ((pending == 0) ||
-			((pending >= 101) && (pending <= 106)) || ((pending >= 301) && (pending <= 305)) || ((pending >= 601) && (pending <= 603)));
 		if (validPending) targetMM = pending;
 		else if (!bfsEngagedPrev)
 		{
 			const int grp = static_cast<int>(targetMM) / 100;
 			if ((grp != 1) && (grp != 3) && (grp != 6)) targetMM = (passGroup == 3) ? 301u : 101u;
 		}
-	}
-	if (!engaged) vActiveSoftware.clear();// passive pre-engage state holds no active GNC software vector
-	// Pre-engage tracking is passive (BFS inputs and state are synced from PASS, its FC bus commands inhibited); full BFS GNC software
-	// cycles run once engaged (in both RUN and STBY). Keeping vActiveSoftware empty pre-engage also keeps scenario save state minimal.
-	const bool runBfsSoftware = engaged && ((targetMM != ReadCOMPOOL_IS( SCP_MM )) || vActiveSoftware.empty());
-	if (engaged && runBfsSoftware)
-	{
-		SetActiveSoftwareForMM( targetMM );// callbacks observe old SCP_MM and run in OnPreStep after Realize()
-		WriteCOMPOOL_IS( SCP_MM, static_cast<unsigned short>(targetMM) );
-	}
-	else if (!engaged && (targetMM != ReadCOMPOOL_IS( SCP_MM )))
-	{
-		WriteCOMPOOL_IS( SCP_MM, static_cast<unsigned short>(targetMM) );
+		bfsManualMM = -1;
+		if ((targetMM != ReadCOMPOOL_IS( SCP_MM )) || vActiveSoftware.empty())
+		{
+			SetActiveSoftwareForMM( targetMM );// callbacks observe old SCP_MM and run in OnPreStep after Realize()
+			WriteCOMPOOL_IS( SCP_MM, static_cast<unsigned short>(targetMM) );
+		}
 	}
 	WriteCOMPOOL_IS( SCP_NEW_MM, static_cast<unsigned short>(-1) );
 	bfsEngagedPrev = engaged;
 
-	// BFS does not call FC I/O input() (which would send duplicate bus polls); inputs are synced from PASS above. Engaged software runs in STBY too.
-	if (engaged) for (unsigned int i = 0; i < vActiveSoftware.size(); i++) vActiveSoftware[i]->OnPreStep( simt, simdt, mjd );
+	// Engaged BFS polls and reads the FC buses itself (inside bfsOwnIoWindow so only its own synchronous replies are consumed into its own
+	// COMPOOL offsets) and then runs its own software loop in RUN and in STBY.
+	if (engaged)
+	{
+		bfsOwnIoWindow = true;
+		pFCOS_IO->input();
+		bfsOwnIoWindow = false;
+		for (unsigned int i = 0; i < vActiveSoftware.size(); i++) vActiveSoftware[i]->OnPreStep( simt, simdt, mjd );
+	}
 
 	// BFC lights on F2 and F4 (COM 2.6): out while tracking, flashing when BFS lost track (standalone), steady on when engaged
 	if (engaged)
@@ -2111,8 +2173,12 @@ void SimpleGPCSystem::GetFaultMsg( char* msg, bool& flash, unsigned short crt ) 
 
 bool SimpleGPCSystem::OnPaint( int spec, vc::MDU* pMDU ) const
 {
-	if (pSystemDisplays->OnPaint( spec, pMDU )) return true;
-	return pUserDisplays->OnPaint( spec, pMDU );
+	// BFS never leaves a carried-over PASS-only display number blank: unsupported pages fall back to the current BFS MM base display
+	// (or BFS MEMORY in MM 0) so an engaged BFS screen always shows live BFS content.
+	int effSpec = spec;
+	if (bfsMode && (effSpec != dps::MODE_UNDEFINED) && !bfsclk::IsBfsGncPage( effSpec )) effSpec = dps::MODE_UNDEFINED;
+	if (pSystemDisplays->OnPaint( effSpec, pMDU )) return true;
+	return pUserDisplays->OnPaint( effSpec, pMDU );
 }
 
 SimpleGPCSoftware* SimpleGPCSystem::FindSoftware(const std::string& identifier) const

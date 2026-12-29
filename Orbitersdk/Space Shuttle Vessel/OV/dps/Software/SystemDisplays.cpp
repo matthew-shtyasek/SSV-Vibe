@@ -33,6 +33,7 @@ Date         Developer
 2026/02/22   GLS
 ********************************************/
 #include "SystemDisplays.h"
+#include "../BfsRules.h"
 #include "../../Atlantis.h"
 #include "../IDP.h"
 #include "../SimpleShuttleBus.h"
@@ -128,6 +129,7 @@ namespace dps
 
 	bool SystemDisplays::ItemInput( int spec, int item, const char* Data )
 	{
+		if ( GetGPC()->IsBFS() && (spec == 0) ) return ItemInput_BFS_MEMORY( item, Data );// BFS MEMORY items differ from PASS hex read/write items
 		switch (spec)
 		{
 			case 0:
@@ -303,6 +305,7 @@ namespace dps
 		if (spec == 6) { OnPaint_DISP6( pMDU ); return true; }
 		// BFS TIME page is available whenever its SPEC 2 item is valid (SystemDisplays OPS switch only maps SPEC 2 in SM/selected GNC OPS)
 		if (GetGPC()->IsBFS() && (spec == 2)) { OnPaint_SPEC2_PASS( pMDU ); return true; }
+		if (GetGPC()->IsBFS() && ((spec == 0) || ((spec == dps::MODE_UNDEFINED) && (GetMajorMode() == 0)))) { OnPaint_BFS_MEMORY( pMDU ); return true; }
 		switch (GetMajorMode() / 100)
 		{
 			case 0:
@@ -452,6 +455,57 @@ namespace dps
 			line[last + 1] = '\0';
 			pMDU->mvprint( 0, static_cast<unsigned short>(y), line, dps::DEUATT_NORMAL );
 		}
+	}
+
+	bool SystemDisplays::ItemInput_BFS_MEMORY( int item, const char* Data )
+	{
+		// BFS TIME UPDATES (COM USA007587, BFS MEMORY figure usa007587_250r2): enter GMT on 39 / MET on 40, press UPDATE 38 to apply.
+		if (item == 39)
+		{
+			if (!bfsclk::ParseBfsTimeSeconds( Data, bfsGmtEntry )) return false;
+			bfsHasGmtEntry = true;
+			return true;
+		}
+		if (item == 40)
+		{
+			if (!bfsclk::ParseBfsTimeSeconds( Data, bfsMetEntry )) return false;
+			bfsHasMetEntry = true;
+			return true;
+		}
+		if (item == 38)
+		{
+			if (!bfsHasGmtEntry && !bfsHasMetEntry) return false;
+			if (bfsHasGmtEntry) GetGPC()->SetBfsClockSeconds( bfsGmtEntry );
+			if (bfsHasMetEntry) GetGPC()->SetBfsClockSeconds( bfsMetEntry );// MET selected last if both entered
+			bfsHasGmtEntry = false;
+			bfsHasMetEntry = false;
+			return true;
+		}
+		// Item 25 (PASS/BFS XFER ENA) and MEMORY DUMP items are not modeled (BFS software is resident in main memory): honest rejection.
+		return false;
+	}
+
+	void SystemDisplays::OnPaint_BFS_MEMORY( vc::MDU* pMDU ) const
+	{
+		PrintCommonHeader( "  BFS MEMORY", pMDU );
+		pMDU->mvprint( 0, 2, "MEMORY DUMP" );
+		pMDU->mvprint( 0, 3, "21 START ID" );
+		pMDU->mvprint( 0, 4, "22 NUMBER WDS" );
+		pMDU->mvprint( 0, 5, "23 WDS/FRAME" );
+		pMDU->mvprint( 0, 6, "START/STOP DUMP 24" );
+
+		char clk[20];
+		bfsclk::FormatBfsClock( GetGPC()->BfsClockSeconds(), clk, sizeof( clk ) );
+		pMDU->mvprint( 0, 9, "30 GMT" );
+		pMDU->mvprint( 9, 9, clk );
+		pMDU->mvprint( 0, 10, "34 MET" );
+		pMDU->mvprint( 9, 10, clk );
+
+		pMDU->mvprint( 26, 2, "PASS/BFS XFER ENA 25" );
+		pMDU->mvprint( 26, 5, "BFS TIME UPDATES" );
+		pMDU->mvprint( 26, 6, "GMT 39" );
+		pMDU->mvprint( 26, 7, "MET 40" );
+		pMDU->mvprint( 26, 8, "UPDATE 38" );
 	}
 
 	void SystemDisplays::OnPaint_GPCMEMORY_PASS( vc::MDU* pMDU ) const

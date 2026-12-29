@@ -361,7 +361,7 @@ namespace dps {
             // OMS software consumes EXEC even before the burn enable window.
             // A checklist receipt requires the actual EXEC command latch.
             if (GetMajfunc() == GNC && pOMSBurnSoftware)
-                checklistCommandAccepted &= pOMSBurnSoftware->IsChecklistExecCommanded();
+				checklistCommandAccepted &= SwOMSBurn()->IsChecklistExecCommanded();
 		}
 		else {
 			std::string scratchPad=GetScratchPadLineString();
@@ -483,7 +483,7 @@ namespace dps {
                         {
                             const int mode = GetChecklistMajorMode();
                             if (mode == 104 || mode == 105 || mode == 106 || mode == 202 || mode == 302)
-                                checklistCommandAccepted &= pOMSBurnSoftware->IsChecklistManeuverLoaded();
+								checklistCommandAccepted &= SwOMSBurn()->IsChecklistManeuverLoaded();
                         }
 					}
 				}
@@ -627,6 +627,17 @@ namespace dps {
 		ClearScratchPadLine();
 	}
 
+	void* IDP::DrivSwRaw( const char* name, void* fallback ) const
+	{
+		SimpleGPCSystem* g = GetGPC();
+		if ((g != NULL) && (g != pGPC1))
+		{
+			SimpleGPCSoftware* sw = g->FindSoftware( name );
+			if (sw != NULL) return static_cast<void*>( sw );
+		}
+		return fallback;
+	}
+
 	bool IDP::OnPaint( vc::MDU* pMDU )
 	{
 		if (!GetGPC()->Alive() || displayBusFailed)
@@ -641,6 +652,12 @@ namespace dps {
 				pMDU->mvprint( (SCREEN_COLUMNS - 1) - column, row, "X", dps::DEUATT_OVERBRIGHT );
 			}
 			return true;
+		}
+		if ((GetGPC() == pGPC5) && (GetMajfunc() == dps::SM) && (pGPC2 != NULL))
+		{
+			// BFS SM major function: SM SYS SUMM 1 (78) / 2 (79) on real ship EPS/APU/HYD data (COM 2.6: BFS SM SYS SUMM 1 identical to PASS);
+			// unique BFS THERMAL-only layout is a documented subset limit (defaults to DISP 78).
+			return pGPC2->OnPaint( (GetDisp() == 79) ? 79 : 78, pMDU );
 		}
 		if (GetDisp() != dps::MODE_UNDEFINED)
 			return GetGPC()->OnPaint( GetDisp(), pMDU );
@@ -916,11 +933,11 @@ namespace dps {
 		switch (usIDPID)
 		{
 			case 1:
-				return pIO_Control->GetSWPos( SW_ADI_ATTITUDE_F6 );
+				return SwIOControl()->GetSWPos( SW_ADI_ATTITUDE_F6 );
 			case 2:
-				return pIO_Control->GetSWPos( SW_ADI_ATTITUDE_F8 );
+				return SwIOControl()->GetSWPos( SW_ADI_ATTITUDE_F8 );
 			case 4:
-				return pIO_Control->GetSWPos( SW_ADI_ATTITUDE_A6U );
+				return SwIOControl()->GetSWPos( SW_ADI_ATTITUDE_A6U );
 			default:
 				return 1;// switch in LVLH
 		}
@@ -929,12 +946,12 @@ namespace dps {
 	bool IDP::GetADIAttitudeAngles( int reference, double& roll, double& pitch, double& yaw )
 	{
 		if (pUniversalPointing == NULL) return false;
-		pUniversalPointing->GetADIAttitude( reference, roll, pitch, yaw );
+		SwUnivPointing()->GetADIAttitude( reference, roll, pitch, yaw );
 		return true;
 	}
 	void IDP::SetADIReference( void )
 	{
-		if (pUniversalPointing != NULL) pUniversalPointing->SetADIReference();
+		if (pUniversalPointing != NULL) SwUnivPointing()->SetADIReference();
 	}
 
 	int IDP::GetADIError( void )
@@ -942,11 +959,11 @@ namespace dps {
 		switch (usIDPID)
 		{
 			case 1:
-				return pIO_Control->GetSWPos( SW_ADI_ERROR_F6 );
+				return SwIOControl()->GetSWPos( SW_ADI_ERROR_F6 );
 			case 2:
-				return pIO_Control->GetSWPos( SW_ADI_ERROR_F8 );
+				return SwIOControl()->GetSWPos( SW_ADI_ERROR_F8 );
 			case 4:
-				return pIO_Control->GetSWPos( SW_ADI_ERROR_A6U );
+				return SwIOControl()->GetSWPos( SW_ADI_ERROR_A6U );
 			default:
 				return 1;// switch in MED
 		}
@@ -957,11 +974,11 @@ namespace dps {
 		switch (usIDPID)
 		{
 			case 1:
-				return pIO_Control->GetSWPos( SW_ADI_RATE_F6 );
+				return SwIOControl()->GetSWPos( SW_ADI_RATE_F6 );
 			case 2:
-				return pIO_Control->GetSWPos( SW_ADI_RATE_F8 );
+				return SwIOControl()->GetSWPos( SW_ADI_RATE_F8 );
 			case 4:
-				return pIO_Control->GetSWPos( SW_ADI_RATE_A6U );
+				return SwIOControl()->GetSWPos( SW_ADI_RATE_A6U );
 			default:
 				return 1;// switch in MED
 		}
@@ -969,47 +986,47 @@ namespace dps {
 
 	bool IDP::GetMECOConfirmedFlag( void ) const
 	{
-		return pSSME_Operations->GetMECOConfirmedFlag();
+		return SwSSMESop()->GetMECOConfirmedFlag();
 	}
 
 	bool IDP::GetAutoThrottleState( void ) const
 	{
-		return pAscentDAP->GetAutoThrottleState();
+		return SwAscentDAP()->GetAutoThrottleState();
 	}
 
 	VECTOR3 IDP::GetAttitudeErrors_AscentDAP( void ) const
 	{
-		return pAscentDAP->GetAttitudeErrors();
+		return SwAscentDAP()->GetAttitudeErrors();
 	}
 
 	VECTOR3 IDP::GetAttitudeErrors_AerojetDAP( void ) const
 	{
-		return pAerojetDAP->GetAttitudeErrors();
+		return SwAerojetDAP()->GetAttitudeErrors();
 	}
 
 	VECTOR3 IDP::GetRates( void ) const
 	{
-		return pAerojetDAP->GetRates();
+		return SwAerojetDAP()->GetRates();
 	}
 
 	VECTOR3 IDP::GetAttitudeCommandErrors( void ) const
 	{
-		return pOMSBurnSoftware->GetAttitudeCommandErrors();
+		return SwOMSBurn()->GetAttitudeCommandErrors();
 	}
 
 	bool IDP::GetAutoPitchState( void ) const
 	{
-		return pAerojetDAP->GetAutoPitchState();
+		return SwAerojetDAP()->GetAutoPitchState();
 	}
 
 	bool IDP::GetAutoRollYawState( void ) const
 	{
-		return pAerojetDAP->GetAutoRollYawState();
+		return SwAerojetDAP()->GetAutoRollYawState();
 	}
 
 	bool IDP::GetAutoSpeedbrakeState( void ) const
 	{
-		return pAerojetDAP->GetAutoSpeedbrakeState();
+		return SwAerojetDAP()->GetAutoSpeedbrakeState();
 	}
 
 	bool IDP::GetAerosurfacePositions( double& LOB, double& LIB, double& RIB, double& ROB, double& Aileron, double& Rudder, double& BodyFlap, double& SpeedBrake_Pos, double& SpeedBrake_Cmd ) const
@@ -1190,108 +1207,108 @@ namespace dps {
 
 	bool IDP::GetWOW( void ) const
 	{
-		return pLanding_SOP->GetWOWLON();
+		return SwLandingSop()->GetWOWLON();
 	}
 
 	double IDP::GetNZError( void ) const
 	{
-		return pAerojetDAP->GetNZError();
+		return SwAerojetDAP()->GetNZError();
 	}
 
 	bool IDP::GetPrefinalState( void ) const
 	{
-		return pAerojetDAP->GetPrefinalState();
+		return SwAerojetDAP()->GetPrefinalState();
 	}
 
 	double IDP::GetYRunwayPositionError( void ) const
 	{
-		return pAerojetDAP->GetYRunwayPositionError();
+		return SwAerojetDAP()->GetYRunwayPositionError();
 	}
 
 	bool IDP::GetOnHACState( void ) const
 	{
-		return pAerojetDAP->GetOnHACState();
+		return SwAerojetDAP()->GetOnHACState();
 	}
 
 	double IDP::GetHACRadialError( void ) const
 	{
-		return pAerojetDAP->GetHACRadialError();
+		return SwAerojetDAP()->GetHACRadialError();
 	}
 
 	double IDP::GetTimeToHAC( void ) const
 	{
-		return pAerojetDAP->GetTimeToHAC();
+		return SwAerojetDAP()->GetTimeToHAC();
 	}
 
 	double IDP::GetdeltaAZ( void ) const
 	{
-		return pAerojetDAP->GetdeltaAZ();
+		return SwAerojetDAP()->GetdeltaAZ();
 	}
 
 	void IDP::GetSelectedRunway( char* rw ) const
 	{
-		pAerojetDAP->GetSelectedRunway( rw );
+		SwAerojetDAP()->GetSelectedRunway( rw );
 		return;
 	}
 
 	bool IDP::GetApproachAndLandState( void ) const
 	{
-		return pAerojetDAP->GetApproachAndLandState();
+		return SwAerojetDAP()->GetApproachAndLandState();
 	}
 
 	double IDP::GetVacc( void ) const
 	{
-		return pAerojetDAP->GetVacc();
+		return SwAerojetDAP()->GetVacc();
 	}
 
 	double IDP::GetHTA( void ) const
 	{
-		return pAerojetDAP->GetHTA();
+		return SwAerojetDAP()->GetHTA();
 	}
 
 	double IDP::GetGlideSlopeDistance( void ) const
 	{
-		return pAerojetDAP->GetGlideSlopeDistance();
+		return SwAerojetDAP()->GetGlideSlopeDistance();
 	}
 
 	double IDP::GetNZ( void ) const
 	{
-		return pAerojetDAP->GetNZ();
+		return SwAerojetDAP()->GetNZ();
 	}
 
 	double IDP::GetdeltaAZLimit( void ) const
 	{
-		return pAerojetDAP->GetdeltaAZLimit();
+		return SwAerojetDAP()->GetdeltaAZLimit();
 	}
 
 	double IDP::GetSelectedRunwayHeading( void ) const
 	{
-		return pAerojetDAP->GetSelectedRunwayHeading();
+		return SwAerojetDAP()->GetSelectedRunwayHeading();
 	}
 
 	double IDP::GetTargetHeading( void ) const
 	{
-		return pAscentDAP->GetTargetHeading();
+		return SwAscentDAP()->GetTargetHeading();
 	}
 
 	bool IDP::GetFCSmode( void ) const
 	{
-		return pAscentDAP->GetFCSmode();
+		return SwAscentDAP()->GetFCSmode();
 	}
 
 	double IDP::GetAltitude( void ) const
 	{
-		return pAerojetDAP->GetAltitude();
+		return SwAerojetDAP()->GetAltitude();
 	}
 
 	double IDP::GetAltitudeRate( void ) const
 	{
-		return pAerojetDAP->GetAltitudeRate();
+		return SwAerojetDAP()->GetAltitudeRate();
 	}
 
 	double IDP::GetVrel( void ) const
 	{
-		return pAerojetDAP->GetVrel();
+		return SwAerojetDAP()->GetVrel();
 	}
 
 	double IDP::GetSelectedRunwayRange( void ) const
@@ -1355,12 +1372,12 @@ namespace dps {
 
 	double IDP::GetCrossTrack(void) const
 	{
-		return pAscentDAP->GetCrossTrack();
+		return SwAscentDAP()->GetCrossTrack();
 	}
 
 	double IDP::GetDeltaInclination(void) const
 	{
-		return pAscentDAP->GetDeltaInclination();
+		return SwAscentDAP()->GetDeltaInclination();
 	}
 
 	int IDP::GetChecklistMajorMode() const
