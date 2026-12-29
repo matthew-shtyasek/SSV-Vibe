@@ -334,6 +334,7 @@ const int RCS_R5R = 13;
 // Interface for derived vessel class: Atlantis
 // ==========================================================
 
+namespace vc { class FdfBookRack; }
 class Atlantis: public VESSEL4
 {
 	friend class ChecklistConnector;
@@ -694,6 +695,7 @@ class Atlantis: public VESSEL4
 		DiscreteBundleManager* bundleManager;
 
 		vc::MDU* mdus[11];
+		vc::FdfBookRack* pFdfBooks = NULL;// interactive FDF physical books in the VC (click -> Checklist MFD)
 
 		bool SERCstop;
 
@@ -929,6 +931,7 @@ class Atlantis: public VESSEL4
 		virtual DiscreteBundleManager* BundleManager() const;
 		mission::Mission* GetMissionData() const;
 		ChecklistController* GetChecklist( void ) const { return pChecklist; }
+		int GetChecklistMfdMode( void ) const { return checklistMfdID; }
 		SSVOptions* GetOptions( void ) const;
 
 		/** @return identifier of the run of the mission (FlightLog.h): the one of the scenario, or, for a scenario that has none (a mission started from the menu, an old or a hand made one), a new one */

@@ -63,6 +63,14 @@ public:
 	DWORD width;
 	DWORD height;
 
+	/** Switches this MFD instance to the active procedure screen and refreshes display and buttons (used by physical FDF books). */
+	void ShowActiveProcedure();
+	/** Applies ShowActiveProcedure to all live ChecklistMFD instances of the vessel; returns how many were updated. */
+	static int ShowActiveOnLiveInstances( Atlantis* sts );
+
+private:
+	Atlantis* ownerSts;
+
 protected:
 	int screen;
 

@@ -363,6 +363,7 @@
     <ClCompile Include="vc\CTVM.cpp" />
     <ClCompile Include="vc\Keyboard.cpp" />
     <ClCompile Include="vc\MDU.cpp" />
+    <ClCompile Include="vc\FdfBookRack.cpp" />
     <ClCompile Include="mission\Mission.cpp" />
     <ClCompile Include="MissionFileManagement.cpp" />
     <ClCompile Include="MPM.cpp" />
@@ -736,6 +737,8 @@
     <ClInclude Include="vc\CTVM.h" />
     <ClInclude Include="vc\Keyboard.h" />
     <ClInclude Include="vc\MDU.h" />
+    <ClInclude Include="vc\FdfBookRack.h" />
+    <ClInclude Include="vc\FdfBookMap.h" />
     <ClInclude Include="meshres.h" />
     <ClInclude Include="meshres_ODS.h" />
     <ClInclude Include="meshres_vc_a7a3.h" />

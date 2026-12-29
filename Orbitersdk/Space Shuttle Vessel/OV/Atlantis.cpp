@@ -201,6 +201,7 @@ Date         Developer
 #define STRICT 1
 #define ORBITER_MODULE
 #include "Atlantis.h"
+#include "vc/FdfBookRack.h"
 #include "../SRB/SRB.h"
 #include "../ET/ET.h"
 #include "CRT.h"
@@ -960,6 +961,7 @@ Atlantis::~Atlantis()
 	exitPhase( "report_spawn" );
 
 	if (checklistMfdID >= 0) UnregisterMFDMode( checklistMfdID );
+	if (pFdfBooks != NULL) { delete pFdfBooks; pFdfBooks = NULL; }
 	delete pChecklist;
 	pChecklist = nullptr;
 	delete pgForward;
@@ -2997,6 +2999,8 @@ bool Atlantis::clbkLoadVC( int id )
 				if (mdus[i] != NULL) oapiOpenMFD( mfdID, i );
 			}
 		}
+		if (pFdfBooks == NULL) pFdfBooks = new vc::FdfBookRack( this );
+		pFdfBooks->RegisterVC();
 		oapiCameraSetCockpitDir(0, 0);
 
 		// the position of the station is the base of the free movement of the head
@@ -3044,6 +3048,7 @@ bool Atlantis::clbkVCMouseEvent( int id, int event, VECTOR3& p )
 			}
 		}
 
+		if ((pFdfBooks != NULL) && pFdfBooks->OnVCMouseEvent( id, event, p )) return true;// book click quads take priority over panels behind them
 		if (pgForward->OnVCMouseEvent( id, event, p ))
 			return true;
 		if (pgLeft->OnVCMouseEvent( id, event, p ))

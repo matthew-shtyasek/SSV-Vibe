@@ -62,6 +62,11 @@ int ChecklistMFD::Register( VESSEL4 *vessel )
 	return vessel->RegisterMFDMode( spec );
 }
 
+namespace
+{
+	std::vector<ChecklistMFD*> g_liveChecklistMfds;
+}
+
 ChecklistMFD::ChecklistMFD( DWORD w, DWORD h, VESSEL *vessel ) : MFD2( w, h, vessel )
 {
 	// This mode is only registered by Atlantis, so the cast is safe.
@@ -84,6 +89,7 @@ ChecklistMFD::ChecklistMFD( DWORD w, DWORD h, VESSEL *vessel ) : MFD2( w, h, ves
 	HiLghtdLineDown = false;
 	bDisplayMET = true;
 
+	ownerSts = sts;
 	// background: mission specific first, then the generic one (paths under Textures)
 	hBackground = NULL;
 	if (sts->GetMissionData())
@@ -92,12 +98,40 @@ ChecklistMFD::ChecklistMFD( DWORD w, DWORD h, VESSEL *vessel ) : MFD2( w, h, ves
 		hBackground = oapiLoadTexture( f.c_str() );
 	}
 	if (!hBackground) hBackground = oapiLoadTexture( "SSV\\ChecklistMFD\\Background.dds" );
+	g_liveChecklistMfds.push_back( this );
 }
 
 ChecklistMFD::~ChecklistMFD()
 {
 	// NASSP: do not stop flashing here; the MFD is destroyed on every panel change.
+	for (std::vector<ChecklistMFD*>::iterator it = g_liveChecklistMfds.begin(); it != g_liveChecklistMfds.end(); ++it)
+		if (*it == this) { g_liveChecklistMfds.erase( it ); break; }
 	if (hBackground) oapiReleaseTexture( hBackground );
+}
+
+void ChecklistMFD::ShowActiveProcedure()
+{
+	screen = PROG_CHKLST;
+	CurrentStep = 0;
+	TopStep = 0;
+	displayedGroup = -1;
+	displayedIndex = -1;
+	displayedScheduledGroup = -1;
+	InvalidateDisplay();
+	InvalidateButtons();
+}
+
+int ChecklistMFD::ShowActiveOnLiveInstances( Atlantis* sts )
+{
+	if (sts == NULL) return 0;
+	int n = 0;
+	for (size_t i = 0; i < g_liveChecklistMfds.size(); i++)
+		if ((g_liveChecklistMfds[i] != NULL) && (g_liveChecklistMfds[i]->ownerSts == sts))
+		{
+			g_liveChecklistMfds[i]->ShowActiveProcedure();
+			n++;
+		}
+	return n;
 }
 
 void ChecklistMFD::DrawBackground( oapi::Sketchpad* skp )

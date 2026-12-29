@@ -222,6 +222,11 @@ inline constexpr unsigned int AID_A15 = 6180;
 inline constexpr unsigned int AID_AFTMDU = 6190;
 	inline constexpr unsigned int AID_RHC_BFS_L = 6191;// left RHC BFS ENGAGE pushbutton (GRP_RHC_LEFT_BFS_MODE_VC on main VC mesh)
 	inline constexpr unsigned int AID_RHC_BFS_R = 6192;// right RHC BFS ENGAGE pushbutton (GRP_RHC_RIGHT_BFS_MODE_VC on main VC mesh)
+	inline constexpr unsigned int AID_FDF_BOOK_ASCENT = 6200;// physical FDF books click areas (6200..6204; mesh SSV\OV\fdfBooks.msh, mapping in FdfBookMap.h)
+	inline constexpr unsigned int AID_FDF_BOOK_BFS = 6201;
+	inline constexpr unsigned int AID_FDF_BOOK_PCL = 6202;
+	inline constexpr unsigned int AID_FDF_BOOK_ORBIT = 6203;
+	inline constexpr unsigned int AID_FDF_BOOK_ENTRY = 6204;
 
 
 

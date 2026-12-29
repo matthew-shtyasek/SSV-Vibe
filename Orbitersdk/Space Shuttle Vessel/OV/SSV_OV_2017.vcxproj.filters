@@ -205,6 +205,9 @@
     <ClCompile Include="vc\MDU.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="vc\FdfBookRack.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="vc\MDU_AEPFD_Display.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -1081,6 +1084,12 @@
       <Filter>Software\GNC</Filter>
     </ClInclude>
     <ClInclude Include="vc\MDU.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="vc\FdfBookRack.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="vc\FdfBookMap.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="MPM.h">
