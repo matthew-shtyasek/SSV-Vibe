@@ -1,0 +1,75 @@
+{
+  "excluded": ["Reserved legacy HUD", "Reserved legacy liftoff"],
+  "hardware_requirements": {"Fork RMS EE Rigid Check": "RMS"},
+  "books": [
+    {
+      "id": "ASC", "title": "Ascent Checklist", "format": "small",
+      "groups": [
+        "Fork Prelaunch", "Fork Ascent MECO ET", "Fork APU HYD Start", "APU HYD Start",
+        "OMS and boiler readiness", "Prelaunch readiness", "Ascent and separation",
+        "MPS launch preparation", "Final launch readiness", "Prelaunch Setup", "T-32 BFC CRT",
+        "T-30 OMS and Boilers", "T-16 MPS Helium", "T-9 GLS", "T-6m15 APU Pre-Start",
+        "T-5 APU Start", "Post MECO", "Ingress Switch Check", "Pre and Post Ingress",
+        "T-32 PASS BFS Xfer Prep", "T-30 OMS GN2 and WSB", "T-25 OPS 1 Load",
+        "T-16 MPS He Reconfig", "T-9 Go for Launch", "T-8 ESS Buses to FC",
+        "T-2m30 Clear CW and Suit", "Ascent Procedures", "ET SEP Inhibit", "Post OMS 1 ET Photo",
+        "Insertion Burn Setup", "OMS-1 Burn", "OMS-2 Followup", "OMS-2 Burn",
+        "OMS 2 Burn Setup", "OMS 2 Burn Prep and Mnvr", "OMS 2 Burn",
+        "BFS Prep and Tracking Check", "BFS Engage OPS Transition", "BFS Disengage and PASS Recovery"
+      ]
+    },
+    {
+      "id": "POST", "title": "Post Insertion Checklist", "format": "small",
+      "groups": [
+        "Fork Post Insertion", "Post insertion and coast", "APU Shutdown", "MPS Power Down",
+        "ET Umbilical Doors", "Deferred safing", "APU HYD Shutdown", "FES Htr and OPS 105",
+        "ET Umbilical Door Closure", "Post OMS 2", "Config GPCs for OPS 2",
+        "PL Bus Act and Aft Station", "Config for PLBD Ops", "Open PLBDs", "PL Bay Floods Off",
+        "Go for Orbit Ops", "Star Tracker Activation", "Ku-Band Antenna Deploy"
+      ]
+    },
+    {
+      "id": "ORB", "title": "Orbit Operations Checklist", "format": "large",
+      "groups": [
+        "Fork OMS Maneuver", "Fork Orbit Operations", "Fork EPS Nominal", "Fork Nominal System Checks",
+        "Fork OMS Dual Engine", "Fork DAP LVLH Check", "Orbit operations",
+        "Payload bay doors and radiators", "PLB Doors", "PLB Doors and Ku", "Plane Change Notes",
+        "Orbit OMS Burn", "Orbit OMS Post Burn", "Auto Reboost", "OFT-1 flight tests"
+      ]
+    },
+    {
+      "id": "PDRS", "title": "PDRS Operations Checklist", "format": "large",
+      "groups": ["Fork RMS EE Rigid Check", "RMS activation", "RMS stow", "OBSS Handoff SSRMS to SRMS",
+        "OBSS Handoff SRMS to SSRMS", "Release ROEU Latches", "Latch ROEU Latches"]
+    },
+    {
+      "id": "PL", "title": "Payload Operations Checklist", "format": "large",
+      "groups": ["SPACEHAB operations", "IUS TDRS deployment", "OFT-3 orbit and RMS review", "HST deployment", "PFTA operations"]
+    },
+    {
+      "id": "RNDZ", "title": "Rendezvous Checklist", "format": "large",
+      "groups": [
+        "ODS rendezvous and docking", "ISS rendezvous and docking", "ISS departure",
+        "Mir rendezvous and docking", "Mir departure", "Aft Flt Station for Rndz",
+        "Docking Mech Initialization", "Docking Mech Powerup", "Docking Prep", "Docking Ring Extension",
+        "Docking Sequence", "Docking Mech Powerdown", "Configure for Separation", "Undocking Prep", "Undocking Operations"
+      ]
+    },
+    {
+      "id": "EVA", "title": "EVA Checklist", "format": "large",
+      "groups": ["EVA Inhibit Pad Orbiter"]
+    },
+    {
+      "id": "DOP", "title": "Deorbit Preparation Checklist", "format": "large",
+      "groups": ["Deorbit preparation", "Deorbit Prep Outline", "Ku-Band Antenna Stow", "Close PLBDs"]
+    },
+    {
+      "id": "ENT", "title": "Entry Checklist", "format": "small",
+      "groups": [
+        "Fork Deorbit Entry", "Fork Approach Landing", "Fork Postlanding Safing", "Entry preparation",
+        "Landing and rollout", "Postlanding safing", "Deorbit Burn 2 Eng", "Post Deorbit Burn", "Entry Maneuvers",
+        "BFS Prep and Tracking Check", "BFS Engage OPS Transition", "BFS Disengage and PASS Recovery"
+      ]
+    }
+  ]
+}
