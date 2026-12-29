@@ -15,7 +15,7 @@ Date         Developer
 
 namespace dps
 {
-	SimpleShuttleBus::SimpleShuttleBus():failedMask(0),portModeMask(0),echoMask(0)
+	SimpleShuttleBus::SimpleShuttleBus():failedMask(0),portModeMask(0),echoMask(0),ioWindowOwner(NULL)
 	{
 	}
 

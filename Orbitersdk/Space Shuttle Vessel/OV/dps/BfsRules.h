@@ -29,6 +29,16 @@ namespace bfsclk
 		return (page == 0) || (page == 2) || (page == 6) || (page == 18) || (page == 19) || (page == 51) || (page == 55) || (page == 99);
 	}
 
+	inline constexpr int BfsPageUndefined = 65535;// (unsigned short)-1 (IDP MODE_UNDEFINED) — base MM page / BFS MEMORY in MM 0
+
+	/** Page actually drawn/addressed by BFS: unsupported carried-over page numbers resolve to the base MM display (65535).
+	 *  Shared by OnPaint and ITEM routing so crew can never type ITEMs into an invisible PASS SPEC (e.g. SPEC 1 port moding). */
+	inline int EffectiveBfsPage( int page )
+	{
+		if ((page == BfsPageUndefined) || IsBfsGncPage( page )) return page;
+		return BfsPageUndefined;
+	}
+
 	namespace detail
 	{
 		inline bool Digit( char c ) { return (c >= '0') && (c <= '9'); }
@@ -59,12 +69,18 @@ namespace bfsclk
 		}
 	}
 
-	/** Parses a BFS TIME UPDATES value: "DDD/HH:MM:SS(.sss)" or "HH:MM:SS(.sss)" or plain seconds "1234(.5)". */
+	/** Parses a BFS TIME UPDATES value from a real DEU keyboard: IDP ITEM data always starts with '+' (or '-' for negatives, rejected here).
+	 *  SSV keyboard has digits, '+' and '.' (NO '/' and NO ':'), so primary formats are:
+	 *    plain seconds "1234(.5)" (entered as ITEM 39+1234 EXEC) or 6-digit HHMMSS "HHMMSS" (e.g. 083000 = 8h30m00s).
+	 *  API callers may also pass unprefixed DDD/HH:MM:SS or HH:MM:SS strings. */
 	inline bool ParseBfsTimeSeconds( const char* s, double& outSec )
 	{
 		if ( s == 0 ) return false;
 		const char* p = detail::SkipSp( s );
-		if ( *p == '\0' ) return false;
+		if ( *p == '+' ) p = detail::SkipSp( p + 1 );// IDP OnExec keeps the mandatory '+' sign at the start of item Data
+		if ( *p == '\0' || *p == '-' ) return false;
+		int firstDigits = 0;
+		for ( const char* q = p; detail::Digit( *q ); q++ ) firstDigits++;
 		long a = 0, b = 0;
 		if ( !detail::ReadInt( p, a ) ) return false;
 		p = detail::SkipSp( p );
@@ -98,7 +114,17 @@ namespace bfsclk
 		}
 		else
 		{
-			// plain seconds value: a may have fractional part after '.'
+			// plain seconds value (with optional '.fraction'), or exactly 6 integer digits as HHMMSS clock time on the DEU keyboard
+			if ((firstDigits == 6) && (*p != '.'))
+			{
+				const long h = a / 10000L;
+				const long m = (a / 100L) % 100L;
+				const long s2 = a % 100L;
+				if ((m >= 60) || (s2 >= 60) || (h >= 100)) return false;
+				total = ((double)h * 3600.0) + ((double)m * 60.0) + (double)s2;
+			}
+			else
+			{
 			double sec = (double)a;
 			if ( *p == '.' )
 			{
@@ -109,6 +135,7 @@ namespace bfsclk
 				sec += frac;
 			}
 			total = sec;
+			}
 		}
 		p = detail::SkipSp( p );
 		if ( *p != '\0' ) return false;

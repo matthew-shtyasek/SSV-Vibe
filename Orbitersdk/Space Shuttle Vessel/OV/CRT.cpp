@@ -46,8 +46,11 @@ bool CRT::Update( oapi::Sketchpad* skp )
 	{
 		if (!mdu)
 		{
-			HDC hDC = skp ? skp->GetDC() : NULL;
-			if ( hDC ) PatBlt( hDC, 0, 0, (int)GetWidth(), (int)GetHeight(), BLACKNESS );
+			if ( skp != NULL )
+			{
+				HDC hDC = skp->GetDC();
+				if ( hDC ) PatBlt( hDC, 0, 0, (int)GetWidth(), (int)GetHeight(), BLACKNESS );
+			}
 			return true;
 		}
 		mdu->PaintDisplay( skp, (int)GetWidth(), (int)GetHeight() );// always paints black when MDU supply is off (never the default blue MFD background)

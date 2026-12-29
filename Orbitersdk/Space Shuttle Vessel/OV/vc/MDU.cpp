@@ -235,6 +235,7 @@ namespace vc
 		if ( !lastEmissiveKnown || (powerNow != lastEmissivePowered) ) ApplyEmissiveForPower( powerNow );
 		if ( bPowerKnob ) knobOffOut.ResetLine();
 		else knobOffOut.SetLine();
+		if ( !IsDisplayPowered() ) counting = false;
 	}
 
 	void MDU::OnSaveState( FILEHANDLE scn ) const
@@ -365,7 +366,7 @@ namespace vc
 		else if ((y >= 0.928f) && (y <= 0.976f))
 		{
 			// dead bezel buttons of an unpowered MDU do not respond (same as external MDU)
-			if ( !IsDisplayPowered() ) return true;
+			if ( !IsDisplayPowered() ) { counting = false; return true; }
 			float edgekeyClickPos = (x - 0.215f) / (0.802f - 0.215f); // calculate horizontal position of click relative to left edge of edgekey area (scaled between 0 and 1)
 			if ((edgekeyClickPos >= 0.0) && (edgekeyClickPos <= 0.08))
 			{

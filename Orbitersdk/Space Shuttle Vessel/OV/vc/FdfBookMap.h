@@ -34,10 +34,10 @@ namespace fdfbook
 	// Parse-friendly single-line rows: tools/gen-fdf-books.py reads these exact rows to place cover quads on the same millimetres.
 	inline constexpr Layout BOOK_LAYOUT[FDF_BOOK_COUNT] = {
 		{ -1.0820, 2.7155, 13.8049, 0.1000, 0.1350 },// FDF_BOOK_ASCENT: CDR left closeout Velcro rack (outside L4 panel)
-		{ 1.0720, 2.8055, 13.8049, 0.1000, 0.1350 },// FDF_BOOK_BFS: right forward closeout upper FDF rack
-		{ 1.1020, 2.6375, 13.8049, 0.1000, 0.1350 },// FDF_BOOK_PCL: right forward closeout lower rack (3.3 cm clear of BFS binder)
-		{ -0.1170, 2.9970, 12.3071, 0.1000, 0.1350 },// FDF_BOOK_ORBIT: aft wall A2 left wing (outside AID_A2)
-		{ 0.1030, 2.9970, 12.3071, 0.1000, 0.1350 },// FDF_BOOK_ENTRY: aft wall A2 right wing (outside AID_A2)
+		{ 1.2050, 2.4275, 13.8049, 0.1000, 0.1350 },// FDF_BOOK_BFS: right closeout FDF rack (ray-clear 35/35, 13 cm clear of switch bboxes)
+		{ 1.3150, 2.3125, 13.8049, 0.1000, 0.1350 },// FDF_BOOK_PCL: right closeout FDF rack beside/below BFS (non-overlapping, 1.8 cm clear of switch bboxes)
+		{ -0.1170, 2.9970, 12.2668, 0.1000, 0.1350 },// FDF_BOOK_ORBIT: aft wall A2 left wing on actual wall plane z=12.2668 (outside AID_A2, 8.4 cm clear)
+		{ 0.1030, 2.9970, 12.2668, 0.1000, 0.1350 },// FDF_BOOK_ENTRY: aft wall A2 right wing on actual wall plane z=12.2668 (outside AID_A2, 2.5 cm clear)
 	};
 
 	inline constexpr double BACK_OFFSET = 0.002;// Velcro pad thickness [m]

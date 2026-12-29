@@ -119,6 +119,7 @@ private:
 	unsigned short physicalID = 1;// physical GPC unit (1 GNC, 2 SM, 5 BFS)
 	bool bfsMode = false;// this instance runs the BFS software on physical GPC 5
 	bool bfsTracking = false;// pre-engage BFS tracking PASS (in sync, >=2 healthy FC strings, OPS 1/3/6)
+	bool bfsTrackPrev = true;// diagnostics logging of tracking loss/recovery per instance
 	bool bfsEngagedPrev = false;
 	bool bfcPortsBound = false;
 	SimpleGPCSystem* pPassGnc = NULL;// PASS GNC computer (physical GPC 1) that BFS listens to

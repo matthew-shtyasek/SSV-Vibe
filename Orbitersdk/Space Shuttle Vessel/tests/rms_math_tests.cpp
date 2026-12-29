@@ -6430,6 +6430,14 @@ static void test_acc3_bfs_rules_and_clock( void )
 	CHECK( !ParseBfsTimeSeconds( "", sec ) && !ParseBfsTimeSeconds( "abc", sec ) && !ParseBfsTimeSeconds( "-5", sec ) );
 	CHECK( !ParseBfsTimeSeconds( "12:99:00", sec ) && !ParseBfsTimeSeconds( "12:00:60", sec ) && !ParseBfsTimeSeconds( "120/25:00:00", sec ) );
 	CHECK( !ParseBfsTimeSeconds( "12:30", sec ) && !ParseBfsTimeSeconds( "10 extra", sec ) && !ParseBfsTimeSeconds( ".5", sec ) );
+	// DEU keyboard typeable forms: mandatory '+' sign from IDP OnExec, plain seconds and 6-digit HHMMSS; negative rejected
+	CHECK( ParseBfsTimeSeconds( "+3600", sec ) && sec == 3600.0 );
+	CHECK( ParseBfsTimeSeconds( "+1234.5", sec ) && sec == 1234.5 );
+	CHECK( ParseBfsTimeSeconds( "083000", sec ) && sec == 30600.0 );
+	CHECK( ParseBfsTimeSeconds( "+130000", sec ) && sec == 46800.0 );
+	CHECK( !ParseBfsTimeSeconds( "+", sec ) && !ParseBfsTimeSeconds( "-5", sec ) && !ParseBfsTimeSeconds( "+126060", sec ) );
+	CHECK( EffectiveBfsPage( 18 ) == 18 && EffectiveBfsPage( 99 ) == 99 && EffectiveBfsPage( BfsPageUndefined ) == BfsPageUndefined );
+	CHECK( EffectiveBfsPage( 1 ) == BfsPageUndefined && EffectiveBfsPage( 20 ) == BfsPageUndefined && EffectiveBfsPage( 78 ) == BfsPageUndefined );
 
 	unsigned short d = 9, h = 9, m = 9, s = 9;
 	BfsClockFields( 120.0 * 86400.0 + 3661.0, d, h, m, s );

@@ -90,6 +90,7 @@ namespace dps
 			unsigned int failedMask;// bit n - 1: the data bus n has failed
 			unsigned int portModeMask;// bit n - 1: the unit n is port moded (secondary ports)
 			unsigned int echoMask;// bit a: the MDM of the terminal a answers the return word wrong
+			SimpleBTU* ioWindowOwner;// GPC currently inside its synchronous pFCOS_IO->input() window on this vessel bus (NULL outside windows)
 
 		public:
 			SimpleShuttleBus();
@@ -115,6 +116,11 @@ namespace dps
 			bool IsReachable( unsigned short TermID ) const;
 
 			void SendCommand( const SIMPLEBUS_COMMAND_WORD& cw, SIMPLEBUS_COMMANDDATA_WORD* cdw );
+
+			/** Per-vessel GPC input() window tracking (no process-global statics): prevents GPCs from consuming another computer's poll replies. */
+			void BeginIoWindow( SimpleBTU* owner ) {ioWindowOwner = owner;}
+			void EndIoWindow( SimpleBTU* owner ) {if (ioWindowOwner == owner) ioWindowOwner = NULL;}
+			SimpleBTU* IoWindowOwner( void ) const {return ioWindowOwner;}
 	};
 }
 

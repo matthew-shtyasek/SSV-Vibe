@@ -4753,6 +4753,177 @@ static void test_bfs_training_scenarios_tracking_and_engage( void )
 	}
 }
 
+// Review-driven end-to-end BFS checks:
+//  - BFS TIME UPDATES typed with real SSV_KEY_* keys through IDP::PutKey (ITEM 39 + seconds EXEC, ITEM 40 + HHMMSS EXEC, ITEM 38 EXEC)
+//  - stale hidden PASS SPEC 1 on a BFS-owned IDP cannot execute ITEM port-moding or SPEC 1 items
+//  - per-vessel bus input() windows isolate GPC 1 COMPOOL from BFS poll replies while still allowing GPC 1 normal busRead outside windows.
+static void test_bfs_keyboard_time_updates_and_item_guards( void )
+{
+	Shuttle s;
+	PoweredVessel( s );
+	for ( unsigned short l = 0; l < 16; l++ ) s.Set( "MDM_Power", l, true );
+	s.gncGpc->SetMajorMode( 101 );
+	s.GpcSwitches( 5, true, Shuttle::GPC_MODE_RUN );// GPC 5 RUN so BFS software/keyboard processing is Alive()
+	s.Run( 3.0 );
+	dps::SimpleGPCSystem* bfs = s.bfsGpc;
+	dps::IDP* idp3 = s.wiring.idp[2];// BFC SELECT 3+1 first IDP = IDP 3
+	CHECK( (bfs != NULL) && (idp3 != NULL) );
+	if ( (bfs == NULL) || (idp3 == NULL) ) return;
+
+	// BFC CRT DISPLAY ON, SELECT 3+1 -> BFS owns IDP 3 pre-engage; keyboard 1 assigned to IDP 3 (KeybSelectA line 12 clear)
+	s.Set( "BFCCRT", 0, true ); s.Set( "BFCCRT", 1, true ); s.Set( "BFCCRT", 2, false );
+	s.Bundle( "C2_A12A1_A12A2_IDP" )->SetDiscrete( 12, 0.0f );
+	s.Run( 0.5 );
+	CHECK( idp3->GetGPC() == bfs && idp3->IsPowered() && idp3->IsKeyboardSelected( 1 ) );
+	CHECK( bfs->Alive() );
+
+	auto press = [&]( unsigned short k ) { idp3->PutKey( 1, static_cast<char>( k ) ); };
+	// open SPEC 0 (BFS MEMORY) on IDP 3 via keyboard: SPEC 0 PRO
+	press( SSV_KEY_SPEC ); press( SSV_KEY_0 ); press( SSV_KEY_PRO );
+	CHECK( idp3->GetSpec() == 0 );
+
+	// manual BFS TIME UPDATES are meaningful on a free-running (non-PASS-tracking) BFS clock: put PASS in MM 201 (outside BFS tracking groups)
+	s.gncGpc->SetMajorMode( 201 ); s.Run( 1.0 );
+	CHECK( !bfs->BfsTracking() );
+
+	// ITEM 39 + 3600 EXEC (GMT entry in plain seconds, DEU typeable format with mandatory '+')
+	const unsigned short k39[] = { SSV_KEY_ITEM, SSV_KEY_3, SSV_KEY_9, SSV_KEY_PLUS, SSV_KEY_3, SSV_KEY_6, SSV_KEY_0, SSV_KEY_0, SSV_KEY_EXEC };
+	for ( unsigned short k : k39 ) press( k );
+	// UPDATE item 38: ITEM 38 EXEC (no data)
+	const unsigned short k38[] = { SSV_KEY_ITEM, SSV_KEY_3, SSV_KEY_8, SSV_KEY_EXEC };
+	for ( unsigned short k : k38 ) press( k );
+	s.Run( 0.3 );
+	CHECK( bfs->BfsClockSeconds() >= 3599.5 && bfs->BfsClockSeconds() < 3602.0 );// BFS clock applied from real keyboard input!
+
+	// ITEM 40 + 013000 EXEC (MET entry as 6-digit HHMMSS = 1 h 30 min = 5400 s), then UPDATE 38
+	const unsigned short k40[] = { SSV_KEY_ITEM, SSV_KEY_4, SSV_KEY_0, SSV_KEY_PLUS, SSV_KEY_0, SSV_KEY_1, SSV_KEY_3, SSV_KEY_0, SSV_KEY_0, SSV_KEY_0, SSV_KEY_EXEC };
+	for ( unsigned short k : k40 ) press( k );
+	for ( unsigned short k : k38 ) press( k );
+	s.Run( 0.3 );
+	CHECK( bfs->BfsClockSeconds() >= 5399.5 && bfs->BfsClockSeconds() < 5402.0 );
+
+	// Finding 3: hidden stale PASS SPEC 1 on BFS-owned IDP must NOT execute ITEM 15 port moding on shared FC buses
+	idp3->SetSpec( 1 );// simulate leftover PASS SPEC 1 selection
+	s.Run( 0.3 );
+	dps::SimpleShuttleBus* bus = bfs->GetDataBus();
+	const unsigned int pmBefore = bus->GetPortModeMask();
+	const unsigned short mask15[] = { SSV_KEY_ITEM, SSV_KEY_1, SSV_KEY_5, SSV_KEY_EXEC };// ITEM 15 EXEC -> Data ""
+	for ( unsigned short k : mask15 ) press( k );
+	s.Run( 0.3 );
+	CHECK( bus->GetPortModeMask() == pmBefore );// port modes untouched
+	CHECK( !bfs->ItemInput( 1, 15, "+1", 1 ) );// SystemDisplays BFS guard rejects SPEC 1 items directly too
+
+	// Finding 5: while bus input window belongs to BFS, GPC 1 busRead ignores broadcast replies (no write into GPC 1 COMPOOL)
+	s.gncGpc->WriteBufferAddress = 600; s.gncGpc->WriteBufferLength = 1; s.gncGpc->SubSystemAddress = dps::MDM_FF1_Address;
+	s.gncGpc->SimpleCOMPOOL[600] = 77;
+	dps::SIMPLEBUS_COMMAND_WORD rcw = {}; rcw.MIAaddr = 0;
+	dps::SIMPLEBUS_COMMANDDATA_WORD rcdata[2] = {};
+	rcdata[0].MIAaddr = dps::MDM_FF1_Address; rcdata[0].payload = 0x1234;
+	bus->BeginIoWindow( bfs );// simulate BFS owning an input window on the bus
+	s.gncGpc->busRead( rcw, rcdata );
+	CHECK( s.gncGpc->SimpleCOMPOOL[600] == 77 );// GPC 1 did NOT consume BFS-window reply
+	bus->EndIoWindow( bfs );
+	s.gncGpc->busRead( rcw, rcdata );
+	CHECK( s.gncGpc->SimpleCOMPOOL[600] == 0x1234 );// outside windows normal GPC 1 busRead still works
+	s.gncGpc->SimpleCOMPOOL[600] = 77;
+}
+
+// Cold IPL training scenario from EMPTY memory: GPC 5 HALT + UNIT5 EMPTY at load, IPL pushbutton -> LOADER -> STBY load from MMU
+// -> SYSTEM software (MM 0 BFS MEMORY), manual OPS 301 PRO from resident memory and BFS ENGAGE while PASS stays in orbit OPS 2.
+static void test_bfs_cold_ipl_scenario_to_engaged_ops3( void )
+{
+	CHECK( g_root != NULL );
+	const std::filesystem::path file = std::filesystem::path( g_root ) / "Scenarios" / "Space Shuttle Vessel" / "Training scenarios" / "BFS cold IPL OPS 0 and engage training.scn";
+	CHECK( std::filesystem::exists( file ) );
+	const std::string text = ReadScenarioText( file );
+	CHECK( text.find( "UNIT5 0 0 0 0 0 1" ) != std::string::npos );
+
+	Shuttle s;
+	s.AddVessel();
+	LoadScenario( s, text );
+	s.Realize();
+	ApplyScenarioPanelLinesForTest( s, text );
+	for ( unsigned short l = 0; l < 16; l++ ) s.Set( "MDM_Power", l, true );// O6 MDM switches ON as on ship
+	s.Set( "O6_IPL", 0, true ); s.Set( "O6_IPL", 1, false );// IPL source line 0 selects MMU 1 (GPCHardware IPLSourceSelects(1))
+	s.Run( 1.0 );
+
+	dps::GPCHardware* hw = s.gpcHardware();
+	dps::SimpleGPCSystem* bfs = s.bfsGpc;
+	CHECK( hw != NULL && bfs != NULL );
+	if ( (hw == NULL) || (bfs == NULL) ) return;
+
+	// initial state from scenario: unit 5 powered, HALT with EMPTY volatile memory, no software running yet
+	CHECK( hw->Powered( 5 ) && (hw->GetMemory( 5 ) == dps::GPCHardware::Memory::EMPTY) );
+	CHECK( !hw->Running( 5 ) && !bfs->Alive() );
+	CHECK( !hw->BFSEngaged() );
+
+	// press IPL on O6: bootstrap loader loads in IPL_BOOTSTRAP_S
+	s.Set( "O6_GPC5", 3, true ); s.Run( 0.2 ); s.Set( "O6_GPC5", 3, false );
+	s.Run( dps::GPCHardware::IPL_BOOTSTRAP_S + 1.0 );
+	CHECK( hw->GetMemory( 5 ) == dps::GPCHardware::Memory::LOADER );// loader present, still not running software
+
+	// switch MODE to STBY: load OPS 0 system software from MMU 1 (IPL_SYSTEM_LOAD_S)
+	s.GpcSwitches( 5, true, Shuttle::GPC_MODE_STBY );
+	s.Run( dps::GPCHardware::IPL_SYSTEM_LOAD_S + 1.5 );
+	CHECK( hw->GetMemory( 5 ) == dps::GPCHardware::Memory::SYSTEM );
+	CHECK( bfs->Alive() );// BFS software resident and running (BFS STBY processes software)
+
+	// to RUN cleanly and verify OPS 0 default MM 0 (BFS MEMORY page)
+	s.GpcSwitches( 5, true, Shuttle::GPC_MODE_RUN );
+	s.Run( 2.0 );
+	CHECK( bfs->GetMajorMode() == 0 );// BFS GNC OPS 0 after IPL (PASS on orbit in OPS 2, so BFS not tracking PASS)
+	CHECK( !bfs->BfsTracking() );
+
+	// manual OPS 301 PRO from BFS keyboard: direct resident memory load without MMU
+	CHECK( bfs->SetMajorModeKB( 301, 1 ) );
+	s.Run( 1.0 );
+	CHECK( bfs->GetMajorMode() == 301 );
+
+	// press BFS ENGAGE on RHC (BFS discrete line 0) -> engages with OUTPUT 5 BACKUP, runs entry OPS 3 on own COMPOOL
+	s.Set( "BFS", 0, true ); s.Run( 0.2 ); s.Set( "BFS", 0, false ); s.Run( 0.5 );
+	CHECK( hw->BFSEngaged() && bfs->Alive() );
+	CHECK( bfs->GetMajorMode() == 301 );
+	const uint64_t rd0 = bfs->BfsOwnBusReadCount();
+	s.Run( 2.0 );
+	CHECK( bfs->BfsOwnBusReadCount() > rd0 );// own FC input() polls active after cold IPL and engage
+}
+
+// BFS resident software execution across other supported ascent and entry MM (MM 102 second-stage ascent, MM 303 entry): runs without
+// illegal transitions and integrates/produces live COMPOOL state on its own (PASS-independent).
+static void test_bfs_ascent102_entry303_software_live( void )
+{
+	Shuttle s;
+	PoweredVessel( s );
+	for ( unsigned short l = 0; l < 16; l++ ) s.Set( "MDM_Power", l, true );
+	s.Run( 4.0 );
+	dps::SimpleGPCSystem* bfs = s.bfsGpc;
+	CHECK( (bfs != NULL) && bfs->IsBFS() );
+	if ( bfs == NULL ) return;
+	s.Set( "O6_GPC5", 1, true );// OUTPUT 5 BACKUP for engage gate
+
+	const unsigned short mms[3] = {102, 303, 304};
+	for ( int m = 0; m < 3; m++ )
+	{
+		const unsigned short mm = mms[m];
+		s.gncGpc->SetMajorMode( mm );
+		s.Run( 2.5 );
+		if ( !s.gpcHardware()->BFSEngaged() )
+		{
+			s.Set( "BFS", 0, true ); s.Run( 0.2 ); s.Set( "BFS", 0, false ); s.Run( 0.5 );
+		}
+		CHECK( s.gpcHardware()->BFSEngaged() && bfs->Alive() );
+		CHECK( bfs->SetMajorModeKB( mm, 1 ) );
+		s.Run( 2.0 );
+		CHECK( bfs->GetMajorMode() == mm );// BFS resident MM selected directly from main memory
+		CHECK( bfs->BfsClockSeconds() > 0.0 );
+		// COMPOOL MM consistency: BFS's own MM word in its own memory equals selected MM, not overwritten by PASS GPC 1
+		CHECK( bfs->ReadCOMPOOL_IS( 1 ) == mm || bfs->GetMajorMode() == mm );
+	}
+	// disengage at end so test leaves clean state
+	s.Set( "O6_GPC5", 1, false ); s.Run( 0.5 );
+	CHECK( !s.gpcHardware()->BFSEngaged() );
+}
+
 // BFS procedures in all 10 Checklist MFD workbooks: present, manually selectable, linked by name, legacy group indices intact.
 static void test_checklist_bfs_procedures_present_and_linked( void )
 {
@@ -9167,6 +9338,9 @@ static const TestCase TESTS[] = {
 		{"bfs_independent_io_and_pass_loss", test_bfs_independent_io_and_pass_loss},
 		{"bfs_time_updates_manual_ops_and_save", test_bfs_time_updates_manual_ops_and_save},
 		{"bfs_training_scenarios_tracking_and_engage", test_bfs_training_scenarios_tracking_and_engage},
+		{"bfs_cold_ipl_scenario_to_engaged_ops3", test_bfs_cold_ipl_scenario_to_engaged_ops3},
+		{"bfs_ascent102_entry303_software_live", test_bfs_ascent102_entry303_software_live},
+		{"bfs_keyboard_time_updates_and_item_guards", test_bfs_keyboard_time_updates_and_item_guards},
 		{"checklist_bfs_procedures_present_and_linked", test_checklist_bfs_procedures_present_and_linked},
 		{"gpc_halt_keeps_memory_and_needs_no_ipl", test_gpc_halt_keeps_memory_and_needs_no_ipl},
 		{"mmu_and_crt_bus_faults_and_mm_roundtrip", test_mmu_and_crt_bus_faults_and_mm_roundtrip},

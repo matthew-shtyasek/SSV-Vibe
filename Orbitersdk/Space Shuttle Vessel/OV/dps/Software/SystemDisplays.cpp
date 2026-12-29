@@ -129,7 +129,11 @@ namespace dps
 
 	bool SystemDisplays::ItemInput( int spec, int item, const char* Data )
 	{
-		if ( GetGPC()->IsBFS() && (spec == 0) ) return ItemInput_BFS_MEMORY( item, Data );// BFS MEMORY items differ from PASS hex read/write items
+		if ( GetGPC()->IsBFS() )
+		{
+			if (spec == 0) return ItemInput_BFS_MEMORY( item, Data );// BFS MEMORY items differ from PASS hex read/write items
+			if (spec != 2) return false;// SPEC 1 DPS UTILITY port moding is not a BFS page and must never alter shared FC port modes from a BFS IDP
+		}
 		switch (spec)
 		{
 			case 0:

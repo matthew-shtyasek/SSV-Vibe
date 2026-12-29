@@ -42,7 +42,7 @@ def main():
                 group_table.write(gi, col, val)
             if name in sheet_names:
                 page = book.get_sheet(sheet_names.index(name))
-                target_len = max(page.nrows, len(items) + 1)
+                target_len = max(original.sheet_by_name(name).nrows, len(items) + 1)
                 for r in range(1, target_len):
                     vals = items[r - 1] if r <= len(items) else [''] * 15
                     for c, v in enumerate(vals):

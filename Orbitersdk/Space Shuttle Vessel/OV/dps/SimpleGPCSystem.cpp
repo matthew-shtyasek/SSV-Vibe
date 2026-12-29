@@ -141,6 +141,20 @@ Date         Developer
 namespace dps
 {
 
+namespace
+{
+	/** RAII scope marking this GPC as the owner of the current synchronous bus input() window on its vessel bus (exception-safe). */
+	class GpcIoWindowScope
+	{
+		public:
+			GpcIoWindowScope( SimpleShuttleBus* bus, SimpleBTU* owner ) : b( bus ), o( owner ) { if (b != NULL) b->BeginIoWindow( o ); }
+			~GpcIoWindowScope() { if (b != NULL) b->EndIoWindow( o ); }
+		private:
+			SimpleShuttleBus* b;
+			SimpleBTU* o;
+	};
+}
+
 SimpleGPCSystem::SimpleGPCSystem( AtlantisSubsystemDirector* _director, const string& _ident, bool _GNC, int _physicalID ) : AtlantisSubsystem( _director, _ident ),
 GNC(_GNC)
 {
@@ -337,8 +351,10 @@ void SimpleGPCSystem::busCommand( const SIMPLEBUS_COMMAND_WORD& cw, SIMPLEBUS_CO
 
 void SimpleGPCSystem::busRead( const SIMPLEBUS_COMMAND_WORD& cw, SIMPLEBUS_COMMANDDATA_WORD* cdw )
 {
-	// Engaged BFS accepts only the synchronous replies to its own FC data requests inside pFCOS_IO->input() (correct request buffer offsets);
-	// broadcasts of PASS GPC 1 polls outside that window are ignored. Pre-engage BFS tracks from PASS FC acquisition via BfsSyncCompoolFromPass.
+	// Isolation of requester windows on this vessel's bus: while one GPC is executing its synchronous input() request/reply window,
+	// other GPCs must NOT write the broadcast replies into their own COMPOOL (and BFS outside its own window never consumes raw broadcasts).
+	SimpleShuttleBus* busWin = GetBus();
+	if ((busWin != NULL) && (busWin->IoWindowOwner() != NULL) && (busWin->IoWindowOwner() != this)) return;
 	if (bfsMode && !bfsOwnIoWindow) return;
 	if (bfsMode) bfsOwnBusReadCount++;
 	if (cdw == NULL) return;
@@ -946,7 +962,10 @@ void SimpleGPCSystem::OnPreStep(double simt, double simdt, double mjd)
 		WriteCOMPOOL_IS( SCP_NEW_MM, static_cast<unsigned short>(-1) );
 	}
 
-	pFCOS_IO->input();// input data from subsystems
+	{
+		GpcIoWindowScope ownIoScope( GetBus(), this );
+		pFCOS_IO->input();// input data from subsystems
+	}
 
 	for (unsigned int i = 0; i < vActiveSoftware.size(); i++)
 		vActiveSoftware[i]->OnPreStep( simt, simdt, mjd );
@@ -1956,6 +1975,11 @@ void SimpleGPCSystem::BfsPreStep( double simt, double simdt, double mjd )
 	bfsTracking = Alive() && passTrackable && (healthyStrings >= 2) && (pPassGnc != NULL);
 
 	const bool engaged = (pHW != NULL) && pHW->BFSEngaged();
+	if (engaged != bfsEngagedPrev)
+		oapiWriteLogV( "(SSV_OV) [INFO] BFS %s on GPC 5 (MM %u, strings healthy tracking=%d)", engaged ? "ENGAGED" : "DISENGAGED", (unsigned)ReadCOMPOOL_IS( SCP_MM ), (int)bfsTracking );
+	if (!engaged && (bfsTracking != bfsTrackPrev))
+		oapiWriteLogV( "(SSV_OV) [INFO] BFS GPC 5 %s", bfsTracking ? "tracking PASS on FC buses" : "LOST TRACK (standalone, BFC lamps flash)" );
+	bfsTrackPrev = bfsTracking;
 
 	// BFS clock: runs on its own integrator (free running in HALT-independent software while powered); pre-engage it synchronizes to the
 	// PASS/MTU time while tracking (COM 2.6 MTU/GMT sync). Once engaged BFS NEVER reads time from PASS GPC 1 again.
@@ -1983,12 +2007,15 @@ void SimpleGPCSystem::BfsPreStep( double simt, double simdt, double mjd )
 	}
 	else
 	{
+		const unsigned int oldMM = ReadCOMPOOL_IS( SCP_MM );
+		if (!bfsEngagedPrev) IORESET();// release any commfault/strike bits inherited from passive PASS tracking so BFS re-probes all reachable MDMs itself
 		if (validPending) targetMM = pending;
 		else if (!bfsEngagedPrev)
 		{
 			const int grp = static_cast<int>(targetMM) / 100;
 			if ((grp != 1) && (grp != 3) && (grp != 6)) targetMM = (passGroup == 3) ? 301u : 101u;
 		}
+		if ((targetMM != oldMM) && ((targetMM / 100) != (oldMM / 100)) && (oldMM != 0) && bfsEngagedPrev) IORESET();// OPS group change like PASS
 		bfsManualMM = -1;
 		if ((targetMM != ReadCOMPOOL_IS( SCP_MM )) || vActiveSoftware.empty())
 		{
@@ -2003,9 +2030,12 @@ void SimpleGPCSystem::BfsPreStep( double simt, double simdt, double mjd )
 	// COMPOOL offsets) and then runs its own software loop in RUN and in STBY.
 	if (engaged)
 	{
-		bfsOwnIoWindow = true;
-		pFCOS_IO->input();
-		bfsOwnIoWindow = false;
+		{
+			GpcIoWindowScope ownIoScope( GetBus(), this );
+			bfsOwnIoWindow = true;
+			pFCOS_IO->input();
+			bfsOwnIoWindow = false;
+		}
 		for (unsigned int i = 0; i < vActiveSoftware.size(); i++) vActiveSoftware[i]->OnPreStep( simt, simdt, mjd );
 	}
 
@@ -2174,9 +2204,8 @@ void SimpleGPCSystem::GetFaultMsg( char* msg, bool& flash, unsigned short crt ) 
 bool SimpleGPCSystem::OnPaint( int spec, vc::MDU* pMDU ) const
 {
 	// BFS never leaves a carried-over PASS-only display number blank: unsupported pages fall back to the current BFS MM base display
-	// (or BFS MEMORY in MM 0) so an engaged BFS screen always shows live BFS content.
-	int effSpec = spec;
-	if (bfsMode && (effSpec != dps::MODE_UNDEFINED) && !bfsclk::IsBfsGncPage( effSpec )) effSpec = dps::MODE_UNDEFINED;
+	// (or BFS MEMORY in MM 0) so an engaged BFS screen always shows live BFS content. Same pure EffectiveBfsPage used by ITEM routing.
+	const int effSpec = bfsMode ? bfsclk::EffectiveBfsPage( spec ) : spec;
 	if (pSystemDisplays->OnPaint( effSpec, pMDU )) return true;
 	return pUserDisplays->OnPaint( effSpec, pMDU );
 }

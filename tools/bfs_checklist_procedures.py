@@ -32,7 +32,7 @@ def build_bfs_procedures():
         manual('On BFS display select SYS SUMM (DISP 18/19) or SPEC 51 PRO, SPEC 55 PRO', 'BFS CRT',
                'Keys route to GPC 5 on BFC-assigned IDP. DISP 18 is BFS GNC SYS SUMM 1, DISP 19 BFS GNC SYS SUMM 2.'),
         manual('Optional: SPEC 0 PRO shows BFS MEMORY page with BFS GMT/MET time and BFS TIME UPDATES (39 GMT, 40 MET, 38 UPDATE)', 'BFS CRT',
-               'ITEM 39 then numeric value EXEC, ITEM 40 then value EXEC, then ITEM 38 EXEC applies update to BFS clock only. ITEM 25 memory XFER is not modeled; BFS software is resident in main memory.'),
+               'On BFS keyboard press ITEM 39 then + then value in seconds (or 6-digit HHMMSS, e.g. +083000) then EXEC; for MET use ITEM 40 with +value; then press ITEM 38 EXEC (UPDATE) to apply to BFS clock only (DEU keyboard has digits, + and . only, no colon or slash). ITEM 25 memory XFER is not modeled; BFS software is resident in main memory.'),
     ]
     engage = [
         nested('BFS Prep and Tracking Check', 'Open if not already verified; FAIL to continue directly if checks already complete.'),

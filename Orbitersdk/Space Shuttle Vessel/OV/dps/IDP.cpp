@@ -32,6 +32,7 @@ Date         Developer
 2025/12/29   GLS
 ********************************************/
 #include "IDP.h"
+#include "BfsRules.h"
 #include "GPCHardware.h"
 #include "../DisplayPower.h"
 #include "../Atlantis.h"
@@ -476,7 +477,8 @@ namespace dps {
 					for (unsigned int k = 0; k < items.size(); k++)
 					{
 						// HACK pick actual shown display
-						const int page = GetChecklistDisplay();
+						const int rawPage = GetChecklistDisplay();
+						const int page = GetGPC()->IsBFS() ? bfsclk::EffectiveBfsPage( rawPage ) : rawPage;// ITEMs go to the page actually painted, never a hidden PASS SPEC 1
                         checklistCommandAccepted &= GetGPC()->ItemInput(page, items[k].first, items[k].second.c_str(), usIDPID);
                         // A burn attitude command is meaningful only with a loaded maneuver.
                         if (GetMajfunc() == GNC && page == MODE_UNDEFINED && items[k].first == 27 && pOMSBurnSoftware)
@@ -630,7 +632,9 @@ namespace dps {
 	void* IDP::DrivSwRaw( const char* name, void* fallback ) const
 	{
 		SimpleGPCSystem* g = GetGPC();
-		if ((g != NULL) && (g != pGPC1))
+		// Only once BFS is engaged and running its own software cycle: pre-engage GPC 5 has passive state and zero cached DAP rates/errors,
+		// and historically pre-engage PASS supplies ADIs while BFS supplies trajectory attitude errors (COM 2.6). Post-engage uses GPC 5 software.
+		if ((g != NULL) && (g != pGPC1) && (pGPHW != NULL) && pGPHW->BFSEngaged())
 		{
 			SimpleGPCSoftware* sw = g->FindSoftware( name );
 			if (sw != NULL) return static_cast<void*>( sw );
