@@ -10,6 +10,7 @@ sections and source rows for consumers of the textures.
 import argparse
 import json
 import os
+import zipfile
 from collections import defaultdict
 from pathlib import Path
 
@@ -300,6 +301,11 @@ class PageLayout:
         draw.line((LEFT, 948, self.width - RIGHT, 948), fill=NOTE, width=1)
         draw.text((LEFT, 961), f'{book["id"]}/{mission}', font=self.small, fill=INK)
         draw.text((self.width - RIGHT, 961), str(page['number']), font=self.small, anchor='ra', fill=INK)
+        # Simulator navigation printed in the page footer. The flight text
+        # above remains independent of the Checklist MFD interface.
+        for index, label in enumerate(('PREV', 'TOC', 'SET', 'MARK', 'MOVE', 'NEXT')):
+            x = (index + .5) * self.width / 6
+            draw.text((x, 992), label, font=self.small, anchor='ma', fill=INK)
         return image
 
 
@@ -351,6 +357,21 @@ def build_mission(path, catalogue, fonts, output=None, preview=False):
               'omitted_groups': omitted_procedures(procedures, catalogue, features)}
     if output is not None:
         (output / mission / 'manifest.json').write_text(json.dumps(result, indent=2), encoding='utf-8')
+        compact = {'schema': 1, 'mission': mission, 'books': []}
+        for book in books:
+            compact['books'].append({'id': book['id'], 'format': book['format'], 'title': book['title'],
+                                     'uv': book['uv'], 'spine': f'{book["id"]}/spine.dds',
+                                     'pages': [{'asset': p['asset'], 'links': p['links']} for p in book['pages']]})
+            spine = Image.new('RGB', (1024, 1024), PAPER)
+            draw = ImageDraw.Draw(spine)
+            bold = ImageFont.truetype(str(fonts / 'arialbd.ttf'), 92)
+            regular = ImageFont.truetype(str(fonts / 'arial.ttf'), 40)
+            draw.text((512, 38), book['id'], font=bold, anchor='ma', fill=INK)
+            lines = PageLayout(book, fonts).wrap(book['title'], regular, 950)
+            for index, line in enumerate(lines):
+                draw.text((512, 150 + 46 * index), line, font=regular, anchor='ma', fill=INK)
+            spine.save(output / mission / book['id'] / 'spine.dds', format='DDS', pixel_format='DXT1')
+        (output / mission / 'runtime.json').write_text(json.dumps(compact, separators=(',', ':')), encoding='utf-8')
     return result
 
 
@@ -361,6 +382,7 @@ def main():
     parser.add_argument('--fonts', type=Path, default=Path(os.environ.get('WINDIR', 'C:/Windows')) / 'Fonts')
     parser.add_argument('--validate', action='store_true', help='Check routing, pagination and links without textures')
     parser.add_argument('--preview', action='store_true', help='Also export the first three pages of each book as PNG')
+    parser.add_argument('--package', type=Path, help='Generate all missions and pack runtime DDS and manifests')
     args = parser.parse_args()
     catalogue = json.loads(CATALOG.read_text(encoding='utf-8'))
     paths = sorted(WORKBOOKS.glob('*.xls'))
@@ -368,11 +390,31 @@ def main():
         paths = [path for path in paths if path.stem in args.mission]
         if {path.stem for path in paths} != set(args.mission):
             parser.error('One or more requested mission workbooks were not found')
-    elif not args.validate:
+    elif not args.validate and not args.package:
         parser.error('Select --mission or use --validate to avoid generating all mission textures inadvertently')
     for path in paths:
         result = build_mission(path, catalogue, args.fonts, None if args.validate else args.output, args.preview)
         print(f'{path.stem}: {len(result["books"])} books, {sum(len(b["pages"]) for b in result["books"])} pages')
+    if args.package:
+        if args.validate or args.mission:
+            parser.error('--package requires all missions')
+        args.package.parent.mkdir(parents=True, exist_ok=True)
+        placeholders = ROOT / 'Textures/SSV/FDF'
+        placeholders.mkdir(parents=True, exist_ok=True)
+        for name in ('blank.dds', 'turn.dds'):
+            Image.new('RGB', (16,16), PAPER).save(placeholders/name,format='DDS',pixel_format='DXT1')
+        with zipfile.ZipFile(args.package, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
+            for path in paths:
+                mission_dir = args.output / path.stem
+                manifest = json.loads((mission_dir / 'runtime.json').read_text(encoding='utf-8'))
+                assets = [book['spine'] for book in manifest['books']]
+                assets += [page['asset'] for book in manifest['books'] for page in book['pages']]
+                files = [mission_dir / asset for asset in sorted(assets)] + [mission_dir / 'runtime.json']
+                for file in files:
+                    # Stable metadata makes the generated resource reproducible.
+                    entry = zipfile.ZipInfo(file.relative_to(args.output).as_posix(), (2020, 1, 1, 0, 0, 0))
+                    entry.compress_type = zipfile.ZIP_DEFLATED
+                    archive.writestr(entry, file.read_bytes(), compresslevel=6)
 
 
 if __name__ == '__main__':

@@ -29,7 +29,8 @@
     "Doc/SSV/STS-126_checklist_RU.md",
     "Doc/SSV/STS-126_checklist_RU.pdf",
     "Doc/SSV/README_RU.md",
-    "Doc/SSV/ChecklistMFD_RU.md"
+    "Doc/SSV/ChecklistMFD_RU.md",
+    "Doc/SSV/FDF_Research_RU.md"
   ],
   "checklist_resources": [
     "Doc/SSV/Checklists/LICENSE.txt",
@@ -45,6 +46,7 @@
     "Doc/SSV/Checklists/STS-76.xls",
     "Doc/SSV/Checklists/STS-8.xls",
     "Doc/SSV/Checklists/UPSTREAM_README.md",
-    "Textures/SSV/ChecklistMFD/Background.dds"
+    "Textures/SSV/ChecklistMFD/Background.dds",
+    "Config/SSV/FDF/layout.json"
   ]
 }

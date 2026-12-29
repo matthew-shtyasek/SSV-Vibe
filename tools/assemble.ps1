@@ -36,6 +36,7 @@ foreach ($d in 'Config', 'Meshes', 'Missions', 'Scenarios', 'Sound', 'Textures',
 		if ($LASTEXITCODE -ge 8) { throw "robocopy of $d failed" }
 	}
 }
+Expand-Archive -LiteralPath (Join-Path $repo 'tools/fdf-pages.zip') -DestinationPath (Join-Path $Orbiter 'Textures/SSV/FDF') -Force
 Copy-Item (Join-Path $repo 'SSV Release Notes.txt'), (Join-Path $repo 'SSV-LICENSE.txt'), (Join-Path $repo 'README.md') $Orbiter -Force
 New-Item -ItemType Directory -Force (Join-Path $Orbiter 'Modules') | Out-Null
 Copy-Item (Join-Path $repo 'Modules\SSV_*.dll') (Join-Path $Orbiter 'Modules') -Force

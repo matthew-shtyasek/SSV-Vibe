@@ -695,7 +695,7 @@ class Atlantis: public VESSEL4
 		DiscreteBundleManager* bundleManager;
 
 		vc::MDU* mdus[11];
-		vc::FdfBookRack* pFdfBooks = NULL;// interactive FDF physical books in the VC (click -> Checklist MFD)
+		vc::FdfBookRack* pFdfBooks = NULL;// independent physical FDF documents in the VC
 
 		bool SERCstop;
 

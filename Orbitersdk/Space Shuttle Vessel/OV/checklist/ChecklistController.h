@@ -338,6 +338,7 @@ public:
 	bool init(const char *checkFile, bool SetFileName);
 	/// True once a checklist file has been loaded.
 	bool isInitialised() const { return initCalled; }
+	const char* GetLoadedFileName() const { return FileName; }
 
 	void save(FILEHANDLE scn);
 	/// Call after reading the "<checklist>" line from the scenario.

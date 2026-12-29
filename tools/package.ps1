@@ -42,6 +42,7 @@ foreach ($d in 'Config', 'Meshes', 'Missions', 'Scenarios', 'Sound', 'Textures',
 		if ($LASTEXITCODE -ge 8) { throw "robocopy of $d failed" }
 	}
 }
+Expand-Archive -LiteralPath (Join-Path $repo 'tools/fdf-pages.zip') -DestinationPath (Join-Path $stage 'Textures/SSV/FDF') -Force
 $modules = Join-Path $stage 'Modules'
 New-Item -ItemType Directory -Force $modules | Out-Null
 Copy-Item (Join-Path $repo 'Modules\SSV_*.dll') $modules -Force

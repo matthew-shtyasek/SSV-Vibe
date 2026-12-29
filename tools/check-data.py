@@ -231,6 +231,14 @@ def main():
     mesh_index = index_files(MESHES, '.msh')
     checked = check_meshres(textures_index, mesh_index)
     check_mesh_project(os.path.join(SRC, "utils", "meshres", "meshres.vcxproj"), textures_index, checked)
+    for filename in sorted(os.listdir(os.path.join(MESHES, 'SSV', 'FDF'))):
+        path = os.path.join(MESHES, 'SSV', 'FDF', filename)
+        if filename.endswith('.msh'):
+            groups, textures = parse_mesh(path)
+            check_mesh(path, groups, textures, textures_index)
+            stats['meshes'] += 1
+            if filename.startswith('book_') and (len(groups) < 4 or groups[2]['label'].split('.')[0] != 'page_base' or groups[3]['label'].split('.')[0] != 'page_leaf'):
+                errors.append(filename + ': unexpectedly ordered book page geometry')
     check_scenarios()
     check_cabin_lighting()
     for w in warnings:

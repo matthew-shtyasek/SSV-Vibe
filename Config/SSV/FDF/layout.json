@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "mounts": [
+    {"id":"FWD_CDR_GLASS", "zone":"front", "format":"large", "center":[-1.14748,2.60710,14.61804], "normal":[0.566725,-0.594378,-0.570559], "window":true},
+    {"id":"FWD_CENTER_CDR", "zone":"front", "format":"small", "center":[-0.442,2.64955,15.005], "normal":[0.2554,-0.6658,-0.7011], "window":true},
+    {"id":"FWD_CENTER_PLT", "zone":"front", "format":"small", "center":[0.442,2.64955,15.005], "normal":[-0.2554,-0.6658,-0.7011], "window":true},
+    {"id":"FWD_PLT_GLASS", "zone":"front", "format":"large", "center":[1.14748,2.60710,14.61804], "normal":[-0.566725,-0.594378,-0.570559], "window":true},
+    {"id":"STBD_CRT4", "zone":"starboard", "format":"small", "center":[1.052,2.845,13.34], "normal":[-1,0,0], "window":false},
+    {"id":"AFT_CENTER", "zone":"aft", "format":"large", "center":[0,3.24,12.76], "normal":[0,-0.85,0.526], "window":false},
+    {"id":"AFT_RMS_WINDOW", "zone":"aft", "format":"small", "center":[-0.403,3.102,12.055], "normal":[0,0,1], "window":true},
+    {"id":"AFT_PLT_WINDOW", "zone":"aft", "format":"small", "center":[0.403,3.102,12.055], "normal":[0,0,1], "window":true},
+    {"id":"AFT_STBD", "zone":"aft", "format":"large", "center":[1.028,2.77,12.68], "normal":[-1,0,0], "window":false}
+  ],
+  "containers": [
+    {"id":"C4F", "center":[-0.44,1.90,14.20], "count":3},
+    {"id":"C4A", "center":[-0.44,1.90,13.93], "count":3},
+    {"id":"R3F", "center":[0.89,1.90,14.20], "count":3},
+    {"id":"R3A", "center":[0.89,1.90,13.93], "count":3}
+  ],
+  "spine": {"width":0.20,"height":0.035,"spacing":0.037}
+}

@@ -9,6 +9,55 @@ import zipfile
 ROOT = Path(__file__).resolve().parent.parent
 
 
+def fdf_assets(root):
+    layout_path = root / 'Config/SSV/FDF/layout.json'
+    if not layout_path.is_file():
+        return {}, {}
+    layout = json.loads(layout_path.read_text(encoding='utf-8'))
+    static = ['Config/SSV/FDF/layout.json', 'Meshes/SSV/FDF/containers.msh',
+              'Textures/SSV/FDF/blank.dds', 'Textures/SSV/FDF/turn.dds',
+              'Sound/_CustomVesselsSounds/SSV/FDF_page.wav', 'Sound/_CustomVesselsSounds/SSV/FDF_clip.wav']
+    for mount in layout['mounts']:
+        static += [f'Meshes/SSV/FDF/clip_{mount["id"]}.msh', f'Meshes/SSV/FDF/book_{mount["id"]}_small.msh']
+        if mount['format'] == 'large':
+            static.append(f'Meshes/SSV/FDF/book_{mount["id"]}_large.msh')
+    for container in layout['containers']:
+        static += [f'Meshes/SSV/FDF/store_{container["id"]}_{i}.msh' for i in range(container['count'])]
+    expected_static = {path: hashlib.sha256((root / path).read_bytes()).digest() for path in static}
+    expected_pages = {}
+    with zipfile.ZipFile(root / 'tools/fdf-pages.zip') as archive:
+        names = archive.namelist()
+        if len(names) != len(set(names)):
+            raise ValueError('Duplicate physical FDF archive entries')
+        missions = {path.stem for path in (root / 'Doc/SSV/Checklists').glob('*.xls')}
+        required = set()
+        for mission in missions:
+            manifest = f'{mission}/runtime.json'
+            required.add(manifest)
+            data = json.loads(archive.read(manifest))
+            if data['schema'] != 1 or data['mission'] != mission or not data['books']:
+                raise ValueError(f'Invalid physical FDF catalogue {mission}')
+            books = {book['id']: book for book in data['books']}
+            if len(books) != len(data['books']):
+                raise ValueError(f'Duplicate physical FDF books in {mission}')
+            for book in data['books']:
+                required.add(f'{mission}/{book["spine"]}')
+                for page in book['pages']:
+                    required.add(f'{mission}/{page["asset"]}')
+                    for link in page['links']:
+                        target = link['destination']
+                        if target['book'] not in books or not 1 <= target['page'] < len(books[target['book']]['pages']):
+                            raise ValueError(f'Unresolved physical FDF link in {mission}')
+        if set(names) != required:
+            raise ValueError('Physical FDF archive contents do not match its catalogues')
+        for path in sorted(required):
+            content = archive.read(path)
+            if path.endswith('.dds') and (content[:4] != b'DDS ' or content[84:88] != b'DXT1' or len(content) != 524416):
+                raise ValueError(f'Invalid physical FDF texture {path}')
+            expected_pages['Textures/SSV/FDF/' + path] = hashlib.sha256(content).digest()
+    return expected_static, expected_pages
+
+
 def required_paths(root):
     manifest = json.loads((root / 'tools/distribution-content.json').read_text(encoding='utf-8'))
     paths = manifest['documentation'] + manifest['checklist_resources']
@@ -31,6 +80,10 @@ def verify(destination, root=ROOT):
         if not source.is_file():
             raise ValueError(f'Missing source file: {path}')
         expected[path] = hashlib.sha256(source.read_bytes()).digest()
+    static, pages = fdf_assets(root)
+    expected.update(static)
+    if destination.resolve() != root.resolve():
+        expected.update(pages)
     if destination.is_dir():
         for path, digest in expected.items():
             file = destination / path
@@ -46,7 +99,7 @@ def verify(destination, root=ROOT):
             for path, digest in expected.items():
                 if entries.count(path) != 1 or hashlib.sha256(archive.read(path)).digest() != digest:
                     raise ValueError(f'Missing, duplicate or changed archive file: {path}')
-    return len(paths)
+    return len(expected)
 
 
 def main():

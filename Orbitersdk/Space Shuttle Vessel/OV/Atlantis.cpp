@@ -1340,6 +1340,7 @@ void Atlantis::clbkSaveState( FILEHANDLE scn )
 		savePhase( "vessel_state" );
 		psubsystems->SaveState(scn);
 		if (pChecklist && pChecklist->isInitialised()) pChecklist->save( scn );
+		if (pFdfBooks) pFdfBooks->Save( scn );
 		savePhase( "subsystems_and_checklist" );
 
 		oapiWriteLog("(SSV_OV) [INFO] Save panel states...");
@@ -1421,6 +1422,11 @@ void Atlantis::clbkLoadStateEx( FILEHANDLE scn, void* status )
 			else if (!_strnicmp( line, ChecklistControllerStartString, strlen( ChecklistControllerStartString ) ))
 			{
 				pChecklist->load( scn );
+			}
+			else if (!_strnicmp( line, "FDF_BOOK ", 9 ))
+			{
+				if (!pFdfBooks) pFdfBooks = new vc::FdfBookRack( this );
+				pFdfBooks->Parse( line + 9 );
 			}
 			else if (!_strnicmp(line, "MISSION", 7))
 			{
@@ -1601,6 +1607,9 @@ void Atlantis::clbkPostCreation( void )
 		pgAftStbd->Realize();
 		if (!pChecklist->isInitialised()) pChecklist->init();
 		pChecklist->getConnector()->PrepareMarker();
+		if (!pFdfBooks) pFdfBooks = new vc::FdfBookRack( this );
+		pFdfBooks->Initialize();
+		if (vis) pFdfBooks->VisualCreated( vis );
 
 		RealizeSubsystemConnections();
 
@@ -1660,6 +1669,7 @@ void Atlantis::clbkPreStep( double simt, double simdt, double mjd )
 
 	try
 	{
+		if (pFdfBooks) pFdfBooks->Step( oapiGetSysStep() );
 		StepProfiler* profile = (options->StepProfile() && options->FlightDataLog()) ? &stepProfiler : nullptr;
 		StepProfiler::Scope frameTiming( profile, "Atlantis", "pre", simt );
 		if (profile)
@@ -2128,6 +2138,7 @@ void Atlantis::clbkVisualCreated( VISHANDLE vis, int refcount )
 		oapiWriteLog("(SSV_OV) [INFO] (Atlantis::clbkVisualCreated) Entered.");
 		if (refcount > 1) return; // we don't support more than one visual per object
 		this->vis = vis;
+		if (pFdfBooks) pFdfBooks->VisualCreated( vis );
 		cabinBrightnessDirty = true;
 
 		// get device-specific mesh handles
@@ -2222,6 +2233,7 @@ void Atlantis::clbkVisualDestroyed( VISHANDLE vis, int refcount )
 {
 	try
 	{
+		if (pFdfBooks) pFdfBooks->VisualDestroyed( vis );
 		if (this->vis == vis) this->vis = NULL;
 		hDevOrbiterMesh = NULL;
 		hDevOrbiterVCExternalMesh = NULL;
@@ -2999,8 +3011,7 @@ bool Atlantis::clbkLoadVC( int id )
 				if (mdus[i] != NULL) oapiOpenMFD( mfdID, i );
 			}
 		}
-		if (pFdfBooks == NULL) pFdfBooks = new vc::FdfBookRack( this );
-		pFdfBooks->RegisterVC();
+		if (pFdfBooks) pFdfBooks->RegisterVC();
 		oapiCameraSetCockpitDir(0, 0);
 
 		// the position of the station is the base of the free movement of the head
@@ -4680,6 +4691,7 @@ void Atlantis::DefineTouchdownPoints()
 
 void Atlantis::ClearMeshes()
 {
+	if (pFdfBooks) { delete pFdfBooks; pFdfBooks = NULL; }
 	VESSEL::ClearMeshes( true );
 	mesh_orbiter = MESH_UNDEFINED;
 	mesh_vcexternal = MESH_UNDEFINED;

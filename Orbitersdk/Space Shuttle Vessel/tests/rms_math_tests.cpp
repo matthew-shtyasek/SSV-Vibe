@@ -6368,49 +6368,42 @@ static void test_mdu_core( void )
 
 // INV PWR talkback orientation (USA005437 Fig. 4-16: ON upper half, OFF lower half) and pure MDU auto-port selection.
 // BFS pure rules: resident MM set, BFS TIME UPDATES parsing and independent clock fields/formatting.
-// Physical FDF books: verified non-overlapping cover/click quads, exact offsets and phase/mission/BFS-aware procedure candidates.
+// Physical FDF documents: independent state, format compatibility and occupancy.
 static void test_fdf_book_map_and_click_quads( void )
 {
 	using namespace fdfbook;
-	CHECK( FDF_BOOK_COUNT == 5 );
-	for (int i = 0; i < FDF_BOOK_COUNT; i++)
-	{
-		const Layout& L = BOOK_LAYOUT[i];
-		CHECK( (L.w > 0.05) && (L.h > L.w) );
-		for (int j = i + 1; j < FDF_BOOK_COUNT; j++)
-		{
-			const Layout& M = BOOK_LAYOUT[j];
-			if (fabs( L.planeZ - M.planeZ ) > 0.001) continue;
-			// non-overlapping rectangles (either separated in X or in Y)
-			const bool sepX = fabs( L.cx - M.cx ) >= (0.5 * (L.w + M.w));
-			const bool sepY = fabs( L.cy - M.cy ) >= (0.5 * (L.h + M.h));
-			CHECK( sepX || sepY );
-		}
-		double tl[3], br[3];
-		ClickCorner( i, 0, 0.1, 0.2, 0.3, tl );
-		ClickCorner( i, 3, 0.1, 0.2, 0.3, br );
-		CHECK_NEAR( (tl[0] - br[0]) * (tl[0] - br[0]) + (tl[1] - br[1]) * (tl[1] - br[1]), (L.w * L.w) + (L.h * L.h), 1e-12 );
-		CHECK( tl[1] > br[1] && tl[0] < br[0] );
-		CHECK_NEAR( tl[2] - L.planeZ, CLICK_OFFSET + 0.3, 1e-12 );
-	}
-
-	const char* const* list = NULL;
-	CHECK( CandidatesForBook( FDF_BOOK_ASCENT, 101, 0, false, list ) >= 1 && strcmp( list[0], "Prelaunch readiness" ) == 0 );
-	CHECK( CandidatesForBook( FDF_BOOK_ASCENT, 102, 1, false, list ) >= 1 && strcmp( list[0], "Ascent and separation" ) == 0 );
-	CHECK( CandidatesForBook( FDF_BOOK_ASCENT, 104, 1, false, list ) >= 1 && strcmp( list[0], "Insertion Burn Setup" ) == 0 );
-
-	CHECK( CandidatesForBook( FDF_BOOK_BFS, 201, 3, false, list ) >= 1 && strcmp( list[0], "BFS Engage OPS Transition" ) == 0 );
-	CHECK( CandidatesForBook( FDF_BOOK_BFS, 301, 1, true, list ) >= 1 && strcmp( list[0], "BFS Disengage and PASS Recovery" ) == 0 );
-
-	CHECK( CandidatesForBook( FDF_BOOK_PCL, 201, 3, false, list ) >= 1 && strcmp( list[0], "Orbit operations" ) == 0 );
-	CHECK( CandidatesForBook( FDF_BOOK_PCL, 304, 3, false, list ) >= 1 && strcmp( list[0], "Landing and rollout" ) == 0 );
-
-	CHECK( CandidatesForBook( FDF_BOOK_ORBIT, 106, 1, false, list ) >= 1 && strcmp( list[0], "Post insertion and coast" ) == 0 );
-	CHECK( CandidatesForBook( FDF_BOOK_ORBIT, 201, 3, false, list ) >= 1 && strcmp( list[0], "Orbit operations" ) == 0 );
-
-	CHECK( CandidatesForBook( FDF_BOOK_ENTRY, 301, 3, false, list ) >= 1 && strcmp( list[0], "Deorbit preparation" ) == 0 );
-	CHECK( CandidatesForBook( FDF_BOOK_ENTRY, 303, 3, false, list ) >= 1 && strcmp( list[0], "Entry preparation" ) == 0 );
-	CHECK( CandidatesForBook( FDF_BOOK_ENTRY, 305, 3, false, list ) >= 1 && strcmp( list[0], "Landing and rollout" ) == 0 );
+	State fdf;
+	fdf.mounts = {Format::Small, Format::Large, Format::Small, Format::Large,
+		Format::Large, Format::Small, Format::Large, Format::Small, Format::Large};
+	for (int i = 0; i < 9; i++) fdf.books.push_back( {std::to_string( i ), Format::Small, 30} );
+	fdf.books[1].format = Format::Large;
+	CHECK( !fdf.Place( 1, 0 ) );
+	for (int i = 0; i < 9; i++) CHECK( fdf.Place( i, i ) );
+	for (int i = 0; i < 9; i++) CHECK( fdf.Occupant( i ) == i );
+	CHECK( !fdf.Place( 0, 1 ) );
+	CHECK( !fdf.Place( -1, 0 ) );
+	CHECK( !fdf.Place( 0, 9 ) );
+	CHECK( fdf.Page( 0, 12 ) );
+	CHECK( fdf.Mark( 0 ) );
+	CHECK( fdf.Page( 1, 7 ) );
+	CHECK( fdf.books[0].page == 12 && fdf.books[1].page == 7 );
+	CHECK( fdf.books[0].bookmark == 12 && fdf.books[1].bookmark == -1 );
+	CHECK( fdf.Close( 1 ) && fdf.Occupant( 1 ) == -1 );
+	CHECK( fdf.Place( 0, 1 ) && fdf.Occupant( 0 ) == -1 && fdf.Occupant( 1 ) == 0 );
+	CHECK( fdf.books[0].page == 12 && fdf.books[0].bookmark == 12 );
+	CHECK( !fdf.Place( 1, 0 ) );
+	CHECK( fdf.Close( 0 ) && fdf.books[0].mount == -1 );
+	CHECK( fdf.Restore( 1, 1, 7, 3 ) );
+	CHECK( fdf.books[1].page == 7 && fdf.books[1].bookmark == 3 );
+	CHECK( !fdf.Restore( 0, 1, 200, -2 ) );
+	CHECK( fdf.books[0].mount == -1 && fdf.books[0].page == 29 && fdf.books[0].bookmark == -1 );
+	CHECK( fdf.Occupant( 1 ) == 1 );
+	CHECK( !fdf.Page( 0, 0 ) && !fdf.Page( 0, 30 ) );
+	CHECK( fdf.Find( "8" ) == 8 && fdf.Find( "missing" ) == -1 );
+	CHECK_NEAR( Width( Format::Small ), .1524, 1e-12 );
+	CHECK_NEAR( Height( Format::Large ), .2794, 1e-12 );
+	for (int i = 0; i < 6; i++) CHECK( FooterAction( (i + .5) / 6, .985 ) == i );
+	CHECK( FooterAction( .5, .5 ) == -1 && FooterAction( 1.0, .99 ) == -1 );
 }
 
 static void test_acc3_bfs_rules_and_clock( void )
