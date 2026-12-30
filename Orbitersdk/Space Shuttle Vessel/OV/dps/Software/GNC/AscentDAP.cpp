@@ -280,7 +280,9 @@ namespace dps
 		// Initialization?
 		if (SINIT == false)
 		{
-			VGOUpdateSubtask();
+			// The sensed velocity increment belongs to the guidance interval,
+			// not to each iteration of the same cutoff prediction.
+			if (N_CYCLE == 0) VGOUpdateSubtask();
 		}
 		else
 		{
@@ -824,6 +826,10 @@ AscentDAP::AscentDAP(SimpleGPCSystem* _gpc)
 	finecount = false;
 
 	TgtSpd = 0.0;
+	timeRemaining = 0.0;
+	tSRBSep = 0.0;
+	CmdPDot = 0.0;
+	target_pitch = 0.0;
 
 	SSMETailoffDV[0] = SSME_TAILOFF_DV_91_2EO;
 	SSMETailoffDV[1] = SSME_TAILOFF_DV_91_1EO;
@@ -925,7 +931,9 @@ void AscentDAP::ReadILOADs( const std::map<std::string,std::string>& ILOADs )
 
 void AscentDAP::OnPreStep( double simt, double simdt, double mjd )
 {
-	if (ReadCOMPOOL_IS( SCP_MECO_CONFIRMED ) == 0)
+	// COM 2.6: BFS has no manual flight control during powered ascent.
+	if (GetGPC()->IsBFS()) AutoFCS = true;
+	else if (ReadCOMPOOL_IS( SCP_MECO_CONFIRMED ) == 0)
 	{
 		// check if AUTO or CSS
 		if (AutoFCS == true)
@@ -979,8 +987,11 @@ void AscentDAP::OnPreStep( double simt, double simdt, double mjd )
 
 			if (bNullSRBNozzles == true)
 			{
-				STS()->SetSRBGimbalAngles( static_cast<SIDE> (0), 0, 0 );
-				STS()->SetSRBGimbalAngles( static_cast<SIDE> (1), 0, 0 );
+				if (GetGPC()->CanCommandFlight())
+				{
+					STS()->SetSRBGimbalAngles( static_cast<SIDE> (0), 0, 0 );
+					STS()->SetSRBGimbalAngles( static_cast<SIDE> (1), 0, 0 );
+				}
 			}
 			else GimbalSRBs( simdt, degReqdRates, AngularVelocity );
 			GimbalSSMEs( simdt, degReqdRates, AngularVelocity );
@@ -1113,7 +1124,12 @@ bool AscentDAP::OnMajorModeChange(unsigned int newMajorMode)
 			WriteCOMPOOL_IS( SCP_KMAX, KMAX_NOM );
 			InitializeAutopilot();
 		}
-		else if (newMajorMode == 103) tSRBSep = STS()->GetMET();
+		else if (newMajorMode == 103)
+		{
+			// Scenario entry or a late BFS start can enter second stage directly.
+			if (hEarth == NULL || GetMajorMode() != 102) InitializeAutopilot();
+			tSRBSep = STS()->GetMET();
+		}
 		else if (newMajorMode == 104) STS()->LogRCSCommand( "ASCENT_SERC_LATCHED", 6, lastLoggedSERCCommand );
 		return true;
 	}
@@ -1167,6 +1183,10 @@ void AscentDAP::SecondStageGuidance( double dt )
 
 void AscentDAP::InitializeAutopilot()
 {
+	VS = VSP = DVS = _V(0,0,0);
+	tLastMajorCycle = -1.0;
+	finecount = false;
+	timeRemaining = 0.0;
 	VECTOR3 IYD;
 	double TgtAlt, TgtInc, TgtFPA, VDMAG, EarthRadius, NODE_SLOPE, T_GMTLO_REF;
 	bool EF_PLANE_SW;
@@ -1210,7 +1230,7 @@ void AscentDAP::InitializeAutopilot()
 	double PRED_GMT_LO;
 
 	// Get GMT of liftoff. TBD: Is PRED_GMT_LO set in RSLS?
-	PRED_GMT_LO = ReadClock();
+	PRED_GMT_LO = ReadClock() - STS()->GetMET();
 
 	// Is an IY vector available from the mission data?
 	if (length(IYD) != 0.0)
@@ -1293,7 +1313,7 @@ void AscentDAP::GimbalSRBs( double simdt, const VECTOR3& degReqdRates, const VEC
 		double pitchGimbal = SRBGimbal[i][PITCH].Step(degRateError.data[PITCH], simdt);
 		double yawGimbal = SRBGimbal[i][YAW].Step(degRateError.data[YAW], simdt);
 		double rollGimbal = SRBGimbal[i][ROLL].Step(degRateError.data[ROLL], simdt);
-		STS()->SetSRBGimbalAngles(static_cast<SIDE>(i), pitchGimbal+rollGimbal, yawGimbal);
+		if (GetGPC()->CanCommandFlight()) STS()->SetSRBGimbalAngles(static_cast<SIDE>(i), pitchGimbal+rollGimbal, yawGimbal);
 		//pMPS_ATVC_CMD_SOP->SetSRBActPos( i, pitchGimbal+rollGimbal, yawGimbal );
 	}
 }
@@ -1619,7 +1639,7 @@ void AscentDAP::SecondStageThrottle( double dt )
 		// Velocity-to-go
 		VGO_FCD = TgtSpd - inertialVelocity;
 		// Time-to-go
-		timeRemaining = VGO_FCD / thrustAcceleration;
+		if (thrustAcceleration > 0.0) timeRemaining = max(0.0, VGO_FCD / thrustAcceleration);
 
 		// check for MECO
 		if ((inertialVelocity >= TgtSpd) && (pSBTC_SOP->GetManThrottle() == false))

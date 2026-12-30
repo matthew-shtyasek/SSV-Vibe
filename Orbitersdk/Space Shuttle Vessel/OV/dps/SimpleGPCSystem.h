@@ -126,13 +126,14 @@ private:
 	discsignals::DiscOutPort bfcLightF2, bfcLightF4;// BFC lights on panels F2 and F4
 	void BfsPreStep( double simt, double simdt, double mjd );
 	void BfsPostStep( double simt, double simdt, double mjd );
-	void BfsSyncCompoolFromPass( void );
 	void BfsSyncClockFromSource( void );// sync BFS clock from MTU/PASS GMT-MET source (pre-engage tracking / first start only)
-	double bfsClockSec = 0.0;// BFS own clock state [s] (free runs on simdt after engage, never overwritten by PASS when engaged)
+	double bfsClockSec = 0.0;// independent BFS MET [s]
+	double bfsGmtSec = 0.0;// independent BFS GMT [s]
 	bool bfsClockSynced = false;
+	bool bfsGmtSynced = false;
+	int bfsClockDisplay = -1;// default selects GMT before liftoff and MET after; 0 GMT, 1 MET
 	int bfsManualMM = -1;// BFS manual pre-engage MM from OPS xxx PRO when BFS is not tracking PASS (-1 = follow PASS)
 	bool bfsOwnIoWindow = false;// true only inside engaged BFS own pFCOS_IO->input() call (own bus replies accepted, PASS broadcasts ignored)
-	uint64_t bfsCompoolSyncCount = 0;// diagnostic: number of passive pre-engage COMPOOL syncs from PASS (must freeze once engaged)
 	uint64_t bfsOwnBusReadCount = 0;// diagnostic: number of bus reply blocks consumed by BFS's own input() polls
 	bool hwSynced = false;
 	unsigned int hwRestarts = 0;// the restarts of the unit that this computer has taken into account
@@ -165,6 +166,7 @@ private:
 
 	std::vector<SimpleGPCSoftware*> vSoftware; // all software
 	std::vector<SimpleGPCSoftware*> vActiveSoftware; // software used in current major mode
+	std::vector<SimpleGPCSoftware*> bfsLoadedSoftware;// scenario blocks retained until first BFS software activation
 
 	SimpleFCOS_IO* pFCOS_IO;
 	GeneralDisplays* pSystemDisplays;
@@ -206,6 +208,7 @@ public:
 
 	/** @return true if the computer processes software: its unit is powered, in RUN and under software control (no hardware: always) */
 	bool Alive( void ) const;
+	bool CanCommandFlight() const;
 	/** Hardware model of the GPCs (power, modes, MMU readiness and BFS engage latch), NULL before Realize. */
 	GPCHardware* GetHardware( void ) const {return pHW;}
 	/** True for the BFS software instance on physical GPC 5. */
@@ -214,12 +217,15 @@ public:
 	bool BfsTracking( void ) const {return bfsTracking;}
 	/** BFS independent clock state [s] and split DDD/HH:MM:SS fields (COM 2.6 BFS TIME UPDATES; post-engage never read from PASS GPC 1). */
 	double BfsClockSeconds( void ) const {return bfsClockSec;}
+	double BfsGmtSeconds( void ) const {return bfsGmtSec;}
 	void SetBfsClockSeconds( double totalSec );
+	void SetBfsGmtSeconds( double totalSec );
+	void SetBfsClockDisplay( bool met ) {bfsClockDisplay = met ? 1 : 0;}
+	bool BfsShowsMet( void ) const;
 	void GetBfsClockFields( unsigned short& day, unsigned short& hour, unsigned short& min, unsigned short& sec ) const;
 	/** Number of bus write commands (cdw != NULL) forwarded to the data bus by busCommand (diagnostics/tests). */
 	uint64_t BusWriteCommandCount( void ) const {return busWriteCommands;}
 	/** Diagnostics for BFS independence tests: passive COMPOOL copies from PASS and own FC bus read blocks received. */
-	uint64_t BfsCompoolSyncCount( void ) const {return bfsCompoolSyncCount;}
 	uint64_t BfsOwnBusReadCount( void ) const {return bfsOwnBusReadCount;}
 
 	// The time of the load of an overlay (DPS Workbook USA005350, 3.1.8: an OPS transition may take as long as 70 s with tape MMUs; JSC-12770 4.2.9: less than 15 s without errors, up to 75 s with

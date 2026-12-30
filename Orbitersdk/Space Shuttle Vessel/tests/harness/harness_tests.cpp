@@ -10,6 +10,7 @@
 #include "../../OV/dps/Software/GNC/UniversalPointing.h"
 #include "../../OV/dps/Software/GNC/TransitionDAP.h"
 #include "../../OV/dps/Software/GNC/SSME_Operations.h"
+#include "../../OV/dps/Software/GNC/AscentDAP.h"
 #include "../../OV/dps/Software/COMPOOL.h"
 #include "../../OV/APUModel.h"
 #include "../../OV/dps/SimpleMDM.h"
@@ -3349,12 +3350,13 @@ static void test_gpc_fail_votes_light_the_cam_and_the_gpc_lamp( void )
 	CHECK( (hw->VotesAgainst( 4 ) == 0) && !lamp() );
 	for (int c = 1; c <= 5; c++) CHECK( !cam( 5, c ) && !cam( c, 5 ) );
 
-	// a GPC whose power is off: the live voters' off-diagonal white lights in its column DO light (their fail-vote output lines),
-	// while its own yellow diagonal and the F7 GPC lamp stay off until it is powered (COM 2.6 GPC failure indications)
+	// JSC-12770 Vol. 5, 2.1.2.3: power OFF inhibits the target's CAM row
+	// and column even while the operating computers retain their fail votes.
 	s.GpcSwitches( 2, false, Shuttle::GPC_MODE_RUN );
 	s.Run( 1.0 );
 	CHECK( hw->Voted( 1, 2 ) );
-	CHECK( cam( 1, 2 ) && !cam( 2, 2 ) && !lamp() );
+	for (int c = 1; c <= 5; c++) CHECK( !cam( c, 2 ) && !cam( 2, c ) );
+	CHECK( !lamp() );
 	// the votes that a GPC made are forgotten at its OPS transition (the GNC computer, OPS 2 to 8)
 	s.gncGpc->SetMajorModeKB( 801, 1 );
 	s.Run( 1.0 );
@@ -3364,7 +3366,7 @@ static void test_gpc_fail_votes_light_the_cam_and_the_gpc_lamp( void )
 // the load of an overlay takes time (DPS Workbook 3.1.8: up to 70 s with tape MMUs; JSC-12770 4.2.9: less than 15 s without errors, up to 75 s with errors; the SSMMs a few seconds): the
 // computer is in OPS 0 (GPC MEMORY) during the load, refuses a second request, and the time has the dispersion of the seed; the transitions that do not need an overlay are at once
 // stopping the active common-set GPC 4 (direct RUN -> HALT) lights the CAM white votes and yellow diagonal, the F7 GPC lamp and a visible
-// class-2 "GPC 4 *" message; with GPC 4 powered OFF its column of white votes from the live GPCs still lights
+// class-2 "GPC 4 *" message; with GPC 4 powered OFF its CAM row and column are extinguished
 static void test_gpc4_stop_lights_cam_gpc_lamp_and_message( void )
 {
 	Shuttle s;
@@ -3407,11 +3409,12 @@ static void test_gpc4_stop_lights_cam_gpc_lamp_and_message( void )
 	s.Run( 1.0 );
 	CHECK( hw->VotesAgainst( 4 ) == 0 && !cam( 4, 4 ) && !lamp() );
 
-	// GPC POWER 4 OFF from RUN: off-diagonal white lights from live GPCs 1, 2, 3 stay lit, diagonal dark
+	// DPS Workbook 3.2.4.1: power OFF extinguishes the CAM row and column, while the other units retain their votes.
 	s.GpcSwitches( 4, false, Shuttle::GPC_MODE_RUN );
 	s.Run( 1.0 );
 	CHECK( !hw->Powered( 4 ) );
-	CHECK( cam( 1, 4 ) && cam( 2, 4 ) && cam( 3, 4 ) && !cam( 4, 4 ) );
+	CHECK( hw->VotesAgainst( 4 ) == 3 );
+	for (int c = 1; c <= 5; c++) CHECK( !cam( c, 4 ) && !cam( 4, c ) );
 }
 
 // memory is retained through HALT (and HALT sleep): STBY/RUN from HALT restarts without IPL and without any MMU;
@@ -4428,6 +4431,25 @@ static void test_acc2_disp87_and_summ_pages_real_values( void )
 
 // DISP 6 GPC/BUS STATUS layout and live model values in the pure grid builder (5 GPC modes/power/output/votes,
 // FC/PL bus failures, port select P/S, MMU status incl. data bus fault, BFS state, IDP power and MDM commfault words)
+static void test_bfs_disp19_telemetry_grid( void )
+{
+	dps::PageGrid grid;
+	const double qty[5] = {32.0, 89.0, 46.0, 15.0, -1.0};
+	const int valves[3][5] = {{1, 0, -1, 1, 1}, {1, 1, 1, 0, 1}, {1, 1, 1, 1, 1}};
+	const uint64_t failed = rcsjets::Bit( rcsjets::Find( "F2F" ) ) | rcsjets::Bit( rcsjets::Find( "L4U" ) );
+	dps::dpspages::BuildBfsDisp19Telemetry( grid, qty, failed, valves );
+	CHECK( strncmp( &grid.r[3][13], " 32", 3 ) == 0 );
+	CHECK( strncmp( &grid.r[4][19], " 89", 3 ) == 0 );
+	CHECK( strncmp( &grid.r[10][10], " 46", 3 ) == 0 && strncmp( &grid.r[10][15], " 46", 3 ) == 0 );
+	CHECK( strncmp( &grid.r[18][10], " 15", 3 ) == 0 && strncmp( &grid.r[18][34], "   ", 3 ) == 0 );
+	CHECK( strncmp( &grid.r[12][20], "OFF", 3 ) == 0 && strncmp( &grid.r[22][20], "OFF", 3 ) == 0 );
+	CHECK( strncmp( &grid.r[11][20], "   ", 3 ) == 0 );
+	CHECK( strncmp( &grid.r[11][24], "OP", 2 ) == 0 && strncmp( &grid.r[12][24], "CL", 2 ) == 0 );
+	CHECK( strncmp( &grid.r[13][24], "  ", 2 ) == 0 );// valve in transit
+	CHECK( strncmp( &grid.r[22][24], "CL", 2 ) == 0 && strncmp( &grid.r[23][48], "OP", 2 ) == 0 );
+	CHECK( strncmp( &grid.r[8][10], "   ", 3 ) == 0 );// no fabricated pressures
+}
+
 static void test_disp6_page_grid_real_states( void )
 {
 	Shuttle s;
@@ -4744,10 +4766,9 @@ static void test_bfs_training_scenarios_tracking_and_engage( void )
 		CHECK( s.gpcHardware()->BFSEngaged() && bfs->Alive() );
 		CHECK( (bfs->GetMajorMode() / 100) == tc.wantGroup );// stays in tracked/manual MM group (ascent 1 or entry 3)
 
-		const uint64_t sync0 = bfs->BfsCompoolSyncCount();
 		const uint64_t rd0 = bfs->BfsOwnBusReadCount();
 		s.Run( 2.0 );
-		CHECK( bfs->BfsCompoolSyncCount() == sync0 );// zero COMPOOL copies from PASS after engage
+		CHECK( bfs->CanCommandFlight() && !s.gncGpc->CanCommandFlight() );
 		CHECK( bfs->BfsOwnBusReadCount() > rd0 );// own FC input polls active and MDM replies consumed
 		CHECK( s.gpcHardware()->BFSEngaged() );
 	}
@@ -4793,7 +4814,8 @@ static void test_bfs_keyboard_time_updates_and_item_guards( void )
 	const unsigned short k38[] = { SSV_KEY_ITEM, SSV_KEY_3, SSV_KEY_8, SSV_KEY_EXEC };
 	for ( unsigned short k : k38 ) press( k );
 	s.Run( 0.3 );
-	CHECK( bfs->BfsClockSeconds() >= 3599.5 && bfs->BfsClockSeconds() < 3602.0 );// BFS clock applied from real keyboard input!
+	CHECK( bfs->BfsGmtSeconds() >= 3599.5 && bfs->BfsGmtSeconds() < 3602.0 );// GMT changed independently via real keyboard input
+	const double gmtBeforeMetUpdate = bfs->BfsGmtSeconds();
 
 	// ITEM 40 + 013000 EXEC (MET entry as 6-digit HHMMSS = 1 h 30 min = 5400 s), then UPDATE 38
 	const unsigned short k40[] = { SSV_KEY_ITEM, SSV_KEY_4, SSV_KEY_0, SSV_KEY_PLUS, SSV_KEY_0, SSV_KEY_1, SSV_KEY_3, SSV_KEY_0, SSV_KEY_0, SSV_KEY_0, SSV_KEY_EXEC };
@@ -4801,6 +4823,7 @@ static void test_bfs_keyboard_time_updates_and_item_guards( void )
 	for ( unsigned short k : k38 ) press( k );
 	s.Run( 0.3 );
 	CHECK( bfs->BfsClockSeconds() >= 5399.5 && bfs->BfsClockSeconds() < 5402.0 );
+	CHECK( bfs->BfsGmtSeconds() >= gmtBeforeMetUpdate && bfs->BfsGmtSeconds() < gmtBeforeMetUpdate + 1.0 );
 
 	// Finding 3: hidden stale PASS SPEC 1 on BFS-owned IDP must NOT execute ITEM 15 port moding on shared FC buses
 	idp3->SetSpec( 1 );// simulate leftover PASS SPEC 1 selection
@@ -4971,6 +4994,31 @@ static void test_checklist_bfs_procedures_present_and_linked( void )
 	CHECK( count == 10 );
 }
 
+static void test_ascent_peg_independent_prediction( void )
+{
+	// Representative powered second-stage state, in SI/M50 coordinates. This
+	// tests the predictor, rather than inventing a flight dynamics trajectory.
+	dps::AscentGuidance pass, bfs;
+	const VECTOR3 r = _V(6470000.0, 0.0, 0.0);
+	const VECTOR3 v = _V(400.0, 5000.0, 0.0);
+	const VECTOR3 plane = _V(0.0, 0.0, -1.0);
+	for (auto* guidance : {&pass, &bfs}) guidance->Init(100000.0, 6490000.0, 7966.0, 0.01, plane);
+	VECTOR3 uPass, uBfs;
+	pass.Cycle(r, v, 100331.0, 104, 3, 0, 220000.0, _V(0,0,0), uPass);
+	bfs.Cycle(r, v, 100331.0, 104, 3, 0, 220000.0, _V(0,0,0), uBfs);
+	const double initialTime = pass.GetTimeRemaining();
+	CHECK(std::isfinite(initialTime) && initialTime > 60.0 && initialTime < 300.0);
+	CHECK(std::isfinite(length(uPass)) && fabs(length(uPass) - 1.0) < 1e-8);
+	CHECK(fabs(initialTime - bfs.GetTimeRemaining()) < 1e-8);
+	CHECK(length(uPass - uBfs) < 1e-8);
+	// Only the BFS gets the next sensor sample. Its prediction must change
+	// while the other instance retains its own history.
+	bfs.Cycle(r + v, v + _V(0, 26, 0), 100332.0, 104, 3, 0, 218500.0, _V(0, 26, 0), uBfs);
+	CHECK(std::isfinite(bfs.GetTimeRemaining()) && bfs.GetTimeRemaining() > 0.0);
+	CHECK(fabs(bfs.GetTimeRemaining() - initialTime) > 0.01);
+	CHECK(pass.GetTimeRemaining() == initialTime);
+}
+
 static void test_bfs_independent_io_and_pass_loss( void )
 {
 	Shuttle s;
@@ -4987,10 +5035,25 @@ static void test_bfs_independent_io_and_pass_loss( void )
 	s.gncGpc->SetMajorMode( 101 );
 	s.Run( 3.0 );
 	CHECK( bfs->BfsTracking() );
-	const uint64_t syncPre = bfs->BfsCompoolSyncCount();
+	const uint64_t passiveReads = bfs->BfsOwnBusReadCount();
+	const uint64_t passiveWrites = bfs->BusWriteCommandCount();
+	// An unrelated PASS memory word must not be copied by passive tracking.
+	s.gncGpc->WriteCOMPOOL_SS( SCP_RMOH, 123456.0f );
 	s.Run( 0.5 );
-	CHECK( bfs->BfsCompoolSyncCount() > syncPre );// passive tracking actively syncs from PASS FC acquisition before engage
-	CHECK( bfs->BfsOwnBusReadCount() == 0 );// pre-engage BFS does not issue its own FC request polls
+	CHECK( bfs->BfsOwnBusReadCount() > passiveReads );// reads raw FC data, never copies PASS results
+	CHECK( bfs->BusWriteCommandCount() == passiveWrites );
+	CHECK( bfs->ReadCOMPOOL_SS( SCP_RMOH ) != 123456.0f );
+	CHECK( s.gncGpc->CanCommandFlight() && !bfs->CanCommandFlight() );
+	// Discrete bypasses (TVC, RCS, aero surfaces, valves) obey the same authority.
+	discsignals::DiscOutPort probe;
+	probe.Connect(s.sts->BundleManager()->CreateBundle("BFS_OUTPUT_AUTHORITY_TEST", 1), 0);
+	probe.SetLine(2.0f);
+	{
+		discsignals::ScopedDiscreteOutputInhibit blocked(!bfs->CanCommandFlight());
+		probe.SetLine(5.0f);
+		probe.ResetLine();
+	}
+	CHECK(s.Get("BFS_OUTPUT_AUTHORITY_TEST", 0) == 2.0f);
 
 	// Engage BFS in BACKUP from ascent OPS 1
 	s.Set( "O6_GPC5", 1, true );
@@ -4998,12 +5061,17 @@ static void test_bfs_independent_io_and_pass_loss( void )
 	s.Set( "BFS", 0, true ); s.Run( 0.2 ); s.Set( "BFS", 0, false ); s.Run( 0.3 );
 	CHECK( hw->BFSEngaged() && bfs->Alive() );
 	CHECK( bfs->GetMajorMode() == 101 );
+	CHECK( bfs->CanCommandFlight() && !s.gncGpc->CanCommandFlight() );
+	{
+		discsignals::ScopedDiscreteOutputInhibit blocked(!bfs->CanCommandFlight());
+		probe.SetLine(5.0f);
+	}
+	CHECK(s.Get("BFS_OUTPUT_AUTHORITY_TEST", 0) == 5.0f);
 
-	const uint64_t syncAtEngage = bfs->BfsCompoolSyncCount();
 	const uint64_t ownRd0 = bfs->BfsOwnBusReadCount();
 	const uint64_t bWrites0 = bfs->BusWriteCommandCount();
 	s.Run( 2.0 );
-	CHECK( bfs->BfsCompoolSyncCount() == syncAtEngage );// zero COMPOOL overwrites from PASS GPC 1 after engage (COM 2.6)
+	CHECK( bfs->ReadCOMPOOL_SS( SCP_RMOH ) != 123456.0f );
 	CHECK( bfs->BfsOwnBusReadCount() > ownRd0 + 20 );// engaged BFS receives replies to its own FC input() polls
 	CHECK( bfs->BusWriteCommandCount() > bWrites0 );// engaged BFS commands FC outputs from its own software
 
@@ -5018,7 +5086,7 @@ static void test_bfs_independent_io_and_pass_loss( void )
 	CHECK( hw->BFSEngaged() && bfs->Alive() );
 	CHECK( bfs->BfsOwnBusReadCount() > ownRdAfterLoss );// still reading live bus replies with GPC 1 dead
 	CHECK( bfs->BusWriteCommandCount() > bWrAfterLoss );// still writing FC commands with GPC 1 dead
-	CHECK( bfs->BfsCompoolSyncCount() == syncAtEngage );// never resyncs from dead GPC 1 COMPOOL
+	CHECK( bfs->ReadCOMPOOL_SS( SCP_RMOH ) != 123456.0f );
 	CHECK( bfs->BfsClockSeconds() >= bClkBefore + 1.5 );// BFS clock advances independently
 
 	// Disengage via OUTPUT 5 out of BACKUP returns FC commanding to PASS and stops BFS own bus output commands (BFS passive again)
@@ -5044,14 +5112,25 @@ static void test_bfs_time_updates_manual_ops_and_save( void )
 	CHECK( bfs->ItemInput( 0, 39, "120/08:30:00", 1 ) );
 	CHECK( !bfs->ItemInput( 0, 39, "120/99:00:00", 1 ) );// invalid hour rejected (illegal entry latched honestly)
 	CHECK( bfs->ItemInput( 0, 40, "000/01:00:00", 1 ) );
-	CHECK( bfs->ItemInput( 0, 38, "", 1 ) );// UPDATE applies entered values (MET selected last)
+	CHECK( bfs->ItemInput( 0, 38, "", 1 ) );// UPDATE applies both independent counters
 	CHECK( bfs->BfsClockSeconds() >= 3600.0 && bfs->BfsClockSeconds() < 3600.5 );
+	CHECK( fabs( bfs->BfsGmtSeconds() - (120.0 * 86400.0 + 8.0 * 3600.0 + 1800.0) ) < 0.5 );
 	s.Run( 2.0 );
 	// BFS clock advanced ~2 s on its own while ship MTU did not jump to 3600
 	CHECK( bfs->BfsClockSeconds() >= 3601.5 && bfs->BfsClockSeconds() < 3603.0 );
+	CHECK( fabs( bfs->BfsGmtSeconds() - (120.0 * 86400.0 + 8.0 * 3600.0 + 1802.0) ) < 0.5 );
 	CHECK( s.sts->MTU()->GetMETSec( 0 ) < 3600 || s.sts->MTU()->GetMETSec( 0 ) > 4000 );// ship MTU untouched by BFS time update
 	// UPDATE with nothing entered is an honest illegal entry
 	CHECK( !bfs->ItemInput( 0, 38, "", 1 ) );
+	CHECK( bfs->ItemInput( 0, 39, "", 1 ) && !bfs->BfsShowsMet() );
+	CHECK( bfs->ItemInput( 0, 40, "", 1 ) && bfs->BfsShowsMet() );
+	CHECK( bfs->ItemInput( 0, 34, "+1", 1 ) );// actual component entries 34-37: DDD/HH:MM:SS
+	CHECK( bfs->ItemInput( 0, 35, "+2", 1 ) );
+	CHECK( !bfs->ItemInput( 0, 36, "+60", 1 ) );
+	CHECK( bfs->ItemInput( 0, 36, "+3", 1 ) );
+	CHECK( bfs->ItemInput( 0, 37, "+4", 1 ) );
+	CHECK( bfs->ItemInput( 0, 38, "", 1 ) );
+	CHECK( fabs( bfs->BfsClockSeconds() - 93784.0 ) < 0.1 );
 
 	// BFS FAULT page (DISP 99) and BFS pages accepted; OPS 2 rejected with illegal-entry flag on BFS
 	CHECK( bfs->SetSPECDISP( 99, 1 ) == 2 );// SPEC 99 PRO -> DISP 99 FAULT
@@ -5077,14 +5156,17 @@ static void test_bfs_time_updates_manual_ops_and_save( void )
 	s.Set( "BFS", 0, true ); s.Run( 0.2 ); s.Set( "BFS", 0, false ); s.Run( 0.3 );
 	CHECK( s.gpcHardware()->BFSEngaged() );
 	bfs->SetBfsClockSeconds( 12345.0 );
+	bfs->SetBfsGmtSeconds( 54321.0 );
 	const std::string saved = SaveScenario( s );
 	CHECK( saved.find( "BFS_CLK 12345" ) != std::string::npos );
+	CHECK( saved.find( "BFS_GMT 54321" ) != std::string::npos );
 
 	Shuttle e;
 	e.AddVessel();
 	LoadScenario( e, saved );
 	CHECK( e.gpcHardware()->BFSEngaged() );
 	CHECK( e.bfsGpc->BfsClockSeconds() >= 12344.0 && e.bfsGpc->BfsClockSeconds() <= 12346.0 );// BFS clock survived save/load
+	CHECK( fabs( e.bfsGpc->BfsGmtSeconds() - 54321.0 ) < 0.5 );
 	CHECK( e.bfsGpc->GetMajorMode() == 301 );// MM restored from scenario block
 	e.Realize();
 	e.GpcSwitches( 5, true, Shuttle::GPC_MODE_RUN );
@@ -5093,6 +5175,79 @@ static void test_bfs_time_updates_manual_ops_and_save( void )
 	CHECK( e.gpcHardware()->BFSEngaged() && e.bfsGpc->Alive() );
 	CHECK( e.bfsGpc->GetMajorMode() == 301 );
 	CHECK( e.bfsGpc->BfsClockSeconds() >= 12346.5 && e.bfsGpc->BfsClockSeconds() < 12360.0 );// engaged BFS clock runs from saved value, not ship clock
+	CHECK( e.bfsGpc->BfsGmtSeconds() >= 54322.5 && e.bfsGpc->BfsGmtSeconds() < 54335.0 );
+	CHECK( e.bfsGpc->BfsShowsMet() );
+}
+
+static void test_bfs_override_and_fault_registration( void )
+{
+	Shuttle s;
+	PoweredVessel( s );
+	auto* bfs = s.bfsGpc;
+	s.gncGpc->SetMajorMode( 103 );
+	s.Run( 1.0 );
+	CHECK( bfs->GetMajorMode() == 103 );
+	CHECK( bfs->ItemInput( 51, 4, "", 1 ) && bfs->ReadCOMPOOL_IS( SCP_KMAX_SEL ) == 1 );
+	CHECK( bfs->ItemInput( 51, 50, "", 1 ) && bfs->ReadCOMPOOL_IS( SCP_KMAX_SEL ) == 2 );
+	CHECK( bfs->ItemInput( 51, 51, "", 1 ) && bfs->ReadCOMPOOL_IS( SCP_KMAX_SEL ) == 0 );
+	CHECK( !bfs->ItemInput( 51, 4, "+1", 1 ) );
+	CHECK( !bfs->ItemInput( 51, 43, "", 1 ) );// unavailable in ascent
+	CHECK( !bfs->ItemInput( 51, 42, "", 1 ) );// BFS surf deselect not PASS's entry override
+	// An actual flight-critical bus fault is detected and recorded in the BFS's own queue while tracking.
+	bfs->GetDataBus()->SetBusFailed( 1, true );
+	s.Run( 2.0 );
+	CHECK( (bfs->ReadCOMPOOL_ID( SCP_COMMFAULT_WORD_1 ) & 1u) != 0 );
+	bool found = false;
+	for (unsigned int i = 1; i <= bfs->ReadCOMPOOL_IS( SCP_FAULT_DISPBUF_CNT ); i++)
+	{
+		char msg[44] = {};
+		bfs->ReadCOMPOOL_AC( SCP_FAULT_DISPBUF, i, msg, 15, 43 );
+		if (strstr( msg, "I/O ERROR  FF1" ) != NULL && msg[25] == '5') found = true;
+	}
+	CHECK( found );
+}
+
+static void test_bfs_powered_rhc_press( void )
+{
+	Shuttle s;
+	PoweredVessel( s );
+	s.gncGpc->SetMajorMode( 101 );
+	s.Run( 2.0 );
+	auto* hw = s.gpcHardware();
+	CHECK( hw->Running( 5 ) && !hw->BFSEngaged() );
+	// Both controller switches OFF; circuit breakers remain closed.
+	s.Set( "DDU_POWER", 0, true ); s.Set( "DDU_POWER", 1, true );
+	s.Set( "DDU_POWER", 4, true ); s.Set( "DDU_POWER", 5, true );
+	s.Set( "DDU_POWER", 2, false ); s.Set( "DDU_POWER", 6, false );
+	s.Run( 0.3 );
+	hw->RequestBfsEngage( 0 ); hw->RequestBfsEngage( 1 ); s.Run( 0.3 );
+	CHECK( !hw->BFSEngaged() );
+	// A previously rejected click must not survive until a controller is powered.
+	s.Set( "DDU_POWER", 2, true ); s.Run( 0.3 );
+	CHECK( !hw->BFSEngaged() );
+	CHECK( s.Get( "DDU_POWER", 3 ) > 2.5f );
+	// NORMAL enables the hardware talkback but cannot engage BFS.
+	s.Set( "O6_GPC5", 1, false ); s.Run( 0.3 );
+	CHECK( hw->OutputEnabled( 5 ) && s.Get( "O6_GPC5", 6 ) > 2.5f );
+	hw->RequestBfsEngage( 0 ); s.Run( 0.3 );
+	CHECK( !hw->BFSEngaged() );
+	s.Set( "O6_GPC5", 1, true ); s.Run( 0.3 );
+	CHECK( !hw->BFSEngaged() && s.Get( "O6_GPC5", 6 ) < 2.5f );
+	// CDR short click requests BFC engage without needing to hold until the simulation steps.
+	hw->RequestBfsEngage( 0 ); s.Run( 0.3 );
+	CHECK( hw->BFSEngaged() && hw->OutputEnabled( 5 ) && !hw->OutputEnabled( 1 ) );
+	s.Set( "BFS", 1, true ); s.Run( 0.3 ); s.Set( "BFS", 1, false ); s.Run( 0.3 );
+	CHECK( !hw->BFSEngaged() );
+	// Turn CDR controller off, power PLT controller and engage from the independent button.
+	s.Set( "DDU_POWER", 2, false ); s.Set( "DDU_POWER", 6, true ); s.Run( 0.3 );
+	hw->RequestBfsEngage( 0 ); s.Run( 0.3 ); CHECK( !hw->BFSEngaged() );
+	hw->RequestBfsEngage( 1 ); s.Run( 0.3 ); CHECK( hw->BFSEngaged() );
+	// Loss of GPC power clears engage, even if the RHC still has power.
+	s.GpcSwitches( 5, false, Shuttle::GPC_MODE_RUN ); s.Run( 0.3 );
+	CHECK( !hw->BFSEngaged() && hw->GetMemory( 5 ) == dps::GPCHardware::Memory::EMPTY );
+	hw->RequestBfsEngage( 1 ); s.Run( 0.3 );
+	s.GpcSwitches( 5, true, Shuttle::GPC_MODE_RUN ); s.Run( 0.3 );
+	CHECK( !hw->BFSEngaged() && !hw->Running( 5 ) );
 }
 
 static void test_bfs_engage_handoff_and_disengage( void )
@@ -9332,10 +9487,14 @@ static const TestCase TESTS[] = {
 		{"acc2_sts31_orbit_init_mdu_idp_bfs_rms", test_acc2_sts31_orbit_init_mdu_idp_bfs_rms},
 		{"acc2_orbital_scenarios_bfs_no_flash", test_acc2_orbital_scenarios_bfs_no_flash},
 		{"disp6_page_grid_real_states", test_disp6_page_grid_real_states},
+		{"bfs_disp19_telemetry_grid", test_bfs_disp19_telemetry_grid},
+		{"bfs_override_and_fault_registration", test_bfs_override_and_fault_registration},
 		{"sm_sys_summ2_live_and_spec0_spec19_checks", test_sm_sys_summ2_live_and_spec0_spec19_checks},
 		{"bfs_tracking_bfccrt_and_pages", test_bfs_tracking_bfccrt_and_pages},
 		{"bfs_engage_handoff_and_disengage", test_bfs_engage_handoff_and_disengage},
+		{"bfs_powered_rhc_press", test_bfs_powered_rhc_press},
 		{"bfs_independent_io_and_pass_loss", test_bfs_independent_io_and_pass_loss},
+		{"ascent_peg_independent_prediction", test_ascent_peg_independent_prediction},
 		{"bfs_time_updates_manual_ops_and_save", test_bfs_time_updates_manual_ops_and_save},
 		{"bfs_training_scenarios_tracking_and_engage", test_bfs_training_scenarios_tracking_and_engage},
 		{"bfs_cold_ipl_scenario_to_engaged_ops3", test_bfs_cold_ipl_scenario_to_engaged_ops3},

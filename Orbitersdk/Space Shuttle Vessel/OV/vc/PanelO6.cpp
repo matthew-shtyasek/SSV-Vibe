@@ -239,6 +239,9 @@ namespace vc {
 		pIPLSource->SetLabel(0, "MMU2");
 		pIPLSource->SetLabel(1, "OFF");
 		pIPLSource->SetLabel(2, "MMU1");
+		// Maintained three-position selector, returned to OFF by the crew after IPL (DPS Workbook 3.1.13).
+		pIPLSource->SetInitialPosition( 1 );
+		pIPLSource->SetSpringLoaded( false );
 
 		Add(pIPL1 = new PushButton(_sts, "IPL1"));
 
@@ -713,8 +716,8 @@ namespace vc {
 
 		pBundle = STS()->BundleManager()->CreateBundle("O6_GPC1", 16);
 		pGPC1Pwr->ConnectPort( 1, pBundle, 0 );
-		pGPC1Output->ConnectPort( 0, pBundle, 1 );
-		pGPC1Output->ConnectPort( 2, pBundle, 2 );
+		pGPC1Output->ConnectPort( 2, pBundle, 1 );// BACKUP
+		pGPC1Output->ConnectPort( 0, pBundle, 2 );// TERMINATE
 		pIPL1->Connect(pBundle, 3);
 		pGPC1Mode->ConnectPort( 0, pBundle, 4 );
 		pGPC1Mode->ConnectPort( 2, pBundle, 5 );
@@ -724,8 +727,8 @@ namespace vc {
 
 		pBundle = STS()->BundleManager()->CreateBundle("O6_GPC2", 16);
 		pGPC2Pwr->ConnectPort( 1, pBundle, 0 );
-		pGPC2Output->ConnectPort( 0, pBundle, 1 );
-		pGPC2Output->ConnectPort( 2, pBundle, 2 );
+		pGPC2Output->ConnectPort( 2, pBundle, 1 );
+		pGPC2Output->ConnectPort( 0, pBundle, 2 );
 		pIPL2->Connect(pBundle, 3);
 		pGPC2Mode->ConnectPort( 0, pBundle, 4 );
 		pGPC2Mode->ConnectPort( 2, pBundle, 5 );
@@ -735,8 +738,8 @@ namespace vc {
 
 		pBundle = STS()->BundleManager()->CreateBundle("O6_GPC3", 16);
 		pGPC3Pwr->ConnectPort( 1, pBundle, 0 );
-		pGPC3Output->ConnectPort( 0, pBundle, 1 );
-		pGPC3Output->ConnectPort( 2, pBundle, 2 );
+		pGPC3Output->ConnectPort( 2, pBundle, 1 );
+		pGPC3Output->ConnectPort( 0, pBundle, 2 );
 		pIPL3->Connect(pBundle, 3);
 		pGPC3Mode->ConnectPort( 0, pBundle, 4 );
 		pGPC3Mode->ConnectPort( 2, pBundle, 5 );
@@ -746,8 +749,8 @@ namespace vc {
 
 		pBundle = STS()->BundleManager()->CreateBundle("O6_GPC4", 16);
 		pGPC4Pwr->ConnectPort( 1, pBundle, 0 );
-		pGPC4Output->ConnectPort( 0, pBundle, 1 );
-		pGPC4Output->ConnectPort( 2, pBundle, 2 );
+		pGPC4Output->ConnectPort( 2, pBundle, 1 );
+		pGPC4Output->ConnectPort( 0, pBundle, 2 );
 		pIPL4->Connect(pBundle, 3);
 		pGPC4Mode->ConnectPort( 0, pBundle, 4 );
 		pGPC4Mode->ConnectPort( 2, pBundle, 5 );
@@ -757,8 +760,8 @@ namespace vc {
 
 		pBundle = STS()->BundleManager()->CreateBundle("O6_GPC5", 16);
 		pGPC5Pwr->ConnectPort( 1, pBundle, 0 );
-		pGPC5Output->ConnectPort( 0, pBundle, 1 );
-		pGPC5Output->ConnectPort( 2, pBundle, 2 );
+		pGPC5Output->ConnectPort( 2, pBundle, 1 );
+		pGPC5Output->ConnectPort( 0, pBundle, 2 );
 		pIPL5->Connect(pBundle, 3);
 		pGPC5Mode->ConnectPort( 0, pBundle, 4 );
 		pGPC5Mode->ConnectPort( 2, pBundle, 5 );
@@ -767,8 +770,8 @@ namespace vc {
 		pGPCMode[4]->SetInput( 1, pBundle, 8, TB_IPL );
 
 		pBundle = STS()->BundleManager()->CreateBundle("O6_IPL", 16);
-		pIPLSource->ConnectPort( 0, pBundle, 0 );
-		pIPLSource->ConnectPort( 2, pBundle, 1 );
+		pIPLSource->ConnectPort( 2, pBundle, 0 );// MMU1
+		pIPLSource->ConnectPort( 0, pBundle, 1 );// MMU2
 
 		AtlantisPanel::Realize();
 	}

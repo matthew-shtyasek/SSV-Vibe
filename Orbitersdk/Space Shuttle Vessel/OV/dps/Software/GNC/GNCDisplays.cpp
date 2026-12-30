@@ -52,6 +52,7 @@ Date         Developer
 #include "UniversalPointing.h"
 #include "MM801.h"
 #include "../../../APU.h"
+#include "../../../RCSFeed.h"
 #include <MathSSV.h>
 #include <EngConst.h>
 
@@ -517,6 +518,11 @@ namespace dps
 
 	bool GNCDisplays::ItemInput_SPEC51( int item, const char* Data )
 	{
+		if (GetGPC()->IsBFS())
+		{
+			// These controls are action-only. BFS item 42 is a sensor deselect, not PASS's entry software override.
+			if (Data[0] != '\0' || item == 42) return false;
+		}
 		switch (item)
 		{
 			case 4:
@@ -3615,7 +3621,7 @@ namespace dps
 			if (LOB > 0.0) pos = 'D';
 			else if (LOB < 0.0) pos = 'U';
 			else pos = ' ';
-			sprintf_s( cbuf, 64, "%c%4.1f  %2.0f", pos, fabs( LOB ), tmp[0] );
+			sprintf_s( cbuf, 64, "%c%4.1f", pos, fabs( LOB ) );
 			pMDU->mvprint( 13, 4, cbuf );
 			if (ReadCOMPOOL_IS( SCP_LOB_HI_LO_SATURATION_STATUS ) == 0) pMDU->UpArrow( 18, 4, DEUATT_OVERBRIGHT );
 			else if (ReadCOMPOOL_IS( SCP_LOB_HI_LO_SATURATION_STATUS ) == 1) pMDU->DownArrow( 18, 4, DEUATT_OVERBRIGHT );
@@ -3623,7 +3629,7 @@ namespace dps
 			if (LIB > 0.0) pos = 'D';
 			else if (LIB < 0.0) pos = 'U';
 			else pos = ' ';
-			sprintf_s( cbuf, 64, "%c%4.1f  %2.0f", pos, fabs( LIB ), tmp[0] );
+			sprintf_s( cbuf, 64, "%c%4.1f", pos, fabs( LIB ) );
 			pMDU->mvprint( 13, 5, cbuf );
 			if (ReadCOMPOOL_IS( SCP_LIB_HI_LO_SATURATION_STATUS ) == 0) pMDU->UpArrow( 18, 5, DEUATT_OVERBRIGHT );
 			else if (ReadCOMPOOL_IS( SCP_LIB_HI_LO_SATURATION_STATUS ) == 1) pMDU->DownArrow( 18, 5, DEUATT_OVERBRIGHT );
@@ -3631,7 +3637,7 @@ namespace dps
 			if (RIB > 0.0) pos = 'D';
 			else if (RIB < 0.0) pos = 'U';
 			else pos = ' ';
-			sprintf_s( cbuf, 64, "%c%4.1f  %2.0f", pos, fabs( RIB ), tmp[0] );
+			sprintf_s( cbuf, 64, "%c%4.1f", pos, fabs( RIB ) );
 			pMDU->mvprint( 13, 6, cbuf );
 			if (ReadCOMPOOL_IS( SCP_RIB_HI_LO_SATURATION_STATUS ) == 0) pMDU->UpArrow( 18, 6, DEUATT_OVERBRIGHT );
 			else if (ReadCOMPOOL_IS( SCP_RIB_HI_LO_SATURATION_STATUS ) == 1) pMDU->DownArrow( 18, 6, DEUATT_OVERBRIGHT );
@@ -3639,7 +3645,7 @@ namespace dps
 			if (ROB > 0.0) pos = 'D';
 			else if (ROB < 0.0) pos = 'U';
 			else pos = ' ';
-			sprintf_s( cbuf, 64, "%c%4.1f  %2.0f", pos, fabs( ROB ), tmp[0] );
+			sprintf_s( cbuf, 64, "%c%4.1f", pos, fabs( ROB ) );
 			pMDU->mvprint( 13, 7, cbuf );
 			if (ReadCOMPOOL_IS( SCP_ROB_HI_LO_SATURATION_STATUS ) == 0) pMDU->UpArrow( 18, 7, DEUATT_OVERBRIGHT );
 			else if (ReadCOMPOOL_IS( SCP_ROB_HI_LO_SATURATION_STATUS ) == 1) pMDU->DownArrow( 18, 7, DEUATT_OVERBRIGHT );
@@ -3663,11 +3669,26 @@ namespace dps
 			pMDU->mvprint( 13, 11, cbuf );
 		}
 
-		// DPS
-
-		// FCS
-
-		// NAV
+		// NASA DPS Workbook 3.2.9, 4.3: down arrows are communications failures / bypasses;
+		// the normal field is blank, not an artificial "OK" marker.
+		const unsigned int comm = ReadCOMPOOL_ID( SCP_COMMFAULT_WORD_1 );
+		for (unsigned int channel = 0; channel < 4; channel++)
+		{
+			const bool ff = (comm & (0x1u << channel)) != 0;
+			const bool fa = (comm & (0x1000u << channel)) != 0;
+			const unsigned int col = 37 + 2 * channel;
+			if (ff) pMDU->DownArrow( col, 4, dps::DEUATT_OVERBRIGHT );
+			if (fa) pMDU->DownArrow( col, 5, dps::DEUATT_OVERBRIGHT );
+			// An inaccessible string carries no FCS command/feedback data for its channel.
+			if (ff || fa) pMDU->DownArrow( col, 10, dps::DEUATT_OVERBRIGHT );
+		}
+		const auto* bus = GetGPC()->GetDataBus();
+		if (bus != NULL)
+		{
+			if (bus->IsBusFailed( 9 )) pMDU->DownArrow( 37, 6, dps::DEUATT_OVERBRIGHT );
+			if (bus->IsBusFailed( 10 )) pMDU->DownArrow( 39, 6, dps::DEUATT_OVERBRIGHT );
+		}
+		// Independent IMU, TACAN, ADTA failures and hinge moments are not modeled.
 
 		// MPS
 		if (((MM / 100) == 1) || ((MM / 100) == 6))
@@ -3874,7 +3895,41 @@ namespace dps
 		pMDU->Line( 300, 266, 430, 266 );
 
 
-		// TODO dynamic parts
+		// Live tank quantities, failed-off jets, and the simulated manifold isolation valves.
+		double qty[5];
+		for (int pod = 0; pod < 5; pod++)
+		{
+			const PROPELLANT_HANDLE tank = STS()->GetPropellantTank( pod );
+			qty[pod] = tank ? min( 99.0, STS()->GetPropellantLevel( tank ) ) : -1.0;
+		}
+		uint64_t failed = 0;
+		for (int jet = 0; jet < rcsjets::COUNT; jet++)
+			if (STS()->IsJetFailed( jet )) failed |= rcsjets::Bit( jet );
+		const RCSFeed* feed = STS()->GetRCSFeed();
+		int valves[3][5];
+		for (int pod = 0; pod < 3; pod++)
+			for (int manifold = 0; manifold < 5; manifold++)
+			{
+				const int sw = pod == 0 ? rcsvalves::SW_FWD_MI_1 + manifold : rcsvalves::AftSwitch( pod - 1, rcsvalves::SW_AFT_MI_1 + manifold );
+				valves[pod][manifold] = feed ? feed->GetTalkback( sw ) : -1;
+			}
+		PageGrid grid;
+		dpspages::BuildBfsDisp19Telemetry( grid, qty, failed, valves );
+		for (int row = 3; row < 24; row++)
+		{
+			// Write only nonblank regions so the existing labels and diagram remain intact.
+			for (int col = 0; col < 51; )
+			{
+				while (col < 51 && grid.r[row][col] == ' ') col++;
+				const int start = col;
+				while (col < 51 && grid.r[row][col] != ' ') col++;
+				if (start == col) break;
+				char value[52];
+				memcpy( value, grid.r[row] + start, col - start );
+				value[col - start] = '\0';
+				pMDU->mvprint( start, row, value );
+			}
+		}
 		return;
 	}
 
@@ -3983,16 +4038,20 @@ namespace dps
 			switch (ReadCOMPOOL_IS( SCP_WRAP ))
 			{
 				case 0:
-					pMDU->mvprint( 48, 19, "INH" );
+					pMDU->mvprint( 48, 16, "INH" );
 					break;
 				case 1:
-					pMDU->mvprint( 48, 19, "ENA" );
+					pMDU->mvprint( 48, 16, "ENA" );
 					break;
 				case 2:
-					pMDU->mvprint( 48, 19, "ACT" );
+					pMDU->mvprint( 48, 16, "ACT" );
 					break;
 			}
 		}
+		if (ReadCOMPOOL_IS( SCP_VENT_DOOR_SEQ_INIT ) == 1)
+			pMDU->mvprint( 28, ReadCOMPOOL_IS( SCP_ALL_VENT_CLOSE_CMD ) == 1 ? 22 : 21, "*" );
+		else if (ReadCOMPOOL_IS( SCP_VENT_DOOR_POS_IND ) == 1) pMDU->mvprint( 28, 21, "* OP" );
+		else if (ReadCOMPOOL_IS( SCP_VENT_DOOR_POS_IND ) == 2) pMDU->mvprint( 28, 22, "* CL" );
 		return;
 	}
 
@@ -4290,7 +4349,7 @@ namespace dps
 			sprintf_s( cbuf, 64, "%02d", (tmp % 60) );
 			pMDU->mvprint( 45, 5, cbuf );
 			// TMECO
-			tmp = Round( STS()->GetMET() + timeRemaining );
+			tmp = Round( (GetGPC()->IsBFS() ? GetGPC()->BfsClockSeconds() : STS()->GetMET()) + timeRemaining );
 			sprintf_s( cbuf, 64, "%2d", (tmp - (tmp % 60)) / 60 );
 			pMDU->mvprint( 44, 20, cbuf );
 			sprintf_s( cbuf, 64, "%02d", (tmp % 60) );
@@ -6011,24 +6070,20 @@ namespace dps
 	unsigned short GNCDisplays::GetGPCLVLHVel( VECTOR3 &vel ) const
 	{
 		VECTOR3 tmpVel;
-		VECTOR3 LVLH_X;
-		VECTOR3 LVLH_Y;
 		VECTOR3 LVLH_Z;
 		STS()->GetRelativeVel(STS()->GetSurfaceRef(), tmpVel);
 		STS()->GetRelativePos(STS()->GetSurfaceRef(), LVLH_Z);
 
-		double magVel = length(tmpVel);
+		vel = _V(0,0,0);
+		const double radius = length(LVLH_Z);
 
-		if (magVel != 0.0)
+		if (radius > 0.0)
 		{
-			LVLH_X = tmpVel / length(tmpVel);
-			LVLH_Z = -LVLH_Z / length(LVLH_Z);
-
-			LVLH_Y = crossp(LVLH_X, LVLH_Z);
-
-			vel.x = dotp(LVLH_X, tmpVel) * MPS2FPS;
-			vel.y = dotp(LVLH_Y, tmpVel)* MPS2FPS;
-			vel.z = dotp(LVLH_Z, tmpVel) * MPS2FPS;
+			// LVLH down is radial; horizontal inertial speed excludes radial speed.
+			LVLH_Z = -LVLH_Z / radius;
+			const double down = dotp(LVLH_Z, tmpVel);
+			vel.x = length(tmpVel - LVLH_Z * down) * MPS2FPS;
+			vel.z = down * MPS2FPS;
 
 			return 0;
 		}

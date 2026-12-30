@@ -51,6 +51,7 @@ static char g_debugstring[1024];
 #include <cstring>
 #include <ctime>
 #include <map>
+#include <sstream>
 #include <tuple>
 #include <string>
 #include <vector>
@@ -6437,6 +6438,15 @@ static void test_fdf_book_map_and_click_quads( void )
 	CHECK( transfer.selectedClip == 2 && transfer.selected == -1 );
 	transfer.Cancel();
 	CHECK( TurningLeafVisible( 0 ) && TurningLeafVisible( .65 ) && !TurningLeafVisible( 2.0/3.0 ) && !TurningLeafVisible( 1 ) );
+	CHECK_NEAR(TurningLeafProgress(1,false),0,1e-12);
+	CHECK_NEAR(TurningLeafProgress(0,true),0,1e-12);
+	CHECK(TurningLeafProgress(.75,false)<TurningLeafProgress(.25,false));
+	CHECK(TurningLeafProgress(.75,true)>TurningLeafProgress(.25,true));
+	CHECK(!TurningLeafVisible(TurningLeafProgress(1,true)) && TurningLeafVisible(TurningLeafProgress(.5,true)));
+	CHECK_NEAR(AttachmentScore(.7,.7*.7),.7,1e-12);
+	CHECK(std::isfinite(AttachmentScore(.7,.7*.7+.08*.08)));
+	CHECK(!std::isfinite(AttachmentScore(.7,.7*.7+.09*.09)));
+	CHECK(!std::isfinite(AttachmentScore(-.7,.7*.7)));
 	CHECK( !fdf.ToggleTether( 0 ) );
 	CHECK( fdf.Place( 0,{1,-.2,-.017,0} ) && fdf.ToggleTether( 0 ) && fdf.books[0].tether );
 	CHECK( fdf.Place( 0,{1,.15,-.017,0} ) && fdf.books[0].tether );
@@ -6461,6 +6471,49 @@ static void test_fdf_book_map_and_click_quads( void )
 	CHECK_NEAR(overhang.books[1].pose.angle,large.angle,1e-12);
 	CHECK(overhang.Read(1,2) && overhang.ReadingBook(2)==1 && !overhang.Read(1,1));
 	CHECK(overhang.EndRead(1) && overhang.ReadingBook(2)==-1 && overhang.Return(1));
+	// An existing empty clip determines the candidate even if the ray first hits an adjacent surface.
+	for(double angle : {0.0,PI/6,-PI/3,PI/2})
+	{
+		const Pose smallPose=AtGrip({0,.03,.035,angle},Format::Small);
+		CHECK(overhang.Place(1,smallPose));
+		const int reuse=overhang.books[1].clip;
+		const Pose fixedGrip=Grip(smallPose,Format::Small);
+		const double depth=overhang.clips[reuse].depth;
+		CHECK(overhang.Return(1,true));
+		CHECK(overhang.CanPlace(0,{},reuse));
+		CHECK(overhang.Place(0,{},reuse));
+		CHECK(overhang.books[0].clip==reuse && overhang.clips[reuse].depth==depth);
+		const Pose newGrip=Grip(overhang.books[0].pose,Format::Large);
+		CHECK_NEAR(newGrip.x,fixedGrip.x,1e-12);
+		CHECK_NEAR(newGrip.y,fixedGrip.y,1e-12);
+		CHECK_NEAR(newGrip.angle,fixedGrip.angle,1e-12);
+		CHECK(overhang.Return(0,true) && overhang.Place(1,{},reuse) && overhang.Return(1));
+	}
+	// A larger replacement must still respect the clearance of the complete book.
+	overhang.surfaces[0].blocked.push_back({0,-.17,0,.03,.01});
+	CHECK(overhang.Place(1,{0,0,0,0}));
+	const int limitedClip=overhang.books[1].clip;
+	CHECK(overhang.Return(1,true));
+	CHECK(!overhang.CanPlace(0,{},limitedClip) && !overhang.Place(0,{},limitedClip));
+	CHECK(overhang.CanPlace(1,{},limitedClip) && overhang.Place(1,{},limitedClip));
+	CHECK(overhang.Return(1));
+	// Per-station settings retain full precision and accept legacy boundary values.
+	const std::map<std::string,ReaderAdjustment> stationSettings={{"CDR",{.02,-.04,.02,20*RAD}},{"PLT",{-.04,.02,-.02,-10*RAD}}};
+	std::stringstream readerSave;
+	for(const auto& entry:stationSettings) { readerSave<<entry.first<<' ';entry.second.Save(readerSave);readerSave<<'\n'; }
+	for(size_t i=0;i<stationSettings.size();i++)
+	{
+		std::string id; ReaderAdjustment restored;
+		CHECK(static_cast<bool>(readerSave>>id) && restored.Parse(readerSave));
+		CHECK(restored.Limit(20*RAD));
+		const auto& expected=stationSettings.at(id);
+		CHECK(restored.x==expected.x && restored.y==expected.y && restored.z==expected.z && restored.tilt==expected.tilt);
+	}
+	std::stringstream legacyReader("0.08 0 0 0.349065850399");
+	ReaderAdjustment restored;
+	CHECK(restored.Parse(legacyReader) && restored.Limit(20*RAD));
+	CHECK_NEAR(restored.tilt,20*RAD,1e-14);
+	CHECK(!LimitReaderValue(restored.x,.04));
 	CHECK(BookmarkDepth(12,12,30,true)==.004);
 	CHECK(BookmarkDepth(12,15,30,true)<.002 && BookmarkDepth(12,9,30,true)<0);
 	CHECK(BookmarkDepth(12,12,30,false)<.002);

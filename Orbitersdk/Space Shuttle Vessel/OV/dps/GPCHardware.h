@@ -85,6 +85,8 @@ namespace dps
 			bool MMUDataBusFailed( int mmu ) const;
 			/** BFS engage state of the backup flight controller latch (GPC 5 engaged). */
 			bool BFSEngaged( void ) const {return bfsEngaged;}
+			/** Momentary RHC button press, queued so even a short click reaches the BFC. side: 0 CDR, 1 PLT. */
+			void RequestBfsEngage( unsigned int side );
 			/** True if the unit MODE switch is in STBY. */
 			bool InStandby( int unit ) const;
 			/** @param mmu 1 or 2 @return true if the switch IPL SOURCE (panel O6) selects the MMU: it is reserved for an IPL */
@@ -126,7 +128,10 @@ namespace dps
 			bool restored[UNIT_COUNT] = {false, false, false, false, false};
 			bool mmuBusFailed[2] = {false, false};// MMU 1 and MMU 2 data bus failures (MMU_DBUS scenario mask)
 			bool bfsEngaged = false;// BFS engage latch (set by BFS ENGAGE pushbutton on BFS bundle line 0, reset by DISENGAGE line 1 or loss of engage conditions)
-			DiscInPort bfsEngageIn, bfsDisIn;// BFS bundle lines 0 (BFS ENGAGE pushbutton) and 1 (BFC DISENGAGE)
+			DiscInPort bfsEngageIn, bfsDisIn;// BFS bundle lines 0 (BFC engage signal) and 1 (BFC disengage signal)
+			DiscInPort rhcPower[2], rhcBreaker[2][2];
+			bool bfsEngageRequested[2] = {};
+			bool RHCPowered( unsigned int side ) const;
 			void UpdateBfsEngage( void );
 
 			Mode ModeOf( const Unit& u ) const;

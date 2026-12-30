@@ -327,15 +327,23 @@ bool SimpleGPCSystem::Alive( void ) const
 	return (pHW == NULL) || pHW->Running( GetPhysicalID() );
 }
 
+bool SimpleGPCSystem::CanCommandFlight() const
+{
+	if (!Alive()) return false;
+	if (!pHW) return !bfsMode;
+	return bfsMode ? pHW->BFSEngaged() && pHW->OutputEnabled(5) : !pHW->BFSEngaged() && pHW->OutputEnabled(GetPhysicalID());
+}
+
 void SimpleGPCSystem::busCommand( const SIMPLEBUS_COMMAND_WORD& cw, SIMPLEBUS_COMMANDDATA_WORD* cdw )
 {
 	if (!Alive()) return;
 	// the OUTPUT switch (TERMINATE or BACKUP) is a hardware override: the computer cannot transmit commands on the flight-critical buses (DPS Workbook, 2.1.4)
-	const bool flightCritical = ((cw.MIAaddr >= MDM_FA1_Address) && (cw.MIAaddr <= MDM_FA4_Address)) || ((cw.MIAaddr >= MDM_FF1_Address) && (cw.MIAaddr <= MDM_FF4_Address));
+	const bool flightCritical = ((cw.MIAaddr >= MDM_FA1_Address) && (cw.MIAaddr <= MDM_FA4_Address)) || ((cw.MIAaddr >= MDM_FF1_Address) && (cw.MIAaddr <= MDM_FF4_Address)) || (cw.MIAaddr == EIU1_Address) || (cw.MIAaddr == EIU2_Address) || (cw.MIAaddr == EIU3_Address);
 	if (bfsMode)
 	{
-		// pre-engage BFS never commands buses (listens only); engaged BFS in STBY still inhibits payload bus commands (COM 2.6)
-		if ((pHW == NULL) || !pHW->BFSEngaged()) return;
+		// Read transactions reproduce monitored raw FC traffic in the simplified
+		// synchronous bus model. The passive BFS cannot issue any write command.
+		if ((pHW == NULL) || (!pHW->BFSEngaged() && (!bfsOwnIoWindow || cdw != NULL || !bfsTracking))) return;
 		if ((cdw != NULL) && !flightCritical && pHW->InStandby( GetPhysicalID() )) return;
 	}
 	else if ((cdw != NULL) && flightCritical && (pHW != NULL) && pHW->BFSEngaged() && (GetPhysicalID() == 1))
@@ -343,7 +351,7 @@ void SimpleGPCSystem::busCommand( const SIMPLEBUS_COMMAND_WORD& cw, SIMPLEBUS_CO
 		// engaged BFS takes FC bus commanding from PASS GPC 1 (PASS software itself keeps running for later recovery)
 		return;
 	}
-	if ((cdw != NULL) && flightCritical && (pHW != NULL) && !pHW->OutputEnabled( GetPhysicalID() )) return;
+	if ((cdw != NULL) && flightCritical && ((GNC && !CanCommandFlight()) || (pHW != NULL && !pHW->OutputEnabled(GetPhysicalID())))) return;
 	if (cdw != NULL) busWriteCommands++;
 	GetBus()->SendCommand( cw, cdw );
 	return;
@@ -932,6 +940,7 @@ void SimpleGPCSystem::OnPreStep(double simt, double simdt, double mjd)
 		BfsPreStep( simt, simdt, mjd );
 		return;
 	}
+	discsignals::ScopedDiscreteOutputInhibit inhibit(GNC && !CanCommandFlight());
 	VoteOnPartner();
 	simMjd = mjd;
 	if (overlayTarget != 0)
@@ -961,6 +970,7 @@ void SimpleGPCSystem::OnPreStep(double simt, double simdt, double mjd)
 		WriteCOMPOOL_IS( SCP_MM, ReadCOMPOOL_IS( SCP_NEW_MM ) );
 		WriteCOMPOOL_IS( SCP_NEW_MM, static_cast<unsigned short>(-1) );
 	}
+	if (GNC && CanCommandFlight()) STS()->SetEntryJets(GetMajorMode() == 304 || GetMajorMode() == 305);
 
 	{
 		GpcIoWindowScope ownIoScope( GetBus(), this );
@@ -980,6 +990,7 @@ void SimpleGPCSystem::OnPostStep(double simt, double simdt, double mjd)
 		return;
 	}
 	if (!Alive()) return;
+	discsignals::ScopedDiscreteOutputInhibit inhibit(GNC && !CanCommandFlight());
 	for(unsigned int i=0;i<vActiveSoftware.size();i++)
 		vActiveSoftware[i]->OnPostStep(simt, simdt, mjd);
 
@@ -996,13 +1007,14 @@ void SimpleGPCSystem::OnPostStep(double simt, double simdt, double mjd)
 void SimpleGPCSystem::OnPropagate(double simt, double simdt, double mjd)
 {
 	if (!Alive()) return;
-	if (bfsMode && ((pHW == NULL) || !pHW->BFSEngaged())) return;// pre-engage / disengaged BFS does not propagate its GNC software loop
+	discsignals::ScopedDiscreteOutputInhibit inhibit(GNC && !CanCommandFlight());
 	for(unsigned int i=0;i<vActiveSoftware.size();i++)
 		vActiveSoftware[i]->OnPropagate(simt, simdt, mjd);
 }
 
 bool SimpleGPCSystem::OnReadState(FILEHANDLE scn)
 {
+	if (bfsMode) bfsLoadedSoftware.clear();
 	char* line;
 	char pszKey[256];
 	SimpleGPCSoftware* pCurrentSoftware = NULL;
@@ -1023,6 +1035,7 @@ bool SimpleGPCSystem::OnReadState(FILEHANDLE scn)
 				if(*line == ' ') line++;
 				if(!_strnicmp(pszKey, "@BEGINSOFTWARE", 14)) {
 					pCurrentSoftware = FindSoftware(line);
+					if (bfsMode && pCurrentSoftware != NULL) bfsLoadedSoftware.push_back(pCurrentSoftware);
 				}
 				else if(pCurrentSoftware) {
 					if(*line != '\0') {
@@ -1050,6 +1063,16 @@ bool SimpleGPCSystem::OnReadState(FILEHANDLE scn)
 					{
 						int sec = 0;
 						if (sscanf_s( line, "%d", &sec ) == 1) SetBfsClockSeconds( static_cast<double>( sec ) );
+					}
+					else if (!_strnicmp( pszKey, "BFS_GMT", 7 ))
+					{
+						int sec = 0;
+						if (sscanf_s( line, "%d", &sec ) == 1) SetBfsGmtSeconds( static_cast<double>( sec ) );
+					}
+					else if (!_strnicmp( pszKey, "BFS_CRT_TIME", 12 ))
+					{
+						int mode = -1;
+						if (sscanf_s( line, "%d", &mode ) == 1 && (mode == 0 || mode == 1)) bfsClockDisplay = mode;
 					}
 					else if (!_strnicmp( pszKey, "BFS_MAN_MM", 10 ))
 					{
@@ -1679,6 +1702,8 @@ void SimpleGPCSystem::OnSaveState(FILEHANDLE scn) const
 	if (bfsMode)
 	{
 		oapiWriteScenario_int( scn, "BFS_CLK", static_cast<int>( bfsClockSec ) );
+	if (bfsGmtSynced) oapiWriteScenario_int( scn, "BFS_GMT", static_cast<int>( bfsGmtSec ) );
+	if (bfsClockDisplay != -1) oapiWriteScenario_int( scn, "BFS_CRT_TIME", bfsClockDisplay );
 		oapiWriteScenario_int( scn, "BFS_MAN_MM", bfsManualMM );
 	}
 	oapiWriteScenario_int( scn, "SM_TONE_DURATION", ReadCOMPOOL_IS( SCP_SM_TONE_DURATION ) );
@@ -1853,11 +1878,12 @@ void SimpleGPCSystem::OnSaveState(FILEHANDLE scn) const
 
 	SimpleGPCSoftware* pUniversalPointing = FindSoftware( "UniversalPointing" );
 	bool universalPointingSaved = false;
-	for(unsigned int i=0;i<vActiveSoftware.size();i++) {
-		oapiWriteScenario_string(scn, "@BEGINSOFTWARE", const_cast<char*>(vActiveSoftware[i]->GetIdentifier().c_str()));
-		vActiveSoftware[i]->OnSaveState(scn);
+	const auto& softwareToSave = (bfsMode && !bfsLoadedSoftware.empty()) ? bfsLoadedSoftware : vActiveSoftware;
+	for (SimpleGPCSoftware* software : softwareToSave) {
+		oapiWriteScenario_string(scn, "@BEGINSOFTWARE", const_cast<char*>(software->GetIdentifier().c_str()));
+		software->OnSaveState(scn);
 		oapiWriteLine( scn, "  @ENDSOFTWARE" );
-		if (vActiveSoftware[i] == pUniversalPointing) universalPointingSaved = true;
+		if (software == pUniversalPointing) universalPointingSaved = true;
 	}
 	// The ADI also uses UniversalPointing in the major modes where its cyclic software is inactive. Its REF matrix must survive a save there too.
 	if ((pUniversalPointing != NULL) && !universalPointingSaved) {
@@ -1870,6 +1896,7 @@ void SimpleGPCSystem::OnSaveState(FILEHANDLE scn) const
 bool SimpleGPCSystem::ItemInput( int spec, int item, const char* Data, unsigned short crt )
 {
 	if (!Alive()) return false;
+	discsignals::ScopedDiscreteOutputInhibit inhibit(GNC && !CanCommandFlight());
 	bool illegalentry = false;
 
 	// check spec isn't a disp
@@ -1911,9 +1938,12 @@ void SimpleGPCSystem::ResetPortFaults( unsigned int unit )
 
 void SimpleGPCSystem::SetActiveSoftwareForMM( unsigned int mm )
 {
+	bfsLoadedSoftware.clear();
 	vActiveSoftware.clear();
 	for (unsigned int i = 0; i < vSoftware.size(); i++)
 	{
+		// BFS has no ground-controlled launch sequencer.
+		if (bfsMode && vSoftware[i]->GetIdentifier() == "RSLS") continue;
 		if (vSoftware[i]->OnMajorModeChange( mm ))
 			vActiveSoftware.push_back( vSoftware[i] );
 	}
@@ -1921,10 +1951,11 @@ void SimpleGPCSystem::SetActiveSoftwareForMM( unsigned int mm )
 
 void SimpleGPCSystem::BfsSyncClockFromSource( void )
 {
-	unsigned short d = 0, h = 0, m = 0, s = 0;
-	STS()->GetGPCClock( 1, d, h, m, s );// MTU/GPC time source (GMT before liftoff, MET after)
-	bfsClockSec = (static_cast<double>( d ) * 86400.0) + (static_cast<double>( h ) * 3600.0) + (static_cast<double>( m ) * 60.0) + static_cast<double>( s );
+	const auto* mtu = STS()->MTU();
+	bfsClockSec = mtu->GetMETDay( 0 ) * 86400.0 + mtu->GetMETHour( 0 ) * 3600.0 + mtu->GetMETMin( 0 ) * 60.0 + mtu->GetMETSec( 0 ) + mtu->GetMETMilli( 0 ) / 1000.0;
+	bfsGmtSec = mtu->GetGMTDay( 0 ) * 86400.0 + mtu->GetGMTHour( 0 ) * 3600.0 + mtu->GetGMTMin( 0 ) * 60.0 + mtu->GetGMTSec( 0 ) + mtu->GetGMTMilli( 0 ) / 1000.0;
 	bfsClockSynced = true;
+	bfsGmtSynced = true;
 }
 
 void SimpleGPCSystem::SetBfsClockSeconds( double totalSec )
@@ -1936,28 +1967,19 @@ void SimpleGPCSystem::SetBfsClockSeconds( double totalSec )
 
 void SimpleGPCSystem::GetBfsClockFields( unsigned short& day, unsigned short& hour, unsigned short& min, unsigned short& sec ) const
 {
-	bfsclk::BfsClockFields( bfsClockSec, day, hour, min, sec );
+	bfsclk::BfsClockFields( BfsShowsMet() ? bfsClockSec : bfsGmtSec, day, hour, min, sec );
 }
 
-void SimpleGPCSystem::BfsSyncCompoolFromPass( void )
+bool SimpleGPCSystem::BfsShowsMet( void ) const
 {
-	// PRE-ENGAGE ONLY (called only when !engaged && bfsTracking): BFS listens on FC buses to PASS GNC acquisition (COM 2.6). After engage BFS never calls this.
-	if (pPassGnc == NULL) return;
-	bfsCompoolSyncCount++;
-	// BFS state vector and GNC parameters come from PASS FC acquisition (COM 2.6). Preserve BFS's own MC, MM, pending MM and fault/CW queues.
-	unsigned short faultKeep[SCP_MSGRESET_KEY - SCP_FAULT_IN_IDX + 1];
-	const unsigned int faultStart = SCP_FAULT_IN_IDX, faultCount = SCP_MSGRESET_KEY - SCP_FAULT_IN_IDX + 1;
-	for (unsigned int k = 0; k < faultCount; k++) faultKeep[k] = SimpleCOMPOOL[faultStart + k];
-	const unsigned short keepMc = SimpleCOMPOOL[SCP_MC];
-	const unsigned short keepMm = SimpleCOMPOOL[SCP_MM];
-	const unsigned short keepNewMm = SimpleCOMPOOL[SCP_NEW_MM];
-	const unsigned short keepTone = SimpleCOMPOOL[SCP_SM_TONE_DURATION];
-	memcpy( SimpleCOMPOOL, pPassGnc->SimpleCOMPOOL, sizeof( unsigned short ) * SIMPLECOMPOOL_SIZE );
-	for (unsigned int k = 0; k < faultCount; k++) SimpleCOMPOOL[faultStart + k] = faultKeep[k];
-	SimpleCOMPOOL[SCP_MC] = keepMc;
-	SimpleCOMPOOL[SCP_MM] = keepMm;
-	SimpleCOMPOOL[SCP_NEW_MM] = keepNewMm;
-	SimpleCOMPOOL[SCP_SM_TONE_DURATION] = keepTone;
+	return bfsClockDisplay == -1 ? STS()->MTU()->IsMETCounting() : bfsClockDisplay == 1;
+}
+
+void SimpleGPCSystem::SetBfsGmtSeconds( double totalSec )
+{
+	if (!(totalSec >= 0.0)) return;
+	bfsGmtSec = totalSec;
+	bfsGmtSynced = true;
 }
 
 void SimpleGPCSystem::BfsPreStep( double simt, double simdt, double mjd )
@@ -1969,12 +1991,12 @@ void SimpleGPCSystem::BfsPreStep( double simt, double simdt, double mjd )
 	if (bus != NULL)
 		for (unsigned int s = 1; s <= dps::SimpleShuttleBus::STRING_COUNT; s++)
 			if (!bus->IsBusFailed( s ) || !bus->IsBusFailed( s + dps::SimpleShuttleBus::STRING_COUNT )) healthyStrings++;
-	const int passMM = (pPassGnc != NULL) ? static_cast<int>(pPassGnc->GetMajorMode()) : 0;
-	const int passGroup = passMM / 100;
-	const bool passTrackable = (pPassGnc != NULL) && pPassGnc->Alive() && ((passGroup == 1) || (passGroup == 3) || (passGroup == 6));
-	bfsTracking = Alive() && passTrackable && (healthyStrings >= 2) && (pPassGnc != NULL);
-
 	const bool engaged = (pHW != NULL) && pHW->BFSEngaged();
+	const int passMM = (!engaged && pPassGnc != NULL) ? static_cast<int>(pPassGnc->GetMajorMode()) : 0;
+	const int passGroup = passMM / 100;
+	const bool passTrackable = ((passGroup == 1) || (passGroup == 3) || (passGroup == 6)) && pPassGnc->Alive();
+	bfsTracking = !engaged && Alive() && passTrackable && (healthyStrings >= 2) && (pPassGnc != NULL);
+
 	if (engaged != bfsEngagedPrev)
 		oapiWriteLogV( "(SSV_OV) [INFO] BFS %s on GPC 5 (MM %u, strings healthy tracking=%d)", engaged ? "ENGAGED" : "DISENGAGED", (unsigned)ReadCOMPOOL_IS( SCP_MM ), (int)bfsTracking );
 	if (!engaged && (bfsTracking != bfsTrackPrev))
@@ -1983,14 +2005,24 @@ void SimpleGPCSystem::BfsPreStep( double simt, double simdt, double mjd )
 
 	// BFS clock: runs on its own integrator (free running in HALT-independent software while powered); pre-engage it synchronizes to the
 	// PASS/MTU time while tracking (COM 2.6 MTU/GMT sync). Once engaged BFS NEVER reads time from PASS GPC 1 again.
-	if (!bfsClockSynced) BfsSyncClockFromSource();
-	else bfsClockSec += simdt;
-	if (!engaged && bfsTracking) BfsSyncClockFromSource();
+	if ((!engaged && bfsTracking) || (!bfsClockSynced && !bfsGmtSynced)) BfsSyncClockFromSource();
+	else
+	{
+		// Old scenarios saved only one time counter. Initialize the missing counter from the MTU without overwriting the saved one.
+		if (!bfsClockSynced || !bfsGmtSynced)
+		{
+			const double savedMet = bfsClockSec, savedGmt = bfsGmtSec;
+			const bool hadMet = bfsClockSynced, hadGmt = bfsGmtSynced;
+			BfsSyncClockFromSource();
+			if (hadMet) bfsClockSec = savedMet;
+			if (hadGmt) bfsGmtSec = savedGmt;
+		}
+		bfsClockSec += simdt;
+		bfsGmtSec += simdt;
+	}
 
-	// Pre-engage passive tracking only: inputs and state vector come from PASS FC acquisition (COM 2.6: "After the BFS is engaged, the BFS
-	// GPC is on its own. It no longer listens to the PASS GPCs"). While engaged BFS never copies COMPOOL from PASS.
-	if (!engaged && bfsTracking) BfsSyncCompoolFromPass();
-
+	WriteCOMPOOL_SD(SCP_CLOCK, BfsGmtSeconds());
+	WriteCOMPOOL_SD(SCP_T_MET_REF, BfsGmtSeconds() - BfsClockSeconds());
 	// MM sequencing: resident BFS MMs (no MMU loads). Pre-engage follows PASS MM transitions (including pending PASS SCP_NEW_MM in OPS 1/3/6)
 	// while tracking, or honors manual OPS xxx PRO from BFS keyboard while untracked. Post-engage BFS consumes its own pending transitions.
 	unsigned int targetMM = ReadCOMPOOL_IS( SCP_MM );
@@ -1998,44 +2030,41 @@ void SimpleGPCSystem::BfsPreStep( double simt, double simdt, double mjd )
 	const bool validPending = (pending != static_cast<unsigned int>(-1)) && bfsclk::IsBfsMajorMode( pending );
 	if (!engaged)
 	{
-		if (validPending && (pending != 0)) { targetMM = pending; bfsManualMM = static_cast<int>( pending ); }
-		else if (bfsTracking) { targetMM = static_cast<unsigned int>(passMM); bfsManualMM = -1; }
+		if (bfsTracking) { targetMM = static_cast<unsigned int>(passMM); bfsManualMM = -1; }
+		else if (validPending) { targetMM = pending; bfsManualMM = static_cast<int>(pending); }
 		else if ((bfsManualMM >= 0) && bfsclk::IsBfsMajorMode( static_cast<unsigned int>( bfsManualMM ) )) targetMM = static_cast<unsigned int>( bfsManualMM );
-		else if (validPending) targetMM = 0;
-		vActiveSoftware.clear();// passive pre-engage holds synced state without running a parallel GNC loop
-		if (targetMM != ReadCOMPOOL_IS( SCP_MM )) WriteCOMPOOL_IS( SCP_MM, static_cast<unsigned short>( targetMM ) );
 	}
 	else
 	{
 		const unsigned int oldMM = ReadCOMPOOL_IS( SCP_MM );
-		if (!bfsEngagedPrev) IORESET();// release any commfault/strike bits inherited from passive PASS tracking so BFS re-probes all reachable MDMs itself
+		if (!bfsEngagedPrev) IORESET();// the engaged BFS re-probes each own reachable MDM
 		if (validPending) targetMM = pending;
-		else if (!bfsEngagedPrev)
-		{
-			const int grp = static_cast<int>(targetMM) / 100;
-			if ((grp != 1) && (grp != 3) && (grp != 6)) targetMM = (passGroup == 3) ? 301u : 101u;
-		}
 		if ((targetMM != oldMM) && ((targetMM / 100) != (oldMM / 100)) && (oldMM != 0) && bfsEngagedPrev) IORESET();// OPS group change like PASS
 		bfsManualMM = -1;
+	}
+	{
+		discsignals::ScopedDiscreteOutputInhibit inhibit(!CanCommandFlight());
 		if ((targetMM != ReadCOMPOOL_IS( SCP_MM )) || vActiveSoftware.empty())
 		{
-			SetActiveSoftwareForMM( targetMM );// callbacks observe old SCP_MM and run in OnPreStep after Realize()
+			SetActiveSoftwareForMM( targetMM );
 			WriteCOMPOOL_IS( SCP_MM, static_cast<unsigned short>(targetMM) );
 		}
 	}
 	WriteCOMPOOL_IS( SCP_NEW_MM, static_cast<unsigned short>(-1) );
 	bfsEngagedPrev = engaged;
+	if (CanCommandFlight()) STS()->SetEntryJets(targetMM == 304 || targetMM == 305);
 
-	// Engaged BFS polls and reads the FC buses itself (inside bfsOwnIoWindow so only its own synchronous replies are consumed into its own
-	// COMPOOL offsets) and then runs its own software loop in RUN and in STBY.
-	if (engaged)
+	// Raw FC inputs during tracking and independent acquisition after engage.
+	// Guidance, navigation and fault processing always run in the BFS instance.
+	if (engaged || bfsTracking)
 	{
-		{
-			GpcIoWindowScope ownIoScope( GetBus(), this );
-			bfsOwnIoWindow = true;
-			pFCOS_IO->input();
-			bfsOwnIoWindow = false;
-		}
+		GpcIoWindowScope ownIoScope( GetBus(), this );
+		bfsOwnIoWindow = true;
+		pFCOS_IO->input();
+		bfsOwnIoWindow = false;
+	}
+	{
+		discsignals::ScopedDiscreteOutputInhibit inhibit(!CanCommandFlight());
 		for (unsigned int i = 0; i < vActiveSoftware.size(); i++) vActiveSoftware[i]->OnPreStep( simt, simdt, mjd );
 	}
 
@@ -2062,11 +2091,9 @@ void SimpleGPCSystem::BfsPostStep( double simt, double simdt, double mjd )
 {
 	if (!Alive()) return;
 	const bool engaged = (pHW != NULL) && pHW->BFSEngaged();
-	if (engaged)
-	{
-		for (unsigned int i = 0; i < vActiveSoftware.size(); i++) vActiveSoftware[i]->OnPostStep( simt, simdt, mjd );
-		pFCOS_IO->output();// engaged BFS commands FC buses from its own COMPOOL; pre-engage no bus outputs
-	}
+	discsignals::ScopedDiscreteOutputInhibit inhibit(!CanCommandFlight());
+	for (unsigned int i = 0; i < vActiveSoftware.size(); i++) vActiveSoftware[i]->OnPostStep( simt, simdt, mjd );
+	if (engaged) pFCOS_IO->output();
 	WriteCOMPOOL_IS( SCP_ACK_KEY, 0 );
 	WriteCOMPOOL_IS( SCP_MSGRESET_KEY, 0 );
 }
@@ -2085,7 +2112,7 @@ void SimpleGPCSystem::RestartInOPS0( void )
 	overlaySource = 9;
 	iplSourceMasked = false;
 	// the port assignments are initialized to primary after an IPL (DPS Dictionary, SPEC 1 (7)): the strings that this computer commands
-	if (GetBus() == NULL) return;
+	if (GetBus() == NULL || bfsMode) return;
 	if (GNC)
 	{
 		for (unsigned int unit = 1; unit <= dps::SimpleShuttleBus::STRING_COUNT; unit++) GetBus()->SetPortMode( unit, false );
@@ -2147,6 +2174,7 @@ void SimpleGPCSystem::IORESET( void )
 bool SimpleGPCSystem::ExecPressed(int spec)
 {
 	if (!Alive()) return false;
+	discsignals::ScopedDiscreteOutputInhibit inhibit(GNC && !CanCommandFlight());
 	for(unsigned int i=0;i<vActiveSoftware.size();i++) {
 		if(vActiveSoftware[i]->ExecPressed(spec))
 			return true;

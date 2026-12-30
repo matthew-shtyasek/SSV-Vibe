@@ -1,6 +1,5 @@
 BEGIN_DESC
-Training: BFS on ascent OPS 1 (MM 101) prelaunch tracking, PASS loss and BFS ENGAGE. GPC 5 RUN, OUTPUT 5 BACKUP, BFC CRT DISPLAY ON (SELECT 3+1: BFS on IDP 3 before engage).
-Steps: 1) Open Checklist MFD BFS procedures or view BFS on BFC display: BFS tracks MM 101 and F2/F4 BFC lamps are OUT. 2) Simulate PASS GNC loss: O6 GPC 1 MODE to HALT (or GPC POWER 1 OFF). BFC lamps flash at 1 Hz (standalone/lost track). 3) Press RHC BFS ENGAGE pushbutton (CDR or PLT RHC). Verify BFC lamps steady ON, BFS OUTPUT gray/MODE RUN, PASS OUTPUT & MODE barberpole, 4 PASS CAM diagonals lit. 4) BFS now polls and computes on its own FC I/O (no longer copies GPC 1); check DISP 18/19 (SYS SUMM), SPEC 51 PRO, SPEC 99 PRO. 5) To return to PASS set GPC 1 RUN (HALT->RUN without IPL while powered) and O6 GPC OUTPUT 5 NORMAL.
+BFS ascent acceptance, STS-31, T-9 min. Keep PASS RUN for countdown and launch. In MM 103, compare PASS and BFS TGO/TMECO, press either powered RHC BFS ENGAGE, confirm steady BFC and GPC 5 OUT EN, then HALT PASS GPC 1. Monitor cutoff and ET separation under BFS. Repeat from the original scenario with the other RHC. See Russian acceptance guide.
 END_DESC
 
 BEGIN_ENVIRONMENT

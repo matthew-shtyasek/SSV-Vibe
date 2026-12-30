@@ -20,6 +20,7 @@
 #include "../../EPSModel.h"
 #include "../../WSB.h"
 #include "../../APU.h"
+#include "../../RCSJets.h"
 #include "COMPOOL.h"
 #include <cstdio>
 
@@ -88,14 +89,13 @@ namespace dps
 				const int x = 7 + (4 * static_cast<int>(b - 1));
 				sprintf_s( buf, sizeof( buf ), "%u", b );
 				g.Put( x, 8, buf );
-				const bool fl = (bus != NULL) && bus->IsBusFailed( b );
-				g.Put( x, 9, fl ? "FL" : "OK" );
+				g.Put( x, 9, bus == NULL ? "--" : (bus->IsBusFailed( b ) ? "FL" : "OK") );
 			}
 			// PL1 and PL2 bus status on the same row as MMU 1/2 status
 			g.Put( 0, 10, "PL1" );
-			g.Put( 5, 10, ((bus != NULL) && bus->IsBusFailed( 9 )) ? "FL" : "OK" );
+			g.Put( 5, 10, bus == NULL ? "--" : (bus->IsBusFailed( 9 ) ? "FL" : "OK") );
 			g.Put( 11, 10, "PL2" );
-			g.Put( 16, 10, ((bus != NULL) && bus->IsBusFailed( 10 )) ? "FL" : "OK" );
+			g.Put( 16, 10, bus == NULL ? "--" : (bus->IsBusFailed( 10 ) ? "FL" : "OK") );
 			g.Put( 22, 10, "MMU1" );
 			g.Put( 27, 10, (hw != NULL) ? (hw->MMUDataBusFailed( 1 ) ? "FLT" : (hw->MMUReady( 1 ) ? "RDY" : "BSY")) : "--" );
 			g.Put( 34, 10, "MMU2" );
@@ -109,7 +109,7 @@ namespace dps
 				const int x = 7 + (4 * static_cast<int>(u - 1));
 				sprintf_s( buf, sizeof( buf ), "%u", u );
 				g.Put( x, 12, buf );
-				g.Put( x, 13, ((bus != NULL) && bus->IsPortModed( u )) ? "S" : "P" );
+				g.Put( x, 13, bus == NULL ? "-" : (bus->IsPortModed( u ) ? "S" : "P") );
 			}
 
 			// BFS state and BFS MM
@@ -127,12 +127,19 @@ namespace dps
 			// IDP 1..4 power
 			g.Put( 0, 17, "IDP" );
 			g.Put( 0, 18, "PWR" );
+			g.Put( 0, 19, "GPC" );
 			for (int i = 0; i < 4; i++)
 			{
 				const int x = 7 + (4 * i);
 				sprintf_s( buf, sizeof( buf ), "%d", i + 1 );
 				g.Put( x, 17, buf );
 				g.Put( x, 18, (idps != NULL && idps[i] != NULL && idps[i]->IsPowered()) ? "ON" : "--" );
+				const auto* driver = (idps != NULL && idps[i] != NULL && idps[i]->IsPowered()) ? idps[i]->GetGPC() : NULL;
+				if (driver != NULL)
+				{
+					sprintf_s( buf, sizeof( buf ), "%d", driver->GetPhysicalID() );
+					g.Put( x, 19, buf );
+				}
 			}
 
 			// MDM FF / FA commfault words of this GPC (same source as DISP 18 down arrows)
@@ -142,8 +149,49 @@ namespace dps
 			for (int m = 0; m < 4; m++)
 			{
 				const int x = 9 + (5 * m);
-				g.Put( x, 20, (w1 & (0x1u << m)) ? "FL" : "OK" );
-				g.Put( x, 21, (w1 & (0x1000u << m)) ? "FL" : "OK" );
+				g.Put( x, 20, gpc == NULL ? "--" : ((w1 & (0x1u << m)) ? "FL" : "OK") );
+				g.Put( x, 21, gpc == NULL ? "--" : ((w1 & (0x1000u << m)) ? "FL" : "OK") );
+			}
+		}
+
+		/** BFS GNC SYS SUMM 2 (DISP 19), OMS/RCS telemetry supported by the model.
+		 * The sim stores fuel and oxidizer together in a fixed mixture; both percentages are derived from that resource.
+		 * Pressures, temperatures, separate liquid levels and OMS engine valve positions are not available. */
+		inline void BuildBfsDisp19Telemetry( PageGrid& g, const double qty[5], uint64_t failedJets, const int valveTalkbacks[3][5] )
+		{
+			char buf[8];
+			for (int pod = 0; pod < 2; pod++)
+			{
+				if (!(qty[pod] >= 0.0)) continue;
+				sprintf_s( buf, sizeof( buf ), "%3.0f", qty[pod] );
+				g.Put( 13 + (6 * pod), 3, buf );
+				g.Put( 13 + (6 * pod), 4, buf );
+			}
+			const int qtyX[3] = {10, 10, 34};
+			const int qtyY[3] = {10, 18, 18};
+			for (int pod = 0; pod < 3; pod++)
+			{
+				if (qty[pod + 2] >= 0.0)
+				{
+					sprintf_s( buf, sizeof( buf ), "%3.0f", qty[pod + 2] );
+					g.Put( qtyX[pod], qtyY[pod], buf );
+					g.Put( qtyX[pod] + 5, qtyY[pod], buf );
+				}
+				for (int manifold = 0; manifold < 5; manifold++)
+				{
+					const int row = qtyY[pod] + 1 + manifold;
+					for (int j = 0; j < rcsjets::COUNT; j++)
+					{
+						const auto& jet = rcsjets::Jets()[j];
+						if ((jet.tank == pod) && (jet.name[1] == ('1' + manifold)) && (failedJets & rcsjets::Bit( j )))
+						{
+							g.Put( qtyX[pod] + 10, row, "OFF" );// simulated failed-off jet
+							break;
+						}
+					}
+					if (valveTalkbacks[pod][manifold] >= 0)
+						g.Put( qtyX[pod] + 14, row, valveTalkbacks[pod][manifold] == 1 ? "OP" : "CL" );
+				}
 			}
 		}
 

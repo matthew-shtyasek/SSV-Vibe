@@ -66,6 +66,20 @@ Date         Developer
 namespace discsignals
 {
 
+// Software executing in a non-commanding flight computer may calculate output
+// values, but must not drive the shared physical discrete bundles.
+class ScopedDiscreteOutputInhibit
+{
+	static thread_local bool inhibited;
+	bool previous;
+public:
+	explicit ScopedDiscreteOutputInhibit(bool inhibit) : previous(inhibited) { inhibited = inhibited || inhibit; }
+	~ScopedDiscreteOutputInhibit() { inhibited = previous; }
+	ScopedDiscreteOutputInhibit(const ScopedDiscreteOutputInhibit&) = delete;
+	ScopedDiscreteOutputInhibit& operator=(const ScopedDiscreteOutputInhibit&) = delete;
+	static bool Active() { return inhibited; }
+};
+
 class DiscOutPort : public DiscretePort
 {
 private:

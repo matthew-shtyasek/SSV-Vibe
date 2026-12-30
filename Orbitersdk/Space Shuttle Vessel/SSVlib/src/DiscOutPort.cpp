@@ -21,6 +21,8 @@ Date         Developer
 
 namespace discsignals {
 
+thread_local bool ScopedDiscreteOutputInhibit::inhibited = false;
+
 DiscOutPort::DiscOutPort()
 {
 	initval = 0.0f;
@@ -33,6 +35,7 @@ DiscOutPort::~DiscOutPort()
 
 void DiscOutPort::SetLine()
 {
+	if (ScopedDiscreteOutputInhibit::Active()) return;
 	if(pBundle != NULL) {
 		pBundle->SetDiscrete(usLine, 5.0f);
 	}
@@ -41,6 +44,7 @@ void DiscOutPort::SetLine()
 
 void DiscOutPort::SetLine( float fVoltage )
 {
+	if (ScopedDiscreteOutputInhibit::Active()) return;
 	if(pBundle != NULL) {
 		pBundle->SetDiscrete( usLine, fVoltage );
 	}
@@ -49,6 +53,7 @@ void DiscOutPort::SetLine( float fVoltage )
 
 void DiscOutPort::ResetLine()
 {
+	if (ScopedDiscreteOutputInhibit::Active()) return;
 	if(pBundle != NULL) {
 		pBundle->SetDiscrete(usLine, 0.0f);
 	}

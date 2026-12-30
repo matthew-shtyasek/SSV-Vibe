@@ -45,6 +45,12 @@ namespace dps
 
 	void MEC_SOP::OnPostStep( double simt, double simdt, double mjd )
 	{
+		if (!GetGPC()->CanCommandFlight())
+		{
+			LaunchSequencerFlag = ETSepSequencerFlag = SRBSepSequencerFlag = 0;
+			MECMasterReset = false;
+			return;
+		}
 		if (LaunchSequencerFlag != 0)
 		{
 			if ((LaunchSequencerFlag & MECSOP_LAUNCH_SRM_IGNITION_ARM) != 0)

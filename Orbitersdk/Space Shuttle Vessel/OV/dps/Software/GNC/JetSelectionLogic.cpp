@@ -45,8 +45,8 @@ namespace dps
 
 	bool JetSelectionLogic::OnMajorModeChange( unsigned int newMajorMode )
 	{
-		// the entry DAP uses only the Y and Z jets of the aft pods (COM 2.22: "The forward RCS jets are not used during entry")
-		STS()->SetEntryJets( (newMajorMode == 304) || (newMajorMode == 305) );
+		// Physical jet selection follows the computer with flight authority,
+		// including a handoff without a major mode change.
 		switch (newMajorMode)
 		{
 			/*case 102:

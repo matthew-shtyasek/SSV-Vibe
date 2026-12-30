@@ -1469,6 +1469,7 @@ void Atlantis::clbkLoadStateEx( FILEHANDLE scn, void* status )
 				mdus[vc::MDUID_AFD1]->SetSecondaryIDP( pIDP[1] );
 
 				pSimpleGPC->LoadILOADs( pMission->GetILOADs() );
+				pSimpleGPC5->LoadILOADs( pMission->GetILOADs() );
 				pMission->ClearILOADs();
 
 				aerosurfaces.SILTSPOD = pMission->UseSILTS();
@@ -2648,6 +2649,30 @@ bool Atlantis::clbkLoadGenericCockpit( void )
 	}
 }
 
+static bool RhcBfsView( int mode )
+{
+	return (mode == VC_CDR) || (mode == VC_PLT) || (mode == VC_PANELL4) || (mode == VC_PANELR4) || (mode == VC_MS1) || (mode == VC_MS2);
+}
+
+void Atlantis::UpdateRhcBfsHitboxes( void )
+{
+	// The actual BFS_MODE cap is horizontal in the neutral RHC, not on its forward face.
+	// Follow the pitch, yaw and roll hierarchy used by DefineAnimations; the sphere also covers the cap rim.
+	for (unsigned int side = 0; side < 2; side++)
+	{
+		const double shift = 1.202 * side;
+		const VECTOR3 pitchPivot = _V( side ? 0.602365 : -0.599696, 1.93197, 14.348 );
+		const VECTOR3 yawPivot = _V( -0.599696 + shift, 0.0, 14.348 );
+		const VECTOR3 rollPivot = _V( -0.599696 + shift, 1.81767, 14.348 );
+		const double* ctrl = side ? RightRHC : LeftRHC;
+		VECTOR3 center = _V( -0.593906 + shift, 2.039, 14.3709 );
+		center = pitchPivot + RotateVector( _V( -0.965926, 0.0, -0.258819 ), ctrl[0] * 24.3 * RAD, center - pitchPivot );
+		center = yawPivot + RotateVector( _V( 0.0, 1.0, 0.0 ), ctrl[2] * 14.3 * RAD, center - yawPivot );
+		center = rollPivot + RotateVector( _V( 0.258819, 0.0, -0.965926 ), ctrl[1] * 24.3 * RAD, center - rollPivot );
+		oapiVCSetAreaClickmode_Spherical( side ? AID_RHC_BFS_R : AID_RHC_BFS_L, center + GetOrbiterCoGOffset() + VC_OFFSET, 0.012 );
+	}
+}
+
 bool Atlantis::clbkLoadVC( int id )
 {
 	try
@@ -3016,6 +3041,12 @@ bool Atlantis::clbkLoadVC( int id )
 				if (mdus[i] != NULL) oapiOpenMFD( mfdID, i );
 			}
 		}
+		if (RhcBfsView( VCMode ))
+		{
+			oapiVCRegisterArea( AID_RHC_BFS_L, PANEL_REDRAW_NEVER, PANEL_MOUSE_ONREPLAY | PANEL_MOUSE_LBDOWN | PANEL_MOUSE_LBUP );
+			oapiVCRegisterArea( AID_RHC_BFS_R, PANEL_REDRAW_NEVER, PANEL_MOUSE_ONREPLAY | PANEL_MOUSE_LBDOWN | PANEL_MOUSE_LBUP );
+			UpdateRhcBfsHitboxes();
+		}
 		if (pFdfBooks) pFdfBooks->RegisterVC();
 		oapiCameraSetCockpitDir(0, 0);
 
@@ -3066,6 +3097,18 @@ bool Atlantis::clbkVCMouseEvent( int id, int event, VECTOR3& p )
 			}
 		}
 
+		if ((id == AID_RHC_BFS_L) || (id == AID_RHC_BFS_R))
+		{
+			if (event & PANEL_MOUSE_LBDOWN)
+			{
+				const unsigned int side = (id == AID_RHC_BFS_R) ? 1 : 0;
+				SetAnimation( anim_rhcbfs[side], 1.0 );
+				rhcBfsReleaseAt[side] = oapiGetSysTime() + 0.15;
+				SoundPlay( pXRSound, KEY_PRESS_SOUND );
+				if (auto* hw = dynamic_cast<dps::GPCHardware*>(psubsystems->GetSubsystemByName( "GPCHardware" ))) hw->RequestBfsEngage( side );
+			}
+			return true;
+		}
 		if (pgForward->OnVCMouseEvent( id, event, p ))
 			return true;
 		if (pgLeft->OnVCMouseEvent( id, event, p ))
@@ -3084,14 +3127,6 @@ bool Atlantis::clbkVCMouseEvent( int id, int event, VECTOR3& p )
 			return true;
 		if (pgAftStbd->OnVCMouseEvent( id, event, p ))
 			return true;
-		if ((id == AID_RHC_BFS_L) || (id == AID_RHC_BFS_R))
-		{
-			// RHC BFS ENGAGE pushbutton: momentary discrete on BFS bundle line 0 while pressed
-			discsignals::DiscreteBundle* pBfs = bundleManager->CreateBundle( "BFS", 16 );
-			if (event & PANEL_MOUSE_LBDOWN) pBfs->SetDiscrete( 0, 5.0f );
-			else if (event & PANEL_MOUSE_LBUP) pBfs->SetDiscrete( 0, 0.0f );
-			return true;
-		}
 		return false;
 	}
 	catch (std::exception &e)
@@ -3867,10 +3902,13 @@ void Atlantis::DefineAnimations(void)
 	MGROUP_ROTATE* LeftRHCY = new MGROUP_ROTATE( LOCALVERTEXLIST, NULL, 0, _V( -0.599696, 0.0, 14.348 ), _V( 0.0, 1.0, 0.0 ), static_cast<float>(28.6 * RAD) );
 	parent = AddManagedAnimationComponent( anim_leftrhcy, 0.0, 1.0, LeftRHCY, parent );
 
-	static UINT LeftRHC_GRP[4] = {GRP_RHC_LEFT_VC, GRP_RHC_LEFT_BOOT_TOP_VC, GRP_RHC_LEFT_BFS_MODE_VC, GRP_RHC_LEFT_COMM_VC};
+	static UINT LeftRHC_GRP[3] = {GRP_RHC_LEFT_VC, GRP_RHC_LEFT_BOOT_TOP_VC, GRP_RHC_LEFT_COMM_VC};
 	anim_leftrhcp = CreateAnimation( 0.5 );
-	MGROUP_ROTATE* LeftRHCP = new MGROUP_ROTATE( mesh_vc, LeftRHC_GRP, 4, _V( -0.599696, 1.93197, 14.348 ), _V( -0.965926, 0.0, -0.258819 ), static_cast<float>(48.6 * RAD) );
+	MGROUP_ROTATE* LeftRHCP = new MGROUP_ROTATE( mesh_vc, LeftRHC_GRP, 3, _V( -0.599696, 1.93197, 14.348 ), _V( -0.965926, 0.0, -0.258819 ), static_cast<float>(48.6 * RAD) );
 	parent = AddManagedAnimationComponent( anim_leftrhcp, 0.0, 1.0, LeftRHCP, parent );
+	static UINT LeftRHCBfs_GRP[1] = {GRP_RHC_LEFT_BFS_MODE_VC};
+	anim_rhcbfs[0] = CreateAnimation( 0.0 );
+	AddManagedAnimationComponent( anim_rhcbfs[0], 0.0, 1.0, new MGROUP_TRANSLATE( mesh_vc, LeftRHCBfs_GRP, 1, _V( 0.0, -0.005, 0.0 ) ), parent );
 
 	anim_leftrhctrimr = CreateAnimation( 0.5 );
 	MGROUP_ROTATE* LeftRHCTrimR = new MGROUP_ROTATE( LOCALVERTEXLIST, NULL, 0, _V( -0.624313, 2.01477, 14.3656 ), _V( 0.224147, -0.5, -0.836517 ), static_cast<float>(10.0 * RAD) );
@@ -3900,10 +3938,13 @@ void Atlantis::DefineAnimations(void)
 	MGROUP_ROTATE* RightRHCY = new MGROUP_ROTATE( LOCALVERTEXLIST, NULL, 0, _V( 0.602304, 0.0, 14.348 ), _V( 0.0, 1.0, 0.0 ), static_cast<float>(28.6 * RAD) );
 	parent = AddManagedAnimationComponent( anim_rightrhcy, 0.0, 1.0, RightRHCY, parent );
 
-	static UINT RightRHC_GRP[4] = {GRP_RHC_RIGHT_VC, GRP_RHC_RIGHT_BOOT_TOP_VC, GRP_RHC_RIGHT_BFS_MODE_VC, GRP_RHC_RIGHT_COMM_VC};
+	static UINT RightRHC_GRP[3] = {GRP_RHC_RIGHT_VC, GRP_RHC_RIGHT_BOOT_TOP_VC, GRP_RHC_RIGHT_COMM_VC};
 	anim_rightrhcp = CreateAnimation( 0.5 );
-	MGROUP_ROTATE* RightRHCP = new MGROUP_ROTATE( mesh_vc, RightRHC_GRP, 4, _V( 0.602365, 1.93197, 14.348 ), _V( -0.965926, 0.0, -0.258819 ), static_cast<float>(48.6 * RAD) );
+	MGROUP_ROTATE* RightRHCP = new MGROUP_ROTATE( mesh_vc, RightRHC_GRP, 3, _V( 0.602365, 1.93197, 14.348 ), _V( -0.965926, 0.0, -0.258819 ), static_cast<float>(48.6 * RAD) );
 	parent = AddManagedAnimationComponent( anim_rightrhcp, 0.0, 1.0, RightRHCP, parent );
+	static UINT RightRHCBfs_GRP[1] = {GRP_RHC_RIGHT_BFS_MODE_VC};
+	anim_rhcbfs[1] = CreateAnimation( 0.0 );
+	AddManagedAnimationComponent( anim_rhcbfs[1], 0.0, 1.0, new MGROUP_TRANSLATE( mesh_vc, RightRHCBfs_GRP, 1, _V( 0.0, -0.005, 0.0 ) ), parent );
 
 	anim_rightrhctrimr = CreateAnimation( 0.5 );
 	MGROUP_ROTATE* RightRHCTrimR = new MGROUP_ROTATE( LOCALVERTEXLIST, NULL, 0, _V( 0.577687, 2.01477, 14.3656 ), _V( 0.224147, -0.5, -0.836517 ), static_cast<float>(10.0 * RAD) );
@@ -5083,6 +5124,7 @@ void Atlantis::UpdateRCSJets( double simt, double simdt )
 			oapiWriteLogV( "(SSV_OV) [WARNING] Class 3 alarm: more than %.0f lb used from the %s OMS pod through the interconnect", OMSRCS_ALARM_LB, pod ? "right" : "left" );
 			// in the cabin: SM ALERT, the tone and the message on the CRT (until ACK)
 			pSimpleGPC->PostFault( OMSRCS_ALARM_MSG, 3 );
+			if (pSimpleGPC5 && pSimpleGPC5->Alive()) pSimpleGPC5->PostFault( OMSRCS_ALARM_MSG, 3 );
 		}
 	}
 }
@@ -5612,6 +5654,15 @@ void Atlantis::AnimateControllers( void )
 	SetAnimation( anim_rightrhcp, (RightRHC[0] + 1) * 0.5 );
 	SetAnimation( anim_rightrhcr, (RightRHC[1] + 1) * 0.5 );
 	SetAnimation( anim_rightrhcy, (RightRHC[2] + 1) * 0.5 );
+	for (unsigned int side = 0; side < 2; side++)
+	{
+		if (rhcBfsReleaseAt[side] > 0.0 && oapiGetSysTime() >= rhcBfsReleaseAt[side])
+		{
+			SetAnimation( anim_rhcbfs[side], 0.0 );
+			rhcBfsReleaseAt[side] = 0.0;
+		}
+	}
+	if (oapiGetFocusInterface() == this && oapiCockpitMode() == COCKPIT_VIRTUAL && RhcBfsView( VCMode )) UpdateRhcBfsHitboxes();
 
 	SetAnimation( anim_aftrhcp, (AftRHC[0] + 1) * 0.5 );
 	SetAnimation( anim_aftrhcr, (AftRHC[1] + 1) * 0.5 );
@@ -6079,6 +6130,7 @@ void Atlantis::UpdateNullDirections()
 
 unsigned int Atlantis::GetGPCMajorMode() const
 {
+	if (pSimpleGPC5 && pSimpleGPC5->CanCommandFlight()) return pSimpleGPC5->GetMajorMode();
 	return pSimpleGPC->GetMajorMode();
 }
 
@@ -6414,7 +6466,9 @@ void Atlantis::PSN4( void )
 
 void Atlantis::SetSSMEActPos( int num, double Ppos, double Ypos )
 {
-	pMPS_ATVC_CMD_SOP->SetSSMEActPos( num, Ppos, Ypos );
+	if (pSimpleGPC5 && pSimpleGPC5->CanCommandFlight())
+		static_cast<dps::MPS_ATVC_CMD_SOP*>(pSimpleGPC5->FindSoftware("MPS_ATVC_CMD_SOP"))->SetSSMEActPos( num, Ppos, Ypos );
+	else pMPS_ATVC_CMD_SOP->SetSSMEActPos( num, Ppos, Ypos );
 	return;
 }
 

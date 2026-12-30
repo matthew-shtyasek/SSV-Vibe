@@ -1088,7 +1088,7 @@ void OrbitDAP::SetRates(const VECTOR3 &degRates, double simdt)
 	// selecting axis commands, rather than assuming independent torques.
 	// Use this during rate acquisition and accelerated tracking. The established
 	// real-time deadband hold retains its minimum-firing control law.
-	if (ControlMode == RCS && DAPMode == VERN && DAPControlMode == LVLH && ActiveManeuver.Type == AttManeuver::LVLH_TRK &&
+	if (GetGPC()->CanCommandFlight() && ControlMode == RCS && DAPMode == VERN && DAPControlMode == LVLH && ActiveManeuver.Type == AttManeuver::LVLH_TRK &&
 		(acquiringLVLHRate || timeAcc > 1.0) &&
 		HoldsAttitude(PITCH) && HoldsAttitude(YAW) && HoldsAttitude(ROLL) &&
 		RHCdetent[PITCH] && RHCdetent[YAW] && RHCdetent[ROLL] && !PCTActive &&
@@ -1141,7 +1141,7 @@ void OrbitDAP::SetRates(const VECTOR3 &degRates, double simdt)
  */
 bool OrbitDAP::HoldOnRails( double simdt )
 {
-	bool want = rcsmath::OnRails( oapiGetTimeAcceleration(), STS()->GetOptions()->RCSRailsAbove() ) && (DAPControlMode != FREE) && (ManeuverStatus == MNVR_COMPLETE)
+	bool want = GetGPC()->CanCommandFlight() && rcsmath::OnRails( oapiGetTimeAcceleration(), STS()->GetOptions()->RCSRailsAbove() ) && (DAPControlMode != FREE) && (ManeuverStatus == MNVR_COMPLETE)
 		&& (HoldsAttitude( PITCH ) || HoldsAttitude( YAW ) || HoldsAttitude( ROLL ))
 		&& pRHC_SOP->GetPitchDetent() && pRHC_SOP->GetYawDetent() && pRHC_SOP->GetRollDetent();
 	if (want) want = STS()->RCSRailsConsume( simdt, rcsmath::RailsPropellantRate( ActiveManeuver.Type == AttManeuver::LVLH_TRK ) );
@@ -1174,7 +1174,7 @@ double OrbitDAP::RailsGain( double simdt )
 
 void OrbitDAP::SetBodyRates( const VECTOR3& degRates )
 {
-	STS()->SetAngularVel( _V( degRates.data[PITCH], -degRates.data[YAW], degRates.data[ROLL] ) * RAD );// the body axes of the DAP to the ones of Orbiter
+	if (GetGPC()->CanCommandFlight()) STS()->SetAngularVel( _V( degRates.data[PITCH], -degRates.data[YAW], degRates.data[ROLL] ) * RAD );// the body axes of the DAP to the ones of Orbiter
 }
 
 void OrbitDAP::OMSTVC(const VECTOR3 &AttErr, double SimDT)
@@ -1854,12 +1854,12 @@ bool OrbitDAP::ItemInput( int item, const char* Data )
 					{
 						if (DAPConfiguration[DAPSelect][profile].PRI_P_OPTION == 1)
 						{
-							STS()->SetRotationJets( 0, true, false );
+						if (GetGPC()->CanCommandFlight()) STS()->SetRotationJets( 0, true, false );
 							UpdateDAPParameters();
 						}
 						else if (DAPConfiguration[DAPSelect][profile].PRI_P_OPTION == 2)
 						{
-							STS()->SetRotationJets( 0, false, true );
+						if (GetGPC()->CanCommandFlight()) STS()->SetRotationJets( 0, false, true );
 							UpdateDAPParameters();
 						}
 					}
@@ -1869,7 +1869,7 @@ bool OrbitDAP::ItemInput( int item, const char* Data )
 					DAPConfiguration[convert[item]][profile].PRI_P_OPTION = 0;
 					if (DAPConfiguration[DAPSelect][profile].PRI_P_OPTION == 0)
 					{
-						STS()->SetRotationJets( 0, true, true );
+					if (GetGPC()->CanCommandFlight()) STS()->SetRotationJets( 0, true, true );
 						UpdateDAPParameters();
 					}
 				}
@@ -1889,12 +1889,12 @@ bool OrbitDAP::ItemInput( int item, const char* Data )
 					{
 						if (DAPConfiguration[DAPSelect][profile].PRI_Y_OPTION==1)
 						{
-							STS()->SetRotationJets( 1, true, false );
+						if (GetGPC()->CanCommandFlight()) STS()->SetRotationJets( 1, true, false );
 							UpdateDAPParameters();
 						}
 						else if (DAPConfiguration[DAPSelect][profile].PRI_Y_OPTION==2)
 						{
-							STS()->SetRotationJets( 1, false, true );
+						if (GetGPC()->CanCommandFlight()) STS()->SetRotationJets( 1, false, true );
 							UpdateDAPParameters();
 						}
 					}
@@ -1904,7 +1904,7 @@ bool OrbitDAP::ItemInput( int item, const char* Data )
 					DAPConfiguration[convert[item]][profile].PRI_Y_OPTION=0;
 					if (DAPConfiguration[DAPSelect][profile].PRI_Y_OPTION==0)
 					{
-						STS()->SetRotationJets( 1, true, true );
+					if (GetGPC()->CanCommandFlight()) STS()->SetRotationJets( 1, true, true );
 						UpdateDAPParameters();
 					}
 				}
@@ -1957,7 +1957,7 @@ bool OrbitDAP::ItemInput( int item, const char* Data )
 					{
 						if (DAPConfiguration[DAPSelect][profile].ALT_JET_OPT==2)
 						{
-							for (int ax = 0; ax < 3; ax++) STS()->SetRotationJets( ax, false, true );
+						if (GetGPC()->CanCommandFlight()) for (int ax = 0; ax < 3; ax++) STS()->SetRotationJets( ax, false, true );
 							UpdateDAPParameters();
 						}
 					}
@@ -1969,7 +1969,7 @@ bool OrbitDAP::ItemInput( int item, const char* Data )
 					{
 						if (DAPConfiguration[DAPSelect][profile].ALT_JET_OPT==0)
 						{
-							for (int ax = 0; ax < 3; ax++) STS()->SetRotationJets( ax, true, true );
+						if (GetGPC()->CanCommandFlight()) for (int ax = 0; ax < 3; ax++) STS()->SetRotationJets( ax, true, true );
 							UpdateDAPParameters();
 						}
 					}

@@ -481,6 +481,8 @@ class Atlantis: public VESSEL4
 		UINT anim_rightrhcy;
 		UINT anim_rightrhctrimp;
 		UINT anim_rightrhctrimr;
+		UINT anim_rhcbfs[2];
+		double rhcBfsReleaseAt[2] = {};
 		UINT anim_aftrhcp;
 		UINT anim_aftrhcr;
 		UINT anim_aftrhcy;
@@ -874,6 +876,7 @@ class Atlantis: public VESSEL4
 
 		void ClearMeshes ();
 		void DefineAnimations (void);
+		void UpdateRhcBfsHitboxes( void );
 		void DefineAttachments (const VECTOR3& ofs0);
 
 		void SetupSound( void );

@@ -49,6 +49,13 @@ namespace dps
 		pBundle = BundleManager()->CreateBundle( "BFS", 16 );
 		bfsEngageIn.Connect( pBundle, 0 );// BFS ENGAGE momentary pushbutton
 		bfsDisIn.Connect( pBundle, 1 );// BFC DISENGAGE input
+		pBundle = BundleManager()->CreateBundle( "DDU_POWER", 16 );
+		for (unsigned int i = 0; i < 2; i++)
+		{
+			rhcPower[i].Connect( pBundle, 3 + 4 * i );
+			rhcBreaker[i][0].Connect( pBundle, 4 * i );
+			rhcBreaker[i][1].Connect( pBundle, 4 * i + 1 );
+		}
 	}
 
 	GPCHardware::Mode GPCHardware::ModeOf( const Unit& u ) const
@@ -199,13 +206,28 @@ namespace dps
 		u.processing = processing;
 	}
 
+	bool GPCHardware::RHCPowered( unsigned int side ) const
+	{
+		// DDU left: MN B or A; DDU right: MN C or B. RHC electronics are fed by the DDU power output.
+		return rhcPower[side].IsSet() && ((rhcBreaker[side][0].IsSet() && !lost[side + 1].IsSet()) ||
+			(rhcBreaker[side][1].IsSet() && !lost[side].IsSet()));
+	}
+
+	void GPCHardware::RequestBfsEngage( unsigned int side )
+	{
+		if (side < 2 && RHCPowered( side )) bfsEngageRequested[side] = true;
+	}
+
 	void GPCHardware::UpdateBfsEngage( void )
 	{
 		const Unit& u5 = unit[4];
 		// engage requires BFS GPC running (RUN or STBY, system software resident) and O6 OUTPUT 5 in BACKUP (not TERMINATE) (COM 2.6 BFS ENGAGE)
 		const bool canEngage = u5.processing && u5.backup.IsSet() && !u5.terminate.IsSet();
+		// Each powered RHC button makes all three BFC contacts; individual contact failures are not modeled.
+		const bool engage = bfsEngageIn.IsSet() || (bfsEngageRequested[0] && RHCPowered( 0 )) || (bfsEngageRequested[1] && RHCPowered( 1 ));
+		bfsEngageRequested[0] = bfsEngageRequested[1] = false;
 		if (!canEngage || bfsDisIn.IsSet()) bfsEngaged = false;
-		else if (bfsEngageIn.IsSet()) bfsEngaged = true;
+		else if (engage) bfsEngaged = true;
 	}
 
 	bool GPCHardware::InStandby( int unitNo ) const
@@ -221,9 +243,7 @@ namespace dps
 		// while BFS is engaged all PASS OUTPUT and MODE talkbacks are barberpole; BFS MODE stays RUN and BFS OUTPUT turns gray (COM 2.6)
 		const bool run = u.powered && (u.phase == Phase::SOFTWARE) && u.handover && (isBfsUnit || !bfsEngaged);
 		const bool ipl = u.powered && ((u.phase == Phase::IPL_BOOT) || (u.phase == Phase::IPL_LOCKED));
-		const bool output = isBfsUnit
-			? (u.powered && u.processing && !u.terminate.IsSet() && bfsEngaged)
-			: (u.powered && (u.phase == Phase::SOFTWARE) && u.processing && !u.terminate.IsSet() && !u.backup.IsSet() && !bfsEngaged);
+		const bool output = OutputEnabled( idx + 1 );
 		const bool sleep = u.powered && (u.phase == Phase::HARDWARE) && (ModeOf( u ) == Mode::HALT) && (u.haltTime >= SLEEP_DELAY_S);
 		if (run) u.runTb.SetLine();
 		else u.runTb.ResetLine();
@@ -294,8 +314,8 @@ namespace dps
 				{
 					const bool diag = (r == c) && DiagonalLit( c + 1 );
 					// all four PASS diagonals also light while BFS is engaged (does not trigger the F7 self-fail GPC lamp)
-					if (r == c) on = diag || bfsEngaged;
-					else on = vote[r][c] && unit[r].powered;
+					if (r == c) on = diag || (bfsEngaged && unit[r].powered);
+					else on = vote[r][c] && unit[r].powered && unit[c].powered;
 					if (diag) anyDiagonal = true;
 				}
 				if (on) camLight[(r * UNIT_COUNT) + c].SetLine();
@@ -321,7 +341,7 @@ namespace dps
 					u.handover = (mode != Mode::HALT);
 					u.powered = true;
 				}
-				u.processing = HasPower( u ) && (u.phase == Phase::SOFTWARE) && (mode == Mode::RUN);
+				u.processing = HasPower( u ) && (u.phase == Phase::SOFTWARE) && ((mode == Mode::RUN) || ((g == 4) && (mode == Mode::STBY)));
 				u.iplPrev = u.iplPb.IsSet();
 				if (g < PASS_UNITS)
 				{
@@ -353,7 +373,7 @@ namespace dps
 		const Unit& u = unit[unitNo - 1];
 		// BFS OUTPUT in BACKUP precludes output only until BFS is engaged; engaged BFS outputs with OUTPUT in BACKUP (COM 2.6)
 		if (unitNo == 5) return !u.terminate.IsSet() && (bfsEngaged || !u.backup.IsSet());
-		return !u.terminate.IsSet() && !u.backup.IsSet();
+		return !bfsEngaged && !u.terminate.IsSet() && !u.backup.IsSet();
 	}
 
 	bool GPCHardware::Sleeping( int unitNo ) const

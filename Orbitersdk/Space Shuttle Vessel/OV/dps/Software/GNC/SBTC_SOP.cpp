@@ -69,7 +69,12 @@ namespace dps
 				ManSpeedbrake();// man speedbrake
 				break;
 			default:
-				if (ReadCOMPOOL_IS( SCP_MECO_CONFIRMED ) == 0) ManThrottle();// man throttle
+				if (GetGPC()->IsBFS())
+				{
+					MAN_THROTTLE = false;
+					MAN_THROTTLE_ACTIVE = false;
+				}
+				else if (ReadCOMPOOL_IS( SCP_MECO_CONFIRMED ) == 0) ManThrottle();// man throttle
 				break;
 		}
 		return;
@@ -109,6 +114,11 @@ namespace dps
 
 	bool SBTC_SOP::OnMajorModeChange( unsigned int newMajorMode )
 	{
+		if (GetGPC()->IsBFS() && newMajorMode / 100 == 1)
+		{
+			MAN_THROTTLE = false;
+			MAN_THROTTLE_ACTIVE = false;
+		}
 		switch (newMajorMode)
 		{
 			case 101:

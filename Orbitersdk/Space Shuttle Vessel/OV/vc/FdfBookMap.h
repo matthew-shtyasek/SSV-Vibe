@@ -7,6 +7,10 @@
 #define _FDFBOOKMAP_H_
 #include <algorithm>
 #include <cmath>
+#include <iomanip>
+#include <istream>
+#include <limits>
+#include <ostream>
 #include <string>
 #include <vector>
 
@@ -59,6 +63,34 @@ namespace fdfbook
 	}
 	inline unsigned Modifiers( bool ctrl, bool shift, bool alt ) { return (ctrl?1u:0u)|(shift?2u:0u)|(alt?4u:0u); }
 	inline int PlacementRotation( unsigned modifiers ) { return modifiers == 2 ? 1 : modifiers == 3 ? -1 : 0; }
+	// Round-off tolerance also covers reader angles saved with the previous 12-digit precision.
+	inline bool LimitReaderValue( double& value, double limit )
+	{
+		if (!std::isfinite(value) || std::abs(value)>limit+1e-12) return false;
+		value=std::clamp(value,-limit,limit);
+		return true;
+	}
+	struct ReaderAdjustment
+	{
+		double x=0, y=0, z=0, tilt=0;
+		bool Limit( double tiltLimit )
+		{
+			return LimitReaderValue(x,.08) && LimitReaderValue(y,.08) && LimitReaderValue(z,.08) && LimitReaderValue(tilt,tiltLimit);
+		}
+		void Save( std::ostream& output ) const
+		{
+			output << std::setprecision(std::numeric_limits<double>::max_digits10) << x << ' ' << y << ' ' << z << ' ' << tilt;
+		}
+		bool Parse( std::istream& input ) { return static_cast<bool>(input >> x >> y >> z >> tilt); }
+	};
+	// Perpendicular distance to the picking ray, evaluated at the visible clamp
+	// body (not the glass plane), so oblique views retain the same snap target.
+	inline double AttachmentScore( double along, double distanceSquared )
+	{
+		if (along<=0) return std::numeric_limits<double>::infinity();
+		const double radius=std::sqrt((std::max)(0.0,distanceSquared-along*along));
+		return radius<=.085 ? along+2*radius : std::numeric_limits<double>::infinity();
+	}
 	inline Footprint Bounds( const Pose& pose, Format format, bool book )
 	{
 		const double shift = book ? .017 : Height( format ) * .5 + .012;
@@ -104,6 +136,7 @@ namespace fdfbook
 		void Cancel() { *this = {}; }
 	};
 	inline bool TurningLeafVisible( double progress ) { return progress >= 0 && progress < 2.0/3.0; }
+	inline double TurningLeafProgress( double remainingFraction, bool reverse ) { return reverse ? remainingFraction : 1-remainingFraction; }
 	class State
 	{
 		public:
@@ -145,7 +178,8 @@ namespace fdfbook
 				const int own = books[book].clip;
 				if (clip < 0) clip = own >= 0 ? own : FreeClip();
 				if (!ValidClip( clip ) || (clips[clip].book >= 0 && clips[clip].book != book)) return false;
-				return Fits( pose, books[book].format, true, clip, own );
+				const Pose candidate=clips[clip].book<0 && clips[clip].pose.surface>=0 ? SnapBook(clips[clip],books[book].format) : pose;
+				return Fits( candidate, books[book].format, true, clip, own );
 			}
 			bool Place( int book, Pose pose, int clip = -1 )
 			{

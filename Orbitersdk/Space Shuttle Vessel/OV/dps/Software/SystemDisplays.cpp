@@ -463,7 +463,13 @@ namespace dps
 
 	bool SystemDisplays::ItemInput_BFS_MEMORY( int item, const char* Data )
 	{
-		// BFS TIME UPDATES (COM USA007587, BFS MEMORY figure usa007587_250r2): enter GMT on 39 / MET on 40, press UPDATE 38 to apply.
+		// DPS Workbook 4.5: 39/40 without data select CRT GMT/MET. Retain the simulated
+		// data-bearing 39/40 time entries for compatibility with existing procedures.
+		if ((item == 39 || item == 40) && Data[0] == '\0')
+		{
+			GetGPC()->SetBfsClockDisplay( item == 40 );
+			return true;
+		}
 		if (item == 39)
 		{
 			if (!bfsclk::ParseBfsTimeSeconds( Data, bfsGmtEntry )) return false;
@@ -476,11 +482,28 @@ namespace dps
 			bfsHasMetEntry = true;
 			return true;
 		}
+		if (item >= 30 && item <= 37)
+		{
+			const int field = (item - 30) % 4;
+			const int bounds[4] = {999, 23, 59, 59};
+			int value = 0;
+			if (!GetIntegerSigned( Data, value ) || value < 0 || value > bounds[field]) return false;
+			const bool met = item >= 34;
+			double& pending = met ? bfsMetEntry : bfsGmtEntry;
+			bool& hasPending = met ? bfsHasMetEntry : bfsHasGmtEntry;
+			if (!hasPending) pending = met ? GetGPC()->BfsClockSeconds() : GetGPC()->BfsGmtSeconds();
+			unsigned short fields[4];
+			bfsclk::BfsClockFields( pending, fields[0], fields[1], fields[2], fields[3] );
+			fields[field] = static_cast<unsigned short>(value);
+			pending = fields[0] * 86400.0 + fields[1] * 3600.0 + fields[2] * 60.0 + fields[3];
+			hasPending = true;
+			return true;
+		}
 		if (item == 38)
 		{
-			if (!bfsHasGmtEntry && !bfsHasMetEntry) return false;
-			if (bfsHasGmtEntry) GetGPC()->SetBfsClockSeconds( bfsGmtEntry );
-			if (bfsHasMetEntry) GetGPC()->SetBfsClockSeconds( bfsMetEntry );// MET selected last if both entered
+			if (Data[0] != '\0' || (!bfsHasGmtEntry && !bfsHasMetEntry)) return false;
+			if (bfsHasGmtEntry) GetGPC()->SetBfsGmtSeconds( bfsGmtEntry );
+			if (bfsHasMetEntry) GetGPC()->SetBfsClockSeconds( bfsMetEntry );
 			bfsHasGmtEntry = false;
 			bfsHasMetEntry = false;
 			return true;
@@ -499,16 +522,29 @@ namespace dps
 		pMDU->mvprint( 0, 6, "START/STOP DUMP 24" );
 
 		char clk[20];
-		bfsclk::FormatBfsClock( GetGPC()->BfsClockSeconds(), clk, sizeof( clk ) );
+		bfsclk::FormatBfsClock( GetGPC()->BfsGmtSeconds(), clk, sizeof( clk ) );
 		pMDU->mvprint( 0, 9, "30 GMT" );
 		pMDU->mvprint( 9, 9, clk );
+		bfsclk::FormatBfsClock( GetGPC()->BfsClockSeconds(), clk, sizeof( clk ) );
 		pMDU->mvprint( 0, 10, "34 MET" );
 		pMDU->mvprint( 9, 10, clk );
+		pMDU->mvprint( 9, 8, "DDD/HH:MM:SS" );
 
 		pMDU->mvprint( 26, 2, "PASS/BFS XFER ENA 25" );
 		pMDU->mvprint( 26, 5, "BFS TIME UPDATES" );
 		pMDU->mvprint( 26, 6, "GMT 39" );
 		pMDU->mvprint( 26, 7, "MET 40" );
+		pMDU->mvprint( 32, GetGPC()->BfsShowsMet() ? 7 : 6, "*" );
+		if (bfsHasGmtEntry)
+		{
+			bfsclk::FormatBfsClock( bfsGmtEntry, clk, sizeof( clk ) );
+			pMDU->mvprint( 34, 6, clk );
+		}
+		if (bfsHasMetEntry)
+		{
+			bfsclk::FormatBfsClock( bfsMetEntry, clk, sizeof( clk ) );
+			pMDU->mvprint( 34, 7, clk );
+		}
 		pMDU->mvprint( 26, 8, "UPDATE 38" );
 	}
 
@@ -951,7 +987,7 @@ namespace dps
 
 	void SystemDisplays::OnPaint_DISP99_PASS( vc::MDU* pMDU ) const
 	{
-		PrintCommonHeader( "    FAULT", pMDU );
+		PrintCommonHeader( GetGPC()->IsBFS() ? "   BFS FAULT" : "    FAULT", pMDU );
 
 		// static parts (labels)
 		pMDU->mvprint( 4, 5, "CRT" );

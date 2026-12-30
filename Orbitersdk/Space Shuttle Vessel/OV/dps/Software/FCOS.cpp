@@ -31,6 +31,14 @@ namespace dps
 
 	void FCOS::OnPreStep(double simt, double simdt, double mjd)
 	{
+		if (GetGPC()->IsBFS())
+		{
+			// Independently maintained BFS time counters, including crew updates.
+			WriteCOMPOOL_SD(SCP_CLOCK, GetGPC()->BfsGmtSeconds());
+			WriteCOMPOOL_SD(SCP_T_MET_REF, GetGPC()->BfsGmtSeconds() - GetGPC()->BfsClockSeconds());
+			WriteCOMPOOL_IS(SCP_STORE_MET_REF, 0);
+			return;
+		}
 		UpdateClock();
 
 		//Monitor for liftoff. Seems inefficient to do this on every timestep?

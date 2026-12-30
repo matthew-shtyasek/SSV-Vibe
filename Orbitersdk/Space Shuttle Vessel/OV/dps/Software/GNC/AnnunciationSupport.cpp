@@ -233,11 +233,12 @@ namespace dps
 		char cbuf[64];
 		unsigned short j = ReadCOMPOOL_IS( SCP_FAULT_DISPBUF_CNT );
 		unsigned short usDay, usHour, usMinute, usSecond;
-		STS()->GetGPCClock( 1, usDay, usHour, usMinute, usSecond );// TODO get MET the right way
+		if (GetGPC()->IsBFS()) GetGPC()->GetBfsClockFields( usDay, usHour, usMinute, usSecond );
+		else STS()->GetGPCClock( 1, usDay, usHour, usMinute, usSecond );
 
 		memset( fault, 0, 32 );
 		ReadCOMPOOL_AC( SCP_FAULT_IN_MSG, idx, fault, 5, 19 );
-		sprintf_s( msg, "%s  %c   1     %03d/%02d:%02d:%02d", fault, (cwclass == 2) ? '*' : ' ', usDay, usHour, usMinute, usSecond );
+		sprintf_s( msg, "%s  %c   %u     %03d/%02d:%02d:%02d", fault, (cwclass == 2) ? '*' : ' ', GetGPC()->GetPhysicalID(), usDay, usHour, usMinute, usSecond );
 
 		// filter msgs with same fields and within 4.8s of the last one
 		double msgtime = (usDay * 86400.0) + (usHour * 3600.0) + (usMinute * 60.0) + usSecond;

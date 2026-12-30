@@ -599,6 +599,11 @@ void Atlantis::ETPressurization( double, double )
 {
 }
 
+PROPELLANT_HANDLE Atlantis::GetPropellantTank( int ) const
+{
+	return nullptr;// the harness has no Orbiter propellant resources
+}
+
 double Atlantis::GetPropellantLevel( PROPELLANT_HANDLE ) const
 {
 	return 1.0;
