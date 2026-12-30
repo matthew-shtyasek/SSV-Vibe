@@ -29,13 +29,36 @@ namespace fdfbook
 		Pose pose;
 		bool open = false;
 		bool tether = false;
+		int reading = -1;
 	};
-	struct Clip { Pose pose; Format format = Format::Small; int book = -1; };
+	struct Clip { Pose pose; Format format = Format::Small; int book = -1; double depth = 1; };
+	inline double BookDepth(int pages) { return std::clamp(.75+pages*.025,.85,2.4); }
 	struct Footprint
 	{
 		double x, y, angle, halfWidth, halfHeight;
 	};
-	struct Surface { Format maximum; double width, height; std::vector<Footprint> blocked; };
+	struct Surface { Format maximum; double width, height; std::vector<Footprint> blocked; double bodyWidth = 0, bodyHeight = 0; };
+	inline Pose Grip( Pose pose, Format format )
+	{
+		const double shift = Height( format )*.5-.004;
+		pose.x -= shift*std::sin( pose.angle ); pose.y += shift*std::cos( pose.angle );
+		return pose;
+	}
+	inline Pose AtGrip( Pose grip, Format format )
+	{
+		const double shift = Height( format )*.5-.004;
+		grip.x += shift*std::sin( grip.angle ); grip.y -= shift*std::cos( grip.angle );
+		return grip;
+	}
+	inline Pose SnapBook( const Clip& clip, Format format ) { return AtGrip( Grip( clip.pose,clip.format ),format ); }
+	inline double BookmarkDepth( int page, int marked, int count, bool open )
+	{
+		if (open && page == marked) return .004;
+		const double delta = static_cast<double>(marked-page)/(std::max)(1,count-1);
+		return !open ? -.0005 : delta > 0 ? .0012-.0015*std::clamp(delta,0.0,1.0) : -.0011+.0005*std::clamp(delta,-1.0,0.0);
+	}
+	inline unsigned Modifiers( bool ctrl, bool shift, bool alt ) { return (ctrl?1u:0u)|(shift?2u:0u)|(alt?4u:0u); }
+	inline int PlacementRotation( unsigned modifiers ) { return modifiers == 2 ? 1 : modifiers == 3 ? -1 : 0; }
 	inline Footprint Bounds( const Pose& pose, Format format, bool book )
 	{
 		const double shift = book ? .017 : Height( format ) * .5 + .012;
@@ -60,7 +83,7 @@ namespace fdfbook
 	// physical footprint on the actual surface when the cursor approaches an edge.
 	inline Pose ClampToSurface( Pose pose, const Surface& surface, Format format, bool book )
 	{
-		const Footprint bounds = Bounds( pose, format, book );
+		const Footprint bounds = Bounds( pose, format, book && surface.bodyWidth <= 0 );
 		const double dx = bounds.x - pose.x, dy = bounds.y - pose.y;
 		const double mx = surface.width*.5 - Projection( bounds, 0 );
 		const double my = surface.height*.5 - Projection( bounds, 1.5707963267948966 );
@@ -70,14 +93,14 @@ namespace fdfbook
 	}
 	struct Transfer
 	{
-		int selected = -1, selectedClip = -1;
+		int selected = -1, selectedClip = -1, attachment = -1;
 		Pose draft;
 		bool preview = false, allowed = false;
 		bool Active() const { return selected >= 0 || selectedClip >= 0; }
 		void BeginBook( int book, Pose pose ) { *this = {}; selected = book; draft = pose; }
 		void BeginClip( int clip, Pose pose ) { *this = {}; selectedClip = clip; draft = pose; }
-		void Hover( Pose pose, bool valid ) { draft = pose; preview = true; allowed = valid; }
-		void Leave() { preview = allowed = false; }
+		void Hover( Pose pose, bool valid, int snapped = -1 ) { draft = pose; preview = true; allowed = valid; attachment = snapped; }
+		void Leave() { preview = allowed = false; attachment = -1; }
 		void Cancel() { *this = {}; }
 	};
 	inline bool TurningLeafVisible( double progress ) { return progress >= 0 && progress < 2.0/3.0; }
@@ -105,7 +128,9 @@ namespace fdfbook
 				const Surface& surface = surfaces[pose.surface];
 				if (book && format == Format::Large && surface.maximum == Format::Small) return false;
 				const Footprint bounds = Bounds( pose, format, book );
-				if (std::abs( bounds.x ) + Projection( bounds, 0 ) > surface.width * .5 || std::abs( bounds.y ) + Projection( bounds, 1.5707963267948966 ) > surface.height * .5) return false;
+				const Footprint anchor = Bounds( pose, format, book && surface.bodyWidth <= 0 );
+				if (std::abs( anchor.x ) + Projection( anchor, 0 ) > surface.width * .5 || std::abs( anchor.y ) + Projection( anchor, 1.5707963267948966 ) > surface.height * .5) return false;
+				if (surface.bodyWidth > 0 && (std::abs(bounds.x)+Projection(bounds,0)>surface.bodyWidth*.5 || std::abs(bounds.y)+Projection(bounds,1.5707963267948966)>surface.bodyHeight*.5)) return false;
 				for (const auto& obstacle : surface.blocked) if (Intersects( bounds,obstacle )) return false;
 				for (size_t i = 0; i < clips.size(); i++)
 				{
@@ -116,7 +141,7 @@ namespace fdfbook
 			}
 			bool CanPlace( int book, const Pose& pose, int clip = -1 ) const
 			{
-				if (!ValidBook( book )) return false;
+				if (!ValidBook( book ) || books[book].reading >= 0) return false;
 				const int own = books[book].clip;
 				if (clip < 0) clip = own >= 0 ? own : FreeClip();
 				if (!ValidClip( clip ) || (clips[clip].book >= 0 && clips[clip].book != book)) return false;
@@ -124,6 +149,7 @@ namespace fdfbook
 			}
 			bool Place( int book, Pose pose, int clip = -1 )
 			{
+				if (ValidBook(book) && ValidClip(clip) && clips[clip].book<0 && clips[clip].pose.surface>=0) pose=SnapBook(clips[clip],books[book].format);
 				if (!CanPlace( book, pose, clip )) return false;
 				Instance& instance = books[book];
 				if (clip < 0) clip = instance.clip >= 0 ? instance.clip : FreeClip();
@@ -133,7 +159,8 @@ namespace fdfbook
 				instance.pose = pose;
 				instance.clip = clip;
 				if (first) instance.open = true;
-				clips[clip] = {pose, instance.format, book};
+				const double depth=clips[clip].pose.surface>=0?clips[clip].depth:BookDepth(instance.pageCount);
+				clips[clip] = {pose, instance.format, book,depth};
 				return true;
 			}
 			bool Return( int book, bool leaveClip = false )
@@ -146,13 +173,15 @@ namespace fdfbook
 				instance.pose = {};
 				instance.open = false;
 				instance.tether = false;
+				instance.reading = -1;
 				return true;
 			}
 			bool PlaceClip( int clip, Pose pose, Format format )
 			{
 				if (!ValidClip( clip ) || clips[clip].book >= 0 || !Fits( pose, format, false, clip )) return false;
 				pose.angle = std::remainder( pose.angle, 6.283185307179586 );
-				clips[clip] = {pose, format, -1};
+				const double depth=clips[clip].depth;
+				clips[clip] = {pose, format, -1,depth};
 				return true;
 			}
 			bool ReturnClip( int clip )
@@ -175,9 +204,25 @@ namespace fdfbook
 			}
 			bool ToggleTether( int book )
 			{
-				if (!ValidBook( book ) || books[book].pose.surface < 0) return false;
+				if (!ValidBook( book ) || books[book].pose.surface < 0 || books[book].reading >= 0) return false;
 				books[book].tether = !books[book].tether;
 				return true;
+			}
+			int ReadingBook( int station ) const
+			{
+				if (station < 0) return -1;
+				for (size_t i=0;i<books.size();i++) if (books[i].reading == station) return static_cast<int>(i);
+				return -1;
+			}
+			bool Read( int book, int station )
+			{
+				if (!ValidBook(book) || books[book].pose.surface < 0 || books[book].reading >= 0 || station < 0 || ReadingBook(station)>=0) return false;
+				books[book].reading=station; return true;
+			}
+			bool EndRead( int book )
+			{
+				if (!ValidBook(book) || books[book].reading<0) return false;
+				books[book].reading=-1; return true;
 			}
 			bool Restore( int book, Pose pose, int page, int bookmark, bool open, int clip = -1 )
 			{

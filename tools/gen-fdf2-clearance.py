@@ -10,9 +10,7 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 LAYOUT=ROOT/'Config/SSV/FDF/layout.json'
 OUT=LAYOUT.with_name('clearance.json')
-PANELS=('VC','panelF7','panelF6','panelF8','panelF2','panelF3','panelF4','panelF9','panelC2','panelC3',
-        'panelO1','panelO2','panelO3','panelL1','panelL2','panelR1','panelR2','panelA12A1','panelA12A2',
-        'panelA2','panelA1L','panelA1R','panelA1U','panelA7U','panelA8A1','panelA8A2','panelA8A3','panelA4')
+PANELS=('VC',*(p.stem for p in sorted((ROOT/'Meshes/SSV/OV').glob('panel*.msh'))))
 
 
 def dot(a,b):return sum(x*y for x,y in zip(a,b))
@@ -51,7 +49,7 @@ def build(surfaces):
     data=list(triangles());out={}
     for s in surfaces:
         n=unit(s['normal']);u=unit(subtract((0,1,0),tuple(x*n[1] for x in n)));r=unit(cross(n,u))
-        w,h=s['width'],s['height'];step=.0125;nx=math.ceil(w/step);ny=math.ceil(h/step);dx=w/nx;dy=h/ny
+        w,h=s.get('bodyWidth',s['width']),s.get('bodyHeight',s['height']);step=.0125;nx=math.ceil(w/step);ny=math.ceil(h/step);dx=w/nx;dy=h/ny
         grid=set()
         for triangle in data:
             local=[subtract(p,s['center']) for p in triangle]
@@ -79,6 +77,37 @@ def build(surfaces):
     return out
 
 
+def triangle_box(triangle, center, half):
+    points=[subtract(p,center) for p in triangle]
+    axes=((1,0,0),(0,1,0),(0,0,1))
+    edges=[subtract(points[(i+1)%3],points[i]) for i in range(3)]
+    for axis in (*axes,cross(edges[0],edges[1]),*(cross(e,a) for e in edges for a in axes)):
+        projected=[dot(p,axis) for p in points]
+        extent=sum(abs(a)*h for a,h in zip(axis,half))
+        if min(projected)>extent or max(projected)<-extent:return False
+    return True
+
+
+def reading_clearance(readers):
+    data=list(triangles());out={};step=.025;half=(step/2,)*3
+    for s in readers:
+        n=unit(s['normal']);u=unit(subtract((0,1,0),tuple(x*n[1] for x in n)));r=unit(cross(n,u))
+        grid=set();limits=(12,15,12)
+        for triangle in data:
+            p=[subtract(q,s['center']) for q in triangle]
+            p=[(dot(a,r),dot(a,u),dot(a,n)) for a in p]
+            ranges=[range(max(-l,math.ceil(min(a[k] for a in p)/step-.5)),min(l,math.floor(max(a[k] for a in p)/step+.5))+1) for k,l in enumerate(limits)]
+            for x in ranges[0]:
+                for y in ranges[1]:
+                    for z in ranges[2]:
+                        if (x,y,z) not in grid and triangle_box(p,(x*step,y*step,z*step),half):grid.add((x,y,z))
+        out[s['id']]=[[round(x*step,6),round(y*step,6),round(z*step,6)] for x,y,z in sorted(grid)]
+        print('reading',s['id'],len(grid),'occupied voxels')
+    return out
+
+
 if __name__=='__main__':
-    result=build(json.loads(LAYOUT.read_text())['mounts'])
+    layout=json.loads(LAYOUT.read_text())
+    result=build(layout['mounts'])
+    result['readers']=reading_clearance(layout.get('readers',[]))
     OUT.write_text(json.dumps(result,separators=(',',':'))+'\n',encoding='utf-8')

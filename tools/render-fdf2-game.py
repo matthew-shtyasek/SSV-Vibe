@@ -12,8 +12,9 @@ spec=importlib.util.spec_from_file_location('prototype',Path(__file__).with_name
 p=importlib.util.module_from_spec(spec);spec.loader.exec_module(p)
 vc=p.vc;p.MESHES=ROOT/'Meshes/SSV/FDF'
 REV21='fdf21' in sys.argv
-ASSETS=ROOT/('build/fdf21-runtime/STS-31' if REV21 else 'build/fdf2-runtime/STS-31')
-OUT=ROOT/('build/fdf21-game-views' if REV21 else 'build/fdf2-game-views');OUT.mkdir(parents=True,exist_ok=True)
+REV22='fdf22' in sys.argv
+ASSETS=ROOT/('build/fdf21-runtime/STS-31' if REV21 or REV22 else 'build/fdf2-runtime/STS-31')
+OUT=ROOT/('build/fdf22-game-views' if REV22 else 'build/fdf21-game-views' if REV21 else 'build/fdf2-game-views');OUT.mkdir(parents=True,exist_ok=True)
 LAYOUT=json.loads((ROOT/'Config/SSV/FDF/layout.json').read_text())
 EDITIONS={b['id']:b for b in json.loads((ASSETS/'runtime.json').read_text())['books']}
 
@@ -72,6 +73,18 @@ def main():
     def render(name,pos,target,lens):
         camera.location=vc.orbiter(pos);vc.aim(camera,vc.orbiter(target));camera.data.lens=lens
         scene.render.filepath=str(OUT/(name+'.png'));bpy.ops.render.render(write_still=True)
+    if REV22:
+        eyes={'CDR':(-.671257,2.629396,14.1),'PLT':(.671257,2.629396,14.1),'MS2':(0,2.629396,13.25),'STBD':(.6,2.95,13.0),'AFT':(0,2.95,13.2)}
+        for r in LAYOUT['readers']:
+            if r['id'] not in eyes:continue
+            ident='ASC' if r['id'] in ('CDR','MS2') else 'ORB'
+            center=Vector(r['center']);normal=Vector(r['normal']).normalized()
+            center+=normal*(.045 if EDITIONS[ident]['format']=='small' else r['largeNormalOffset'])
+            objects,_=game_book(ident,True,vc.frame(center,normal))
+            render('kneeboard-'+r['id'],eyes[r['id']],center,30)
+            if r['id']=='CDR':render('CDR-look-forward',eyes[r['id']],(-.67,2.629,15.0),30)
+            p.hide(objects)
+        return
     holder_frames=[]
     for c in LAYOUT['containers']:
         f=vc.frame(c['center'],c['normal']);holder_frames.append(f);p.transform(imported(c['id']),*f)

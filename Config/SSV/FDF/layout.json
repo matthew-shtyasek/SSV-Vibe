@@ -2,21 +2,427 @@
   "schema": 2,
   "debugAreas": false,
   "mounts": [
-    {"id":"FWD_CDR_GLASS", "zone":"front", "format":"large", "center":[-1.14748,2.60710,14.61804], "normal":[0.566725,-0.594378,-0.570559], "width":0.42,"height":0.42,"window":true},
-    {"id":"FWD_CENTER_CDR", "zone":"front", "format":"small", "center":[-0.442,2.64955,15.005], "normal":[0.2554,-0.6658,-0.7011], "width":0.24,"height":0.31,"window":true},
-    {"id":"FWD_CENTER_PLT", "zone":"front", "format":"small", "center":[0.442,2.64955,15.005], "normal":[-0.2554,-0.6658,-0.7011], "width":0.24,"height":0.31,"window":true},
-    {"id":"FWD_CENTER", "zone":"front", "format":"small", "center":[0,2.536,15.034], "normal":[0,-0.69,-0.724], "width":0.25,"height":0.29,"window":false},
-    {"id":"FWD_PLT_GLASS", "zone":"front", "format":"large", "center":[1.14748,2.60710,14.61804], "normal":[-0.566725,-0.594378,-0.570559], "width":0.42,"height":0.42,"window":true},
-    {"id":"STBD_CRT4", "zone":"starboard", "format":"small", "center":[1.052,2.785,13.34], "normal":[-1,0,0], "width":0.27,"height":0.30,"window":false},
-    {"id":"AFT_CENTER", "zone":"aft", "format":"large", "center":[0,3.24,12.76], "normal":[0,-0.85,0.526], "width":0.33,"height":0.35,"window":false},
-    {"id":"AFT_RMS_WINDOW", "zone":"aft", "format":"small", "center":[-0.403,3.102,12.055], "normal":[0,0,1], "width":0.34,"height":0.30,"window":true},
-    {"id":"AFT_PLT_WINDOW", "zone":"aft", "format":"small", "center":[0.403,3.102,12.055], "normal":[0,0,1], "width":0.34,"height":0.30,"window":true},
-    {"id":"AFT_STBD", "zone":"aft", "format":"large", "center":[1.028,2.77,12.68], "normal":[-1,0,0], "width":0.34,"height":0.35,"window":false}
+    {
+      "id": "FWD_CDR_GLASS",
+      "zone": "front",
+      "format": "large",
+      "center": [
+        -1.14748,
+        2.6071,
+        14.61804
+      ],
+      "normal": [
+        0.566725,
+        -0.594378,
+        -0.570559
+      ],
+      "width": 0.42,
+      "height": 0.42,
+      "window": true,
+      "bodyWidth": 0.84,
+      "bodyHeight": 1.0
+    },
+    {
+      "id": "FWD_CENTER_CDR",
+      "zone": "front",
+      "format": "large",
+      "center": [
+        -0.442,
+        2.64955,
+        15.005
+      ],
+      "normal": [
+        0.2554,
+        -0.6658,
+        -0.7011
+      ],
+      "width": 0.24,
+      "height": 0.31,
+      "window": true,
+      "bodyWidth": 0.66,
+      "bodyHeight": 0.89
+    },
+    {
+      "id": "FWD_CENTER_PLT",
+      "zone": "front",
+      "format": "large",
+      "center": [
+        0.442,
+        2.64955,
+        15.005
+      ],
+      "normal": [
+        -0.2554,
+        -0.6658,
+        -0.7011
+      ],
+      "width": 0.24,
+      "height": 0.31,
+      "window": true,
+      "bodyWidth": 0.66,
+      "bodyHeight": 0.89
+    },
+    {
+      "id": "FWD_CENTER",
+      "zone": "front",
+      "format": "large",
+      "center": [
+        0,
+        2.536,
+        15.034
+      ],
+      "normal": [
+        0,
+        -0.69,
+        -0.724
+      ],
+      "width": 0.25,
+      "height": 0.29,
+      "window": false,
+      "bodyWidth": 0.67,
+      "bodyHeight": 0.87
+    },
+    {
+      "id": "FWD_PLT_GLASS",
+      "zone": "front",
+      "format": "large",
+      "center": [
+        1.14748,
+        2.6071,
+        14.61804
+      ],
+      "normal": [
+        -0.566725,
+        -0.594378,
+        -0.570559
+      ],
+      "width": 0.42,
+      "height": 0.42,
+      "window": true,
+      "bodyWidth": 0.84,
+      "bodyHeight": 1.0
+    },
+    {
+      "id": "STBD_CRT4",
+      "zone": "starboard",
+      "format": "large",
+      "center": [
+        1.052,
+        2.785,
+        13.34
+      ],
+      "normal": [
+        -1,
+        0,
+        0
+      ],
+      "width": 0.27,
+      "height": 0.3,
+      "window": false,
+      "bodyWidth": 0.69,
+      "bodyHeight": 0.88
+    },
+    {
+      "id": "AFT_CENTER",
+      "zone": "aft",
+      "format": "large",
+      "center": [
+        0,
+        3.24,
+        12.76
+      ],
+      "normal": [
+        0,
+        -0.85,
+        0.526
+      ],
+      "width": 0.33,
+      "height": 0.35,
+      "window": false,
+      "bodyWidth": 0.75,
+      "bodyHeight": 0.93
+    },
+    {
+      "id": "AFT_RMS_WINDOW",
+      "zone": "aft",
+      "format": "large",
+      "center": [
+        -0.403,
+        3.102,
+        12.055
+      ],
+      "normal": [
+        0,
+        0,
+        1
+      ],
+      "width": 0.34,
+      "height": 0.3,
+      "window": true,
+      "bodyWidth": 0.76,
+      "bodyHeight": 0.88
+    },
+    {
+      "id": "AFT_PLT_WINDOW",
+      "zone": "aft",
+      "format": "large",
+      "center": [
+        0.403,
+        3.102,
+        12.055
+      ],
+      "normal": [
+        0,
+        0,
+        1
+      ],
+      "width": 0.34,
+      "height": 0.3,
+      "window": true,
+      "bodyWidth": 0.76,
+      "bodyHeight": 0.88
+    },
+    {
+      "id": "AFT_STBD",
+      "zone": "aft",
+      "format": "large",
+      "center": [
+        1.028,
+        2.77,
+        12.68
+      ],
+      "normal": [
+        -1,
+        0,
+        0
+      ],
+      "width": 0.34,
+      "height": 0.35,
+      "window": false,
+      "bodyWidth": 0.76,
+      "bodyHeight": 0.93
+    }
   ],
   "containers": [
-    {"id":"C4F", "center":[-0.28165,1.66,14.20], "count":3,"format":"small","normal":[-1,0,0]},
-    {"id":"C4A", "center":[-0.28165,1.68,13.89], "count":3,"format":"large","normal":[-1,0,0]},
-    {"id":"R3F", "center":[0.9444583,1.64,14.20], "count":3,"format":"small","normal":[-1,0,0]},
-    {"id":"R3A", "center":[0.9443593,1.65,13.89], "count":3,"format":"large","normal":[-1,0,0]}
+    {
+      "id": "C4F",
+      "center": [
+        -0.28165,
+        1.66,
+        14.2
+      ],
+      "count": 3,
+      "format": "small",
+      "normal": [
+        -1,
+        0,
+        0
+      ]
+    },
+    {
+      "id": "C4A",
+      "center": [
+        -0.28165,
+        1.68,
+        13.89
+      ],
+      "count": 3,
+      "format": "large",
+      "normal": [
+        -1,
+        0,
+        0
+      ]
+    },
+    {
+      "id": "R3F",
+      "center": [
+        0.9444583,
+        1.64,
+        14.2
+      ],
+      "count": 3,
+      "format": "small",
+      "normal": [
+        -1,
+        0,
+        0
+      ]
+    },
+    {
+      "id": "R3A",
+      "center": [
+        0.9443593,
+        1.65,
+        13.89
+      ],
+      "count": 3,
+      "format": "large",
+      "normal": [
+        -1,
+        0,
+        0
+      ]
+    }
+  ],
+  "readers": [
+    {
+      "id": "CDR",
+      "modes": [
+        0,
+        21
+      ],
+      "center": [
+        -0.671257,
+        2.34,
+        14.31
+      ],
+      "normal": [
+        0,
+        0.82,
+        -0.57
+      ],
+      "largeNormalOffset": -0.045
+    },
+    {
+      "id": "PLT",
+      "modes": [
+        1,
+        20
+      ],
+      "center": [
+        0.671257,
+        2.34,
+        14.31
+      ],
+      "normal": [
+        0,
+        0.82,
+        -0.57
+      ],
+      "largeNormalOffset": -0.045
+    },
+    {
+      "id": "MS1",
+      "modes": [
+        2
+      ],
+      "center": [
+        0.7,
+        2.47,
+        13.46
+      ],
+      "normal": [
+        0,
+        0.8,
+        -0.6
+      ],
+      "largeNormalOffset": 0.0
+    },
+    {
+      "id": "MS2",
+      "modes": [
+        3,
+        4,
+        5,
+        6
+      ],
+      "center": [
+        0,
+        2.35,
+        13.46
+      ],
+      "normal": [
+        0,
+        0.8,
+        -0.6
+      ],
+      "largeNormalOffset": -0.045
+    },
+    {
+      "id": "STBD",
+      "modes": [
+        7
+      ],
+      "center": [
+        0.82,
+        2.67,
+        13.0
+      ],
+      "normal": [
+        -0.6,
+        0.8,
+        0
+      ],
+      "largeNormalOffset": -0.045
+    },
+    {
+      "id": "AFT_PLT",
+      "modes": [
+        8
+      ],
+      "center": [
+        0.4,
+        2.87,
+        12.49
+      ],
+      "normal": [
+        0,
+        0.8,
+        0.6
+      ],
+      "largeNormalOffset": -0.045
+    },
+    {
+      "id": "RMS",
+      "modes": [
+        9
+      ],
+      "center": [
+        -0.4,
+        2.87,
+        12.49
+      ],
+      "normal": [
+        0,
+        0.8,
+        0.6
+      ],
+      "largeNormalOffset": -0.045
+    },
+    {
+      "id": "PORT",
+      "modes": [
+        10
+      ],
+      "center": [
+        -0.82,
+        2.67,
+        13.0
+      ],
+      "normal": [
+        0.6,
+        0.8,
+        0
+      ],
+      "largeNormalOffset": -0.045
+    },
+    {
+      "id": "AFT",
+      "modes": [
+        11
+      ],
+      "center": [
+        0,
+        2.67,
+        12.99
+      ],
+      "normal": [
+        0,
+        0.8,
+        0.6
+      ],
+      "largeNormalOffset": -0.045
+    }
   ]
 }

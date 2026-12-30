@@ -6441,6 +6441,29 @@ static void test_fdf_book_map_and_click_quads( void )
 	CHECK( fdf.Place( 0,{1,-.2,-.017,0} ) && fdf.ToggleTether( 0 ) && fdf.books[0].tether );
 	CHECK( fdf.Place( 0,{1,.15,-.017,0} ) && fdf.books[0].tether );
 	CHECK( fdf.Return( 0,true ) && !fdf.books[0].tether );
+	CHECK( PlacementRotation(Modifiers(false,true,false))==1 );
+	CHECK( PlacementRotation(Modifiers(true,true,false))==-1 );
+	CHECK( PlacementRotation(Modifiers(true,false,true))==0 );
+	CHECK( PlacementRotation(Modifiers(true,true,true))==0 );
+	CHECK( Modifiers(true,false,true)==5 && Modifiers(true,true,false)==3 );
+	State overhang; overhang.surfaces.push_back({Format::Large,.24,.31,{},.66,.89});
+	overhang.books.push_back({"large",Format::Large,20}); overhang.books.push_back({"small",Format::Small,20}); overhang.clips.resize(2);
+	const Pose large=ClampToSurface({0,0,0,0},overhang.surfaces[0],Format::Large,true);
+	CHECK(overhang.Place(0,large)); CHECK(overhang.ToggleTether(0)); CHECK(overhang.Read(0,0));
+	CHECK(!overhang.Place(0,large) && !overhang.ToggleTether(0));
+	CHECK(overhang.books[0].tether && overhang.books[0].reading==0 && overhang.clips[overhang.books[0].clip].book==0);
+	CHECK(overhang.EndRead(0) && overhang.books[0].tether && overhang.books[0].reading==-1);
+	const int kept=overhang.books[0].clip; const Pose grip=Grip(large,Format::Large);
+	CHECK(overhang.Return(0,true)); const Pose snap=SnapBook(overhang.clips[kept],Format::Small);
+	CHECK(overhang.Place(1,snap,kept) && overhang.books[1].clip==kept);
+	CHECK_NEAR(Grip(overhang.clips[kept].pose,overhang.clips[kept].format).x,grip.x,1e-12);
+	CHECK_NEAR(Grip(overhang.clips[kept].pose,overhang.clips[kept].format).y,grip.y,1e-12);
+	CHECK_NEAR(overhang.books[1].pose.angle,large.angle,1e-12);
+	CHECK(overhang.Read(1,2) && overhang.ReadingBook(2)==1 && !overhang.Read(1,1));
+	CHECK(overhang.EndRead(1) && overhang.ReadingBook(2)==-1 && overhang.Return(1));
+	CHECK(BookmarkDepth(12,12,30,true)==.004);
+	CHECK(BookmarkDepth(12,15,30,true)<.002 && BookmarkDepth(12,9,30,true)<0);
+	CHECK(BookmarkDepth(12,12,30,false)<.002);
 }
 
 static void test_acc3_bfs_rules_and_clock( void )
