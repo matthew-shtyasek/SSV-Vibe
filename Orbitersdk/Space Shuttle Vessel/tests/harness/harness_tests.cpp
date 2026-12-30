@@ -35,6 +35,8 @@
 #include "../../OV/LaunchRecord.h"
 #include "../../OV/SSVOptions.h"
 #include "../../OV/AerodynamicData.h"
+#include "../../OV/FlightDataDiag.h"
+#include "../../OV/dps/Software/GNC/AscentTrajPlot.h"
 #include "../../OV/VCAI.h"
 #include "../../OV/checklist/BasicExcelVC6.hpp"
 #include "../../OV/checklist/ChecklistState.h"
@@ -3059,13 +3061,21 @@ static void test_gpc_power_path_and_failure_vote( void )
 	CHECK( !s.gncGpc->SetMajorModeKB( 202, 1 ) );// the keyboard does not reach it
 	CHECK( s.Get( "O6_GPC1", 7 ) < 2.5f );// the talkbacks go to barberpole
 	CHECK( s.Get( "O6_GPC1", 6 ) < 2.5f );
-	// the power is back: the memory was lost, the computers do not start by themselves (they need an IPL)
+	// short power loss (few seconds): internal BBU retains CMOS memory, but power returns with MODE in RUN (not HALT) so units hold out of processing
 	EpsSwitch( s, epslines::SW_ESS_FC + 2, true );
 	FcMainBus( s, 0, true );
 	FcMainBus( s, 1, true );
 	s.Run( 5.0 );
-	for (int g = 1; g <= 5; g++) CHECK( hw->Powered( g ) && !hw->Running( g ) && (hw->GetMemory( g ) == dps::GPCHardware::Memory::EMPTY) );
+	for (int g = 1; g <= 5; g++) CHECK( hw->Powered( g ) && !hw->Running( g ) && (hw->GetMemory( g ) == dps::GPCHardware::Memory::SYSTEM) );
 	CHECK( !s.gncGpc->Alive() && !s.smGpc->Alive() );
+	// power-up retained memory in HALT then STBY -> RUN starts without any IPL (OPS 0)
+	s.GpcSwitches( 1, true, Shuttle::GPC_MODE_HALT );
+	s.Run( 1.0 );
+	s.GpcSwitches( 1, true, Shuttle::GPC_MODE_STBY );
+	s.Run( 3.5 );
+	s.GpcSwitches( 1, true, Shuttle::GPC_MODE_RUN );
+	s.Run( 1.0 );
+	CHECK( s.gncGpc->Alive() && s.gncGpc->GetMajorMode() == 0 );
 }
 
 // the power switch of one GPC off: its memory is lost and the other computer votes it out (class 2 "GPC 1 *", the master alarm)
@@ -3102,7 +3112,7 @@ static void test_gpc_ipl_from_the_mmu( void )
 	s.GpcSwitches( 1, true, Shuttle::GPC_MODE_HALT );
 	s.Set( "O6_IPL", MMU_1, true );
 	s.Run( 1.0 );
-	CHECK( hw->Powered( 1 ) && !hw->Running( 1 ) && (hw->GetMemory( 1 ) == dps::GPCHardware::Memory::EMPTY) );
+	CHECK( hw->Powered( 1 ) && !hw->Running( 1 ) && (hw->GetMemory( 1 ) == dps::GPCHardware::Memory::SYSTEM) );// retained on BBU until IPL overwrites RAM
 	CHECK( !tbRun( 1 ) && !tbIpl( 1 ) );
 	push( 1 );
 	CHECK( tbIpl( 1 ) );// the microcode has the unit
@@ -3194,7 +3204,7 @@ static void test_gpc_mode_switch_sleep_and_output( void )
 	CHECK( s.gncGpc->Alive() && !hw->OutputEnabled( 1 ) && (s.Get( "O6_GPC1", 6 ) < 2.5f) );
 }
 
-// the GPCs on the real power system: the essential buses control the RPCs (ESS BUS SOURCE FC), so a GPC is dead without them, and its memory with it
+// the GPCs on the real power system: the essential buses control the RPCs (ESS BUS SOURCE FC), so a GPC stops without them; BBU keeps its memory during the outage
 static void test_gpc_needs_the_essential_buses( void )
 {
 	Shuttle s;
@@ -3211,7 +3221,7 @@ static void test_gpc_needs_the_essential_buses( void )
 	CHECK( !s.gncGpc->Alive() );
 	for (int k = 0; k < 3; k++) EpsSwitch( s, epslines::SW_ESS_FC + k, true );
 	s.Run( 5.0 );
-	CHECK( hw->Powered( 1 ) && (hw->GetMemory( 1 ) == dps::GPCHardware::Memory::EMPTY) && !s.gncGpc->Alive() );
+	CHECK( hw->Powered( 1 ) && (hw->GetMemory( 1 ) == dps::GPCHardware::Memory::SYSTEM) && !s.gncGpc->Alive() );
 }
 
 // SPEC 1 DPS UTILITY: the items 1 to 8 assign an MMU to each major function, 9 to 11 choose the source of the overlays, 38 masks the IPL SOURCE discretes; an OPS transition loads its overlay from the
@@ -3418,7 +3428,7 @@ static void test_gpc4_stop_lights_cam_gpc_lamp_and_message( void )
 }
 
 // memory is retained through HALT (and HALT sleep): STBY/RUN from HALT restarts without IPL and without any MMU;
-// only loss of power (or explicit IPL button) wipes volatile memory
+// short power loss is also held by BBU (start from HALT without IPL); IPL or BBU depletion wipes memory
 static void test_gpc_halt_keeps_memory_and_needs_no_ipl( void )
 {
 	Shuttle s;
@@ -3456,12 +3466,32 @@ static void test_gpc_halt_keeps_memory_and_needs_no_ipl( void )
 	s.Run( 1.0 );
 	CHECK( hw->Running( 3 ) && !hw->Sleeping( 3 ) && (hw->GetMemory( 3 ) == dps::GPCHardware::Memory::SYSTEM) );
 
-	// contrast: losing power wipes the volatile memory to EMPTY even with the mode switch back to RUN
+	// BBU backs up CMOS memory across a short power loss: power returns with MODE RUN (not HALT) so unit holds out of execution until MODE HALT
 	s.GpcSwitches( 3, false, Shuttle::GPC_MODE_RUN );
 	s.Run( 1.0 );
 	s.GpcSwitches( 3, true, Shuttle::GPC_MODE_RUN );
 	s.Run( 1.0 );
-	CHECK( hw->GetMemory( 3 ) == dps::GPCHardware::Memory::EMPTY && !hw->Running( 3 ) );
+	CHECK( hw->GetMemory( 3 ) == dps::GPCHardware::Memory::SYSTEM && !hw->Running( 3 ) && hw->IsPowerOnHold( 3 ) );
+	s.GpcSwitches( 3, true, Shuttle::GPC_MODE_HALT );
+	s.Run( 1.0 );
+	s.GpcSwitches( 3, true, Shuttle::GPC_MODE_STBY );
+	s.Run( 3.5 );
+	s.GpcSwitches( 3, true, Shuttle::GPC_MODE_RUN );
+	s.Run( 1.0 );
+	CHECK( hw->Running( 3 ) && hw->GetMemory( 3 ) == dps::GPCHardware::Memory::SYSTEM );// resumed from retained memory without IPL (MMU still off)
+	// now BBU depleted during a long power loss -> memory becomes EMPTY and cannot restart without IPL
+	s.GpcSwitches( 3, false, Shuttle::GPC_MODE_HALT );
+	s.Run( 1.0 );
+	// simulate a tiny remaining BBU charge via scenario state or depletion math: run with near-empty BBU loaded via OnParseLine
+	{
+		char line[64]; sprintf_s( line, sizeof( line ), "BBU3 0.000001 0 0 1" );
+		hw->OnParseLine( line );
+	}
+	s.Run( 1.0 );
+	CHECK( hw->GetMemory( 3 ) == dps::GPCHardware::Memory::EMPTY );
+	s.GpcSwitches( 3, true, Shuttle::GPC_MODE_RUN );
+	s.Run( 2.0 );
+	CHECK( !hw->Running( 3 ) && (hw->GetMemory( 3 ) == dps::GPCHardware::Memory::EMPTY) );
 	s.Set( "MMU_POWER", 0, true );
 	s.Set( "MMU_POWER", 1, true );
 }
@@ -4657,7 +4687,11 @@ static void test_bfs_tracking_bfccrt_and_pages( void )
 	s.Run( 2.0 );
 	CHECK( s.gncGpc->GetMajorMode() == 301 );
 	dps::SimpleGPCSystem* bfs = s.bfsGpc;
-	CHECK( bfs->BfsTracking() );// >=2 healthy strings, synced with PASS GNC in OPS 3
+	// NASA rule: BFS in OPS 0 does NOT track PASS and stays in OPS 0 until manual OPS xxx PRO on a BFS keyboard
+	CHECK( !bfs->BfsTracking() && bfs->GetMajorMode() == 0 );
+	CHECK( bfs->SetMajorModeKB( 301, 1 ) );
+	s.Run( 0.5 );
+	CHECK( bfs->BfsTracking() );// >=2 healthy strings, BFS in OPS 3 and PASS GNC in OPS 3
 	CHECK( bfs->GetMajorMode() == 301 );// BFS MM follows PASS in tracking
 	// ACA1 and ACA3 bus select power lines set so the real ACA assemblies drive their lamp outputs
 	s.Set( "ACA", 0, true ); s.Set( "ACA", 2, true );
@@ -5033,16 +5067,17 @@ static void test_bfs_independent_io_and_pass_loss( void )
 	if ( (bfs == NULL) || (s.gncGpc == NULL) || (hw == NULL) ) return;
 
 	s.gncGpc->SetMajorMode( 101 );
+	CHECK( bfs->SetMajorModeKB( 101, 1 ) );// manual OPS 101 PRO on BFS: BFS enters OPS 1 and starts tracking
 	s.Run( 3.0 );
 	CHECK( bfs->BfsTracking() );
 	const uint64_t passiveReads = bfs->BfsOwnBusReadCount();
 	const uint64_t passiveWrites = bfs->BusWriteCommandCount();
-	// An unrelated PASS memory word must not be copied by passive tracking.
+	// Pre-ENGAGE BFS is passive on FC buses (no bus commands of its own) and never copies arbitrary PASS COMPOOL words.
 	s.gncGpc->WriteCOMPOOL_SS( SCP_RMOH, 123456.0f );
 	s.Run( 0.5 );
-	CHECK( bfs->BfsOwnBusReadCount() > passiveReads );// reads raw FC data, never copies PASS results
-	CHECK( bfs->BusWriteCommandCount() == passiveWrites );
-	CHECK( bfs->ReadCOMPOOL_SS( SCP_RMOH ) != 123456.0f );
+	CHECK( bfs->BfsOwnBusReadCount() > passiveReads );// BFS listens to FC replies via its isolated own input() window before ENGAGE
+	CHECK( bfs->BusWriteCommandCount() == passiveWrites );// zero BFS bus writes before ENGAGE
+	CHECK( bfs->ReadCOMPOOL_SS( SCP_RMOH ) != 123456.0f );// not a blind COMPOOL memcpy
 	CHECK( s.gncGpc->CanCommandFlight() && !bfs->CanCommandFlight() );
 	// Discrete bypasses (TVC, RCS, aero surfaces, valves) obey the same authority.
 	discsignals::DiscOutPort probe;
@@ -5185,8 +5220,9 @@ static void test_bfs_override_and_fault_registration( void )
 	PoweredVessel( s );
 	auto* bfs = s.bfsGpc;
 	s.gncGpc->SetMajorMode( 103 );
+	CHECK( bfs->SetMajorModeKB( 103, 1 ) );// manual OPS 103 PRO on BFS to join OPS 3 tracking from initial OPS 0
 	s.Run( 1.0 );
-	CHECK( bfs->GetMajorMode() == 103 );
+	CHECK( bfs->GetMajorMode() == 103 && bfs->BfsTracking() );
 	CHECK( bfs->ItemInput( 51, 4, "", 1 ) && bfs->ReadCOMPOOL_IS( SCP_KMAX_SEL ) == 1 );
 	CHECK( bfs->ItemInput( 51, 50, "", 1 ) && bfs->ReadCOMPOOL_IS( SCP_KMAX_SEL ) == 2 );
 	CHECK( bfs->ItemInput( 51, 51, "", 1 ) && bfs->ReadCOMPOOL_IS( SCP_KMAX_SEL ) == 0 );
@@ -5242,9 +5278,9 @@ static void test_bfs_powered_rhc_press( void )
 	s.Set( "DDU_POWER", 2, false ); s.Set( "DDU_POWER", 6, true ); s.Run( 0.3 );
 	hw->RequestBfsEngage( 0 ); s.Run( 0.3 ); CHECK( !hw->BFSEngaged() );
 	hw->RequestBfsEngage( 1 ); s.Run( 0.3 ); CHECK( hw->BFSEngaged() );
-	// Loss of GPC power clears engage, even if the RHC still has power.
+	// Loss of GPC power clears engage immediately, while BBU retains system memory during a brief outage.
 	s.GpcSwitches( 5, false, Shuttle::GPC_MODE_RUN ); s.Run( 0.3 );
-	CHECK( !hw->BFSEngaged() && hw->GetMemory( 5 ) == dps::GPCHardware::Memory::EMPTY );
+	CHECK( !hw->BFSEngaged() && hw->GetMemory( 5 ) == dps::GPCHardware::Memory::SYSTEM );
 	hw->RequestBfsEngage( 1 ); s.Run( 0.3 );
 	s.GpcSwitches( 5, true, Shuttle::GPC_MODE_RUN ); s.Run( 0.3 );
 	CHECK( !hw->BFSEngaged() && !hw->Running( 5 ) );
@@ -5255,6 +5291,7 @@ static void test_bfs_engage_handoff_and_disengage( void )
 	Shuttle s;
 	PoweredVessel( s );
 	s.gncGpc->SetMajorMode( 101 );// ascent OPS 1
+	CHECK( s.bfsGpc->SetMajorModeKB( 101, 1 ) );// BFS selects OPS 1 from BFS keyboard (OPS 0 does not auto-track PASS)
 	s.Run( 2.0 );
 	dps::GPCHardware* hw = s.gpcHardware();
 	dps::SimpleGPCSystem* bfs = s.bfsGpc;
@@ -9410,7 +9447,628 @@ static void test_hand_controller_commands_the_jets_through_the_gpc( void )
 	}
 }
 
+namespace
+{
+	struct DiagVectorSink
+	{
+		std::vector<std::string> lines;
+		void Line( const char* fmt, ... )
+		{
+			char buf[3072];
+			va_list ap; va_start( ap, fmt );
+			vsnprintf( buf, sizeof( buf ), fmt, ap );
+			va_end( ap );
+			lines.push_back( buf );
+		}
+	};
+
+	bool FaultQueueHas( dps::SimpleGPCSystem* g, const char* needle )
+	{
+		if (g == NULL) return false;
+		const unsigned cnt = g->ReadCOMPOOL_IS( SCP_FAULT_DISPBUF_CNT );
+		for (unsigned i = 1; i <= cnt; i++)
+		{
+			char msg[48] = {};
+			g->ReadCOMPOOL_AC( SCP_FAULT_DISPBUF, i, msg, 15, 43 );
+			if (strstr( msg, needle ) != NULL) return true;
+		}
+		return false;
+	}
+
+	unsigned int CountFaultMsg( dps::SimpleGPCSystem* g, const char* needle )
+	{
+		unsigned int n = 0;
+		if (g == NULL) return 0;
+		const unsigned cnt = g->ReadCOMPOOL_IS( SCP_FAULT_DISPBUF_CNT );
+		for (unsigned i = 1; i <= cnt; i++)
+		{
+			char msg[48] = {};
+			g->ReadCOMPOOL_AC( SCP_FAULT_DISPBUF, i, msg, 15, 43 );
+			if (strstr( msg, needle ) != NULL) n++;
+		}
+		return n;
+	}
+
+	double AtmDensityKgM3( double altM )
+	{
+		static const double h[13] = {0, 5000, 10000, 15000, 20000, 25000, 30000, 40000, 50000, 60000, 70000, 80000, 100000};
+		static const double rho[13] = {1.225, 0.7364, 0.4135, 0.1948, 0.08803, 0.04008, 0.01841, 0.003996, 0.001027, 0.000306, 8.28e-5, 1.85e-5, 5.6e-7};
+		if (altM <= h[0]) return rho[0];
+		for (int i = 1; i < 13; i++)
+			if (altM <= h[i]) { const double f = (altM - h[i - 1]) / (h[i] - h[i - 1]); return exp( log( rho[i - 1] ) * (1.0 - f) + log( rho[i] ) * f ); }
+		return rho[12] * exp( -(altM - h[12]) / 15000.0 );
+	}
+
+	double AtmSoundSpeedMs( double altM )
+	{
+		const double t = 288.15 - (std::min)( (std::max)( altM, 0.0 ), 11000.0 ) * 0.0065 + (altM > 11000.0 ? (std::min)( (altM - 11000.0) * 0.001, 25.0 ) : 0.0);
+		return sqrt( 1.4 * 287.05 * t );
+	}
+
+	/** Converts an Orbiter .scn global ecliptic position/vector into the stand's local equatorial frame (pole on local y; R_glob = Rx(+Ob)*Ry(-theta)). */
+	VECTOR3 ScnGlobalToFakeLocal( const VECTOR3& g, double mjd )
+	{
+		const double ob = 0.4090928023;
+		const double theta = 4.88948754 + 2.0 * PI * ((mjd - 51544.5) * 86400.0) / 86164.10132;
+		// Rx(-ob) then Ry(+theta)
+		const double x1 = g.x, y1 = g.y * cos( -ob ) - g.z * sin( -ob ), z1 = g.y * sin( -ob ) + g.z * cos( -ob );
+		// Ry(th): x' = x cos + z sin, z' = -x sin + z cos
+		return _V( x1 * cos( theta ) + z1 * sin( theta ), y1, -x1 * sin( theta ) + z1 * cos( theta ) );
+	}
+
+	VECTOR3 ParseScnVector( const std::string& text, const char* key )
+	{
+		const size_t p = text.find( key );
+		VECTOR3 v = _V( 0, 0, 0 );
+		if (p == std::string::npos) return v;
+		size_t lineStart = text.rfind( '\n', p );
+		lineStart = (lineStart == std::string::npos) ? 0 : lineStart + 1;
+		if (text.substr( lineStart, p - lineStart ).find_first_not_of( " \t" ) != std::string::npos) return v;// not at line start
+		istringstream is( text.substr( p + strlen( key ) ) );
+		is >> v.x >> v.y >> v.z;
+		return v;
+	}
+
+	/**
+	 * Closed-loop flight dynamics rig on the real SSV subsystems: point-mass 3D translation with lift/drag from SSV's real VLiftCoeff
+	 * tables, body orientation integrated from actual aero moments (VLiftCoeff/HLiftCoeff) plus RCS bus torques, and the real
+	 * AeroSurfaces hydraulic actuator positions driving s.sts->aerosurfaces. Both PASS GPC 1 and BFS GPC 5 run their real software.
+	 */
+	class ClosedLoopFlightRig
+	{
+		public:
+			Shuttle s;
+			VECTOR3 posM, velRelM, fwd, upB;
+			double wx = 0, wy = 0, wz = 0;// body rates [rad/s] about body x(right), y(up), z(fwd)
+			double earthR = 0.0, massKg = 103000.0, mjd = 51983.0;
+			double omegaE = 0.0;
+			bool aeroLoaded = false;
+
+			explicit ClosedLoopFlightRig( const char* fileName, bool testingScenario = false, const std::string& extraScnBlock = std::string(), double alpha0Deg = 38.0 )
+			{
+				std::filesystem::path file = std::filesystem::path( g_root ) / "Scenarios" / "Space Shuttle Vessel";
+				file /= testingScenario ? "Testing scenarios" : "Training scenarios";
+				file /= fileName;
+				const std::string text = ReadScenarioText( file ) + extraScnBlock;
+				mjd = 51983.0224825492;
+				const size_t dp = text.find( "Date MJD" );
+				if (dp != std::string::npos) { sscanf_s( text.c_str() + dp + 8, "%lf", &mjd ); }
+				s.AddVessel();
+				LoadScenario( s, text );
+				s.Realize();
+				ApplyScenarioPanelLinesForTest( s, text );
+				for (unsigned short l = 0; l < 16; l++) s.Set( "MDM_Power", l, true );
+				s.Set( "ACA", 0, true ); s.Set( "ACA", 2, true );
+				fake::Data( s.sts ).mass = massKg;
+
+				// Convert scenario RPOS/RVEL from Orbiter global frame into fake local frame (Earth reference at origin, identity rotation)
+				const VECTOR3 rpGlob = ParseScnVector( text, "RPOS" ), rvGlob = ParseScnVector( text, "RVEL" );
+				posM = ScnGlobalToFakeLocal( rpGlob, mjd );
+				const VECTOR3 velInertialLocal = ScnGlobalToFakeLocal( rvGlob, mjd );
+				earthR = oapiGetSize( s.sts->GetSurfaceRef() );
+				omegaE = 2.0 * PI / oapiGetPlanetPeriod( s.sts->GetSurfaceRef() );
+				velRelM = velInertialLocal - EarthSurfaceVel( posM );
+				static bool tablesLoaded = false;
+				if (!tablesLoaded)
+				{
+					const auto cwd = std::filesystem::current_path();
+					std::filesystem::current_path( g_root );
+					LoadAerodynamicData();
+					std::filesystem::current_path( cwd );
+					tablesLoaded = true;
+				}
+				for (int i = 1; i <= 3; i++)
+				{
+					char wsb[16], r2[16];
+					sprintf_s( wsb, sizeof( wsb ), "WSB%d", i );
+					sprintf_s( r2, sizeof( r2 ), "R2_To_APU%d", i );
+					s.Set( wsb, L_WSB_POWER, true );
+					s.Set( wsb, L_WSB_CNTLR_A, true );
+					s.Set( wsb, L_WSB_N2, true );
+					s.Set( r2, L_APU_CNTLR_PWR, true );
+					s.Set( r2, L_APU_FUEL_VALVES, true );
+					s.Set( r2, L_APU_RUN, true );
+				}
+				BuildBasis( alpha0Deg, 0.0 );
+				PushState();// physical air data and lift/drag in VesselData BEFORE the first GPC software step (filters never see zero airspeed)
+				s.Run( 0.1 );// one subsystem pass so LandingSite, AeroSurfaces, COMPOOL are initialized
+				// pumps to NORM once APU spin-up has started; closed-loop Advance afterwards brings pressure above 2800 psi
+
+				for (int i = 1; i <= 3; i++)
+				{
+					char r2[16];
+					sprintf_s( r2, sizeof( r2 ), "R2_To_APU%d", i );
+					s.Set( r2, L_APU_PUMP_NORM, true );
+				}
+			}
+
+			VECTOR3 EarthSurfaceVel( const VECTOR3& r ) const
+			{
+				const double lon = atan2( r.z, r.x );
+				return _V( -sin( lon ), 0.0, cos( lon ) ) * (omegaE * hypot( r.x, r.z ));
+			}
+
+			void BuildBasis( double alphaDeg, double phiDeg )
+			{
+				const VECTOR3 vh = unit( velRelM ), upL = unit( posM );
+				const VECTOR3 uL0 = unit( upL - vh * dotp( upL, vh ) );
+				const double a = alphaDeg * RAD, ph = phiDeg * RAD;
+				// lift normal tilted by bank phi about velocity vector
+				const VECTOR3 right0 = unit( crossp( vh, upL ) );
+				const VECTOR3 liftDir = uL0 * cos( ph ) + right0 * sin( ph );
+				fwd = unit( vh * cos( a ) + liftDir * sin( a ) );
+				upB = unit( liftDir - fwd * dotp( liftDir, fwd ) );
+				wx = wy = wz = 0.0;
+			}
+
+			double AlphaRad( const VECTOR3& v ) const
+			{
+				const double f = dotp( v, fwd ), u = dotp( v, upB );
+				return atan2( -u, (f > 1.0) ? f : 1.0 );
+			}
+
+			void PushState( void )
+			{
+				fake::VesselData& v = fake::Data( s.sts );
+				v.gpos = posM;
+				v.gvel = velRelM + EarthSurfaceVel( posM );
+				const double altM = length( posM ) - earthR;
+				const double va = length( velRelM );
+				v.altitude = altM;
+				v.airspeed = va; v.groundspeed = va;
+				v.dynPressure = 0.5 * AtmDensityKgM3( altM ) * va * va;
+				v.mach = va / AtmSoundSpeedMs( altM );
+				v.aoa = AlphaRad( velRelM );
+				const VECTOR3 velHat = unit( velRelM ), upL = unit( posM );
+				const VECTOR3 uL = unit( upB - velHat * dotp( upB, velHat ) );
+				const VECTOR3 upH0 = unit( upL - velHat * dotp( upL, velHat ) );
+				const double phi = atan2( dotp( crossp( upH0, uL ), velHat ), dotp( upH0, uL ) );
+				v.bank = -phi;// Entry_UPP PHI = -GetBank()
+				v.pitch = asin( (std::min)( 1.0, (std::max)( -1.0, dotp( fwd, upL ) ) ) );
+				const VECTOR3 eastL = unit( EarthSurfaceVel( posM ) ), northL = crossp( eastL, upL );
+				v.yaw = atan2( dotp( fwd, eastL ), dotp( fwd, northL ) );
+				// Body-local basis matching Orbiter local frame: X = right wing, Y = dorsal up, Z = forward (X cross Y = Z)
+				const VECTOR3 bZ = unit( fwd ), bY = unit( upB - bZ * dotp( upB, bZ ) ), bX = crossp( bY, bZ );
+				auto toLocal = [&]( const VECTOR3& w ) { return _V( dotp( w, bX ), dotp( w, bY ), dotp( w, bZ ) ); };
+				// UPP writes SCP_Q = rates.x*DEG and AerojetDAP rate feedback adds positive elevator for positive Q (pitch-up rate)
+				v.angularVel = _V( wx, wy, wz );// body-local rates (rad/s): rates.x=Q, rates.z=P in UPP
+				const double aoa = v.aoa;
+				AerosurfacePositions ap = s.sts->aerosurfaces;
+				double cl = 0, cm = 0, cd = 0;
+				VLiftCoeff( s.sts, aoa, v.mach, 0.0, &ap, &cl, &cm, &cd );
+				const double L = v.dynPressure * ORBITER_WING_AREA * cl;
+				const double D = v.dynPressure * ORBITER_WING_AREA * cd;
+				// GetLiftVector/GetDragVector/GetForceVector are in vessel-local coordinates (weight = (0, -m*g, 0))
+				v.lift = toLocal( uL * L );
+				v.drag = toLocal( velHat * ( -D ) );
+				v.force = v.lift + v.drag;
+				v.slipAngle = asin( (std::max)( -1.0, (std::min)( 1.0, dotp( velHat, bX ) ) ) );
+			}
+
+			/** One frame step of the whole stand plus physical substeps of flight dynamics. */
+			void Step( double dtFrame )
+			{
+				PushState();
+				s.Step( dtFrame );
+				const int nSub = (std::max)( 1, (int)ceil( dtFrame / 0.025 ) );
+				const double dtP = dtFrame / nSub;
+
+				for (int k = 0; k < nSub; k++)
+				{
+					const double altM = length( posM ) - earthR;
+					const double va = (std::max)( 20.0, length( velRelM ) );
+					const double qPa = 0.5 * AtmDensityKgM3( altM ) * va * va;
+					const double mach = va / AtmSoundSpeedMs( altM );
+					fake::VesselData& v = fake::Data( s.sts );
+					v.altitude = altM; v.aoa = AlphaRad( velRelM ); v.dynPressure = qPa; v.mach = mach;
+					v.pitch = asin( (std::min)( 1.0, (std::max)( -1.0, dotp( fwd, unit( posM ) ) ) ) );
+
+					AerosurfacePositions ap = s.sts->aerosurfaces;
+					double cl = 0, cm = 0, cd = 0;
+					VLiftCoeff( s.sts, v.aoa, mach, 0.0, &ap, &cl, &cm, &cd );
+					const double cRef = ORBITER_CHORD_LENGTH, bSpan = ORBITER_SPAN;
+					const double iPitch = massKg * 45.0, iRollM = massKg * 15.0;
+					const double mCoef = (qPa * ORBITER_WING_AREA * cRef) / iPitch;
+					const double pitchDamp = 20.0 * 0.5 * (qPa * ORBITER_WING_AREA * cRef * cRef) / (iPitch * va);
+
+					const VECTOR3 velHat = unit( velRelM ), rightB = crossp( fwd, upB );// axis of positive nose-up wx
+					const double beta = asin( (std::max)( -1.0, (std::min)( 1.0, dotp( velHat, crossp( upB, fwd ) ) ) ) );
+					auto& fvec = v.forces;
+					const size_t n0 = fvec.size();
+					double lcy = 0, lcn = 0, lcd = 0;
+					HLiftCoeff( s.sts, beta, mach, 0.0, &ap, &lcy, &lcn, &lcd );
+					VECTOR3 tauB = _V( 0, 0, 0 );
+					for (size_t fi = n0; fi < fvec.size(); fi++) tauB = tauB + crossp( fvec[fi].pos, fvec[fi].force );
+					fvec.resize( n0 );
+					const double rollDamp = 15.0 * 0.5 * (qPa * ORBITER_WING_AREA * bSpan * bSpan) / (iRollM * va);
+					const double rcsPitch = s.Get( "THRUSTER_CMD", 0 ), rcsRoll = s.Get( "THRUSTER_CMD", 2 );
+					const double pitchAcc = mCoef * cm + 0.01 * rcsPitch;
+					// positive Aileron must give positive P (roll rate about +fwd used by DAP as P); HLiftCoeff AddForce pair gives -q*S*b*CLL in tauB.z
+					const double rollAcc = -(tauB.z / iRollM) + 0.01 * rcsRoll;
+					// semi-implicit rate integration: unconditionally stable under aerodynamic damping
+					wx = (wx + pitchAcc * dtP) / (1.0 + pitchDamp * dtP);
+					wy *= 1.0 / (1.0 + 2.0 * dtP);
+					wz = (wz + rollAcc * dtP) / (1.0 + rollDamp * dtP);
+					wx = (std::max)( -0.35, (std::min)( 0.35, wx ) );
+					wz = (std::max)( -0.35, (std::min)( 0.35, wz ) );
+
+					const VECTOR3 wEcef = rightB * wx + fwd * wz;// pitch about rightB plus roll about body z (fwd)
+					fwd = unit( fwd + crossp( wEcef, fwd ) * dtP );
+					upB = unit( (upB + crossp( wEcef, upB ) * dtP) - fwd * dotp( upB, fwd ) );
+
+					const VECTOR3 velU = unit( velRelM ), upL = unit( posM );
+					const VECTOR3 uL = unit( upB - velU * dotp( upB, velU ) );
+					const double L = qPa * ORBITER_WING_AREA * cl, D = qPa * ORBITER_WING_AREA * cd;
+					const VECTOR3 acc = uL * (L / massKg) - velU * (D / massKg) - upL * (3.986004418e14 / (length( posM ) * length( posM )));
+					velRelM = velRelM + acc * dtP;
+					posM = posM + velRelM * dtP;
+				}
+			}
+
+			void Advance( double seconds, double dtFrame )
+			{
+				const int n = (std::max)( 1, (int)std::lround( seconds / dtFrame ) );
+				for (int i = 0; i < n; i++) Step( dtFrame );
+			}
+		};
+}
+
+static void test_bfs_cl_entry_tracking_engage_to_edw22( void )
+{
+	// Load the real STS-101 MM 304 acceptance scenario twice: (A) pure PASS reference flight, (B) BFS tracks then ENGAGEs and PASS GPC 1 is HALTed.
+	double pd = 0, tdP = 0, dropP = 0, lossP = 0, xP = 0, yP = 0, tdB = 0, dropB = 0, lossB = 0, xB = 0, yB = 0;
+	bool bCmd = false, satB = false, dummyB = false;
+	bool satPreTrk = false;
+	auto runSimple = [&]( bool bfsFly, double& rollD, double& trEnd, double& drop, double& loss, double& x, double& y, bool& cmd, bool& sat ) {
+		ClosedLoopFlightRig rig( "BFS OPS 3 entry takeover acceptance.scn", false, std::string(), 38.0 );
+		auto* pass = rig.s.gncGpc; auto* bfs = rig.s.bfsGpc;
+		rig.Advance( 60.0, 0.05 );// closed-loop hydraulics pressurization and filter convergence
+		CHECK( rig.s.apu( 1 )->GetHydraulicPressure() > 2800.0 && rig.s.apu( 2 )->GetHydraulicPressure() > 2800.0 );
+		rollD = 0.0;
+		satPreTrk = false;
+		for (int i = 0; i < 80; i++)
+		{
+			rig.Advance( 0.25, 0.05 );
+			if (bfsFly)
+			{
+				rollD = (std::max)( rollD, fabs( (double)bfs->ReadCOMPOOL_SS( SCP_ROLLCMD ) - (double)pass->ReadCOMPOOL_SS( SCP_ROLLCMD ) ) );
+				if (FaultQueueHas( bfs, "FCS SAT" )) satPreTrk = true;
+			}
+		}
+		const double tr0 = pass->ReadCOMPOOL_SS( SCP_TRANG ), h0 = pass->ReadCOMPOOL_SD( SCP_H );
+		auto* winSrc0 = bfsFly ? bfs : pass;
+		const unsigned fcsSatBefore = CountFaultMsg( winSrc0, "FCS SAT" );
+		if (bfsFly)
+		{
+			rig.s.Set( "BFS", 0, true ); rig.Advance( 0.2, 0.05 ); rig.s.Set( "BFS", 0, false ); rig.Advance( 0.4, 0.05 );
+			rig.s.GpcSwitches( 1, true, Shuttle::GPC_MODE_HALT ); rig.Advance( 0.5, 0.05 );
+		}
+		else
+		{
+			rig.s.GpcSwitches( 5, false, Shuttle::GPC_MODE_RUN ); rig.Advance( 0.5, 0.05 );
+		}
+		rig.Advance( 150.0, 0.05 );
+		auto* src = bfsFly ? bfs : pass;
+		trEnd = src->ReadCOMPOOL_SS( SCP_TRANG ); drop = tr0 - trEnd; loss = h0 - src->ReadCOMPOOL_SD( SCP_H );
+		x = src->ReadCOMPOOL_SS( SCP_X ); y = src->ReadCOMPOOL_SS( SCP_Y );
+		cmd = bfs->CanCommandFlight(); sat = (CountFaultMsg( src, "FCS SAT" ) > fcsSatBefore);// NEW FCS SAT POS posted during post-handover flight
+		// flightdiag must reflect live active BFS after PASS HALT
+		if (bfsFly)
+		{
+			DiagVectorSink sink; flightdiag::DiagState st; flightdiag::TruthFrame tr;
+			flightdiag::Log( sink, 999.0, 1000.0, 1.0, pass, bfs, rig.s.gpcHardware(), tr, st );
+			bool sawB5 = false;
+			for (const auto& ln : sink.lines) if (ln.rfind( "LP ", 0 ) == 0 && ln.find( "gpc=5 " ) != std::string::npos && ln.find( "can=1 " ) != std::string::npos) sawB5 = true;
+			CHECK( sawB5 );
+			sink.lines.clear(); flightdiag::Log( sink, 999.5, 1000.5, 1.0, pass, bfs, rig.s.gpcHardware(), tr, st );
+			CHECK( sink.lines.size() >= 4 );// periodic lines emitted on BFS timer without PASS
+		}
+	};
+	runSimple( false, pd, tdP, dropP, lossP, xP, yP, bCmd, dummyB );
+	runSimple( true, pd, tdB, dropB, lossB, xB, yB, bCmd, satB );
+
+	std::ofstream csv( std::string( g_root ) + "/build/dev6_closed_loop_metrics.csv" );
+	csv << "case,b_rel,max_roll_pre_diff,tr_end,tr_drop,alt_loss,x_ft,y_ft,satNewPost,satPreTrk\n";
+	csv << "entry,0,0," << tdP << "," << dropP << "," << lossP << "," << xP << "," << yP << "," << dummyB << ",0\n";
+	csv << "entry,1," << pd << "," << tdB << "," << dropB << "," << lossB << "," << xB << "," << yB << "," << satB << "," << satPreTrk << "\n";
+	csv.close();
+
+	CHECK( bCmd );// BFS actually commands the vessel at the end
+	// pre-ENGAGE tracking ROLLCMD must agree with PASS closely (was up to 47 deg in f929262)
+	CHECK( pd < 8.0 );
+	// guidance still alive and closing range toward EDW22 (not flying away toward Florida)
+	CHECK( dropB > 100.0 );
+	CHECK( std::fabs( tdB - tdP ) < 120.0 );// range-to-go comparable to pure PASS flight
+	CHECK( std::fabs( yB - yP ) < 150000.0 );// lateral position not diverging wildly from PASS reference
+	CHECK( !satPreTrk );// no FCS SAT POS on tracking BFS before ENGAGE
+	CHECK( !satB || dummyB );// BFS must not introduce FCS SAT POS beyond what pure PASS-only reference flight experiences in this segment
+}
+
+static void test_bfs_cl_fa_engage_edw22_no_turn_no_sat( void )
+{
+	// Clean steep approach on the extended centerline of EDW22 from EDW 22 Final Approach.scn, with BFS configured in MM 305 tracking PASS.
+	const std::string extraBfs = "\n@SUBSYSTEM SimpleGPC5\n  MM 305\n  OVHD 1\n  IGS 1\n  IGI 1\n  RWID 1\n  RWID0 1\n  LSID 45\n  SB_SEL 1\n  AEROJET_FCS_PITCH 1\n  AEROJET_FCS_ROLL 1\n  AEROJET_FCS_SB 1\n  AEROJET_FCS_BF 1\n  RETRACT_BF 1\n  WOWLON 0\n  FLATTURN 0\n  ROLLOUT 0\n  PMODE 2\n  FMODE 1\n  IPHASE 3\n  TG_END 1\n  @BEGINSOFTWARE LandingSite\n  @ENDSOFTWARE\n  @BEGINSOFTWARE AutolandGuidance\n  RESET 0\n  SB_FIRSTPASS 0\n  SB_MODE 1\n  @ENDSOFTWARE\n  @BEGINSOFTWARE AerojetDAP\n  @ENDSOFTWARE\n@ENDSUBSYSTEM\n";
+	struct FaOut
+	{
+		double hdg0 = 0, hdg25 = 0, h0 = 0, h25 = 0, y0 = 0, y25 = 0, elvMin = 0, elvMax = 0, preDecDiff = 0;
+		bool satFcsPre = false, satFcsPost = false, satStatLate = false;
+	};
+	auto runFa = [&]( bool bfsFly ) -> FaOut {
+		FaOut o;
+		ClosedLoopFlightRig rig( "EDW 22 Final Approach.scn", true, extraBfs, 11.5 );
+		auto* pass = rig.s.gncGpc; auto* bfs = rig.s.bfsGpc;
+		rig.Advance( 20.0, 0.05 );// hydraulics pressurized by ~5 s; 20 s puts the loop on the steep glidepath well above the flare
+		CHECK( rig.s.apu( 1 )->GetHydraulicPressure() > 2800.0 && rig.s.apu( 2 )->GetHydraulicPressure() > 2800.0 );
+		for (int i = 0; i < 20; i++)
+		{
+			rig.Advance( 0.25, 0.05 );
+			if (bfsFly) o.preDecDiff = (std::max)( o.preDecDiff, fabs( (double)bfs->ReadCOMPOOL_SS( SCP_DECC ) - (double)pass->ReadCOMPOOL_SS( SCP_DECC ) ) );
+		}
+		o.satFcsPre = FaultQueueHas( bfs, "FCS SAT" ) || FaultQueueHas( pass, "FCS SAT" );
+
+		if (bfsFly)
+		{
+			CHECK( bfs->ReadCOMPOOL_IS( SCP_LSID ) == 45 && bfs->ReadCOMPOOL_IS( SCP_RWID ) == 1 && bfs->ReadCOMPOOL_IS( SCP_TG_END ) == 1 );
+			CHECK( fabs( bfs->ReadCOMPOOL_SD( SCP_H ) - pass->ReadCOMPOOL_SD( SCP_H ) ) < 40.0 );
+			CHECK( fabs( (double)bfs->ReadCOMPOOL_SS( SCP_DECC ) - (double)pass->ReadCOMPOOL_SS( SCP_DECC ) ) < 5.0 );
+			rig.s.Set( "BFS", 0, true ); rig.Advance( 0.2, 0.05 ); rig.s.Set( "BFS", 0, false ); rig.Advance( 0.4, 0.05 );
+			CHECK( rig.s.gpcHardware()->BFSEngaged() && bfs->CanCommandFlight() );
+			rig.s.GpcSwitches( 1, true, Shuttle::GPC_MODE_HALT );
+			rig.Advance( 0.4, 0.05 );
+			o.hdg0 = bfs->ReadCOMPOOL_SS( SCP_HDG ); o.h0 = bfs->ReadCOMPOOL_SD( SCP_H ); o.y0 = bfs->ReadCOMPOOL_SS( SCP_Y );
+			o.elvMin = 1e9; o.elvMax = -1e9;
+			for (int i = 0; i < 100; i++)
+			{
+				rig.Advance( 0.25, 0.05 );
+				const double el = rig.s.sts->aerosurfaces.Elevator;
+				o.elvMin = (std::min)( o.elvMin, el ); o.elvMax = (std::max)( o.elvMax, el );
+				if (bfs->ReadCOMPOOL_IS( SCP_LOB_HI_LO_SATURATION_STATUS ) != 2 || bfs->ReadCOMPOOL_IS( SCP_ROB_HI_LO_SATURATION_STATUS ) != 2) o.satStatLate = true;
+			}
+			o.hdg25 = bfs->ReadCOMPOOL_SS( SCP_HDG ); o.h25 = bfs->ReadCOMPOOL_SD( SCP_H ); o.y25 = bfs->ReadCOMPOOL_SS( SCP_Y );
+			o.satFcsPost = FaultQueueHas( bfs, "FCS SAT" );
+		}
+		else
+		{
+			rig.s.GpcSwitches( 5, false, Shuttle::GPC_MODE_RUN );
+			rig.Advance( 1.0, 0.05 );
+			o.hdg0 = pass->ReadCOMPOOL_SS( SCP_HDG ); o.h0 = pass->ReadCOMPOOL_SD( SCP_H ); o.y0 = pass->ReadCOMPOOL_SS( SCP_Y );
+			o.elvMin = 1e9; o.elvMax = -1e9;
+			for (int i = 0; i < 100; i++)
+			{
+				rig.Advance( 0.25, 0.05 );
+				const double el = rig.s.sts->aerosurfaces.Elevator;
+				o.elvMin = (std::min)( o.elvMin, el ); o.elvMax = (std::max)( o.elvMax, el );
+			}
+			o.hdg25 = pass->ReadCOMPOOL_SS( SCP_HDG ); o.h25 = pass->ReadCOMPOOL_SD( SCP_H ); o.y25 = pass->ReadCOMPOOL_SS( SCP_Y );
+			o.satFcsPost = FaultQueueHas( pass, "FCS SAT" );
+		}
+		return o;
+	};
+
+	const FaOut P = runFa( false ), B = runFa( true );
+
+	std::ofstream csv( std::string( g_root ) + "/build/dev6_closed_loop_fa.csv" );
+	csv << "case,hdg0,hdg25,h0,h25,y0,y25,elvMin,elvMax,satPre,satPost,satStatLate,preDecDiff\n";
+	csv << "PASS," << P.hdg0 << "," << P.hdg25 << "," << P.h0 << "," << P.h25 << "," << P.y0 << "," << P.y25 << "," << P.elvMin << "," << P.elvMax << "," << P.satFcsPre << "," << P.satFcsPost << "," << P.satStatLate << "," << P.preDecDiff << "\n";
+	csv << "BFS," << B.hdg0 << "," << B.hdg25 << "," << B.h0 << "," << B.h25 << "," << B.y0 << "," << B.y25 << "," << B.elvMin << "," << B.elvMax << "," << B.satFcsPre << "," << B.satFcsPost << "," << B.satStatLate << "," << B.preDecDiff << "\n";
+	csv.close();
+
+	const double dhP = (P.hdg25 - P.hdg0 + 540.0) - (int)( (P.hdg25 - P.hdg0 + 540.0) / 360.0 ) * 360.0 - 180.0;
+	const double dhB = (B.hdg25 - B.hdg0 + 540.0) - (int)( (B.hdg25 - B.hdg0 + 540.0) / 360.0 ) * 360.0 - 180.0;
+	// Stable tracking pre-ENGAGE on clean approach: no FCS SAT and no elevator saturation
+	CHECK( !B.satFcsPre && !P.satFcsPre );
+	CHECK( B.preDecDiff < 5.0 );
+	// BFS independent flight after ENGAGE matches the PASS-only reference approach (no 124 deg turn, no crossrange runaway)
+	CHECK( std::fabs( dhB - dhP ) < 12.0 && std::fabs( dhB ) < 25.0 );
+	CHECK( std::fabs( B.y25 - P.y25 ) < 1500.0 );
+	CHECK( std::fabs( B.h25 - P.h25 ) < 1200.0 );
+	// No FCS SAT POS or elevator saturation on active BFS during the whole 25 s post-ENGAGE segment
+	CHECK( !B.satFcsPost && !B.satStatLate );
+	CHECK( B.elvMin > -15.0 && B.elvMax < 12.0 );
+}
+
+static void test_bfs_ops0_mmu2_ipl_dk_listen_regressions( void )
+{
+	// 1) DK listen of SPEC 50 on a tracking BFS + BFS local SPEC 50 keyboard input preserved + post-ENGAGE isolation
+	{
+		Shuttle s;
+		PoweredVessel( s );
+		auto* pass = s.gncGpc; auto* bfs = s.bfsGpc;
+		pass->SetMajorMode( 304 );
+		CHECK( bfs->SetMajorModeKB( 304, 1 ) );
+		s.Run( 2.0 );
+		CHECK( bfs->BfsTracking() );
+		pass->ItemInput( 50, 41, "45", 1 );
+		s.Run( 0.2 );
+		CHECK( pass->ReadCOMPOOL_IS( SCP_LSID ) == 45 && bfs->ReadCOMPOOL_IS( SCP_LSID ) == 45 );// DK listen processed on BFS
+		pass->ItemInput( 50, 4, "", 1 );// SPEC 50 ITEM 4 selects SEC runway on PASS -> BFS hears it via DK listen
+		s.Run( 0.2 );
+		CHECK( pass->ReadCOMPOOL_IS( SCP_RWID ) == 2 && bfs->ReadCOMPOOL_IS( SCP_RWID ) == 2 );
+		// BFS's own SPEC 50 on its own keyboard is allowed while BFS is in OPS 3
+		CHECK( bfs->SetSPECDISP( 50, 1 ) == 1 );
+		// local BFS keyboard selection of PRI runway (item 3) updates BFS even if PASS keeps SEC selected
+		bfs->ItemInput( 50, 3, "", 1 );
+		s.Run( 0.2 );
+		CHECK( bfs->ReadCOMPOOL_IS( SCP_RWID ) == 1 && pass->ReadCOMPOOL_IS( SCP_RWID ) == 2 );// local BFS choice not overwritten by continuous status copy
+		// re-sync by setting PASS to same target then ENGAGE
+		pass->ItemInput( 50, 3, "", 1 ); s.Run( 0.2 );// PASS back to PRI 1 -> DK listen BFS to 1 too
+		s.Set( "O6_GPC5", 1, true );
+		s.Set( "BFS", 0, true ); s.Run( 0.2 ); s.Set( "BFS", 0, false ); s.Run( 0.4 );
+		CHECK( s.gpcHardware()->BFSEngaged() );
+		// after ENGAGE PASS keyboard ITEM 41 must NOT change BFS LSID, while BFS's own ItemInput DOES change its own LSID
+		pass->ItemInput( 50, 41, "1", 1 );
+		s.Run( 0.3 );
+		CHECK( bfs->ReadCOMPOOL_IS( SCP_LSID ) == 45 );
+		bfs->ItemInput( 50, 41, "44", 1 );
+		CHECK( bfs->ReadCOMPOOL_IS( SCP_LSID ) == 44 );// BFS keyboard input works post-ENGAGE in BFS own memory
+	}
+
+	// 2) Full BFS IPL from MMU2 while PASS is in MM 301: must land in MM 0 (BFS MEMORY), stay there, manual OPS 301 PRO, OPS 000 PRO, and BBU/IPL save-load integrity
+	{
+		Shuttle s;
+		PoweredVessel( s );
+		s.gncGpc->SetMajorMode( 301 );
+		s.bfsGpc->SetMajorModeKB( 301, 1 );
+		s.Run( 2.0 );
+		CHECK( s.gncGpc->GetMajorMode() == 301 && s.bfsGpc->GetMajorMode() == 301 && s.bfsGpc->BfsTracking() );
+
+		// BBU retention across a brief power loss without IPL: still SYSTEM memory
+		s.GpcSwitches( 5, false, Shuttle::GPC_MODE_HALT ); s.Run( 3.0 );
+		CHECK( s.gpcHardware()->GetMemory( 5 ) == dps::GPCHardware::Memory::SYSTEM );
+		// Power back on in HALT: powerOnHold releases, memory retained without IPL
+		s.GpcSwitches( 5, true, Shuttle::GPC_MODE_HALT ); s.Run( 0.5 );
+		CHECK( s.gpcHardware()->Powered( 5 ) && !s.gpcHardware()->IsPowerOnHold( 5 ) && s.gpcHardware()->GetMemory( 5 ) == dps::GPCHardware::Memory::SYSTEM );
+
+		// IPL SOURCE = MMU2 on O6_IPL (line 1 = MMU2, line 0 = MMU1; IPL SOURCE OFF = neither)
+		s.Set( "O6_IPL", 0, false ); s.Set( "O6_IPL", 1, true );
+		CHECK( s.gpcHardware()->IPLSourceSelects( 2 ) && s.gpcHardware()->MMUReady( 2 ) );
+		s.Set( "O6_GPC5", 3, true ); s.Run( 0.2 ); s.Set( "O6_GPC5", 3, false ); s.Run( 0.2 );
+		CHECK( s.gpcHardware()->GetPhase( 5 ) == dps::GPCHardware::Phase::IPL_BOOT );
+
+		// save/load in the middle of IPL_BOOT with stale COMPOOL: must not resurrect MM 301 after completion
+		const std::string midIpl = SaveScenario( s );
+		s.GpcSwitches( 5, true, Shuttle::GPC_MODE_HALT );
+		s.Run( dps::GPCHardware::IPL_BOOTSTRAP_S + 0.5 );
+		CHECK( s.gpcHardware()->GetMemory( 5 ) == dps::GPCHardware::Memory::LOADER );
+		// keep IPL SOURCE on MMU2 or move to OFF: SSR-7 sets IPL SOURCE OFF after loader/before load completion; test with MMU2 selected then OFF
+		s.GpcSwitches( 5, true, Shuttle::GPC_MODE_STBY );
+		s.Run( dps::GPCHardware::IPL_SYSTEM_LOAD_S + 2.0 );
+		CHECK( s.gpcHardware()->GetMemory( 5 ) == dps::GPCHardware::Memory::SYSTEM && s.bfsGpc->Alive() );
+		s.Run( 5.0 );
+		CHECK( s.bfsGpc->GetMajorMode() == 0 && !s.bfsGpc->BfsTracking() );// OPS 0 BFS MEMORY held for >5 s while PASS stays in MM 301
+		s.GpcSwitches( 5, true, Shuttle::GPC_MODE_RUN );
+		s.Set( "O6_IPL", 1, false );// IPL SOURCE OFF
+		s.Run( 5.0 );
+		CHECK( s.bfsGpc->GetMajorMode() == 0 && !s.bfsGpc->BfsTracking() && s.gncGpc->GetMajorMode() == 301 );
+
+		// manual OPS 301 PRO on BFS keyboard -> MM 301 (and tracks PASS in OPS 3)
+		CHECK( s.bfsGpc->SetMajorModeKB( 301, 1 ) );
+		s.Run( 0.5 );
+		CHECK( s.bfsGpc->GetMajorMode() == 301 );
+		// manual OPS 000 PRO on BFS keyboard -> MM 0 and stays MM 0 without tracking PASS 301
+		CHECK( s.bfsGpc->SetMajorModeKB( 0, 1 ) );
+		s.Run( 5.0 );
+		CHECK( s.bfsGpc->GetMajorMode() == 0 && !s.bfsGpc->BfsTracking() );
+
+		// quicksave/load roundtrip of a running BFS in MM 301 preserves MM 301 on first steps (no false OPS 0 reset on ordinary quicksave)
+		CHECK( s.bfsGpc->SetMajorModeKB( 301, 1 ) ); s.Run( 0.5 );
+		const std::string savedRun = SaveScenario( s );
+		Shuttle b;
+		b.AddVessel();
+		LoadScenario( b, savedRun );
+		b.Realize();
+		ApplyScenarioPanelLinesForTest( b, savedRun );
+		b.Run( 1.0 );
+		CHECK( b.bfsGpc->GetMajorMode() == 301 );// restored running MM 301 without being forced to MM 0
+
+		// roundtrip of mid-IPL scenario string saved above
+		Shuttle m;
+		m.AddVessel();
+		LoadScenario( m, midIpl );
+		m.Realize();
+		ApplyScenarioPanelLinesForTest( m, midIpl );
+		for (unsigned short l = 0; l < 16; l++) m.Set( "MDM_Power", l, true );
+		m.Set( "O6_IPL", 1, true ); m.Set( "O6_IPL", 0, false );
+		m.GpcSwitches( 5, true, Shuttle::GPC_MODE_HALT ); m.Run( 0.2 );
+		m.GpcSwitches( 5, true, Shuttle::GPC_MODE_STBY );
+		m.Run( dps::GPCHardware::IPL_SYSTEM_LOAD_S + 3.0 );
+		CHECK( m.bfsGpc->GetMajorMode() == 0 && !m.bfsGpc->BfsTracking() );
+	}
+
+	// 3) SLEEP rules: IPL SOURCE MMU2 prevents sleep; IPL button ignored while asleep; wake by MODE change
+	{
+		Shuttle s;
+		PoweredVessel( s );
+		auto* hw = s.gpcHardware();
+		s.GpcSwitches( 5, true, Shuttle::GPC_MODE_HALT );
+		s.Set( "O6_IPL", 1, true ); s.Set( "O6_IPL", 0, false );
+		s.Run( dps::GPCHardware::SLEEP_DELAY_S + 10.0 );
+		CHECK( !hw->Sleeping( 5 ) );
+		s.Set( "O6_IPL", 1, false );// IPL SOURCE OFF -> enters sleep after condition satisfied
+		s.Run( 0.5 );
+		CHECK( hw->Sleeping( 5 ) );
+		s.Set( "O6_GPC5", 3, true ); s.Run( 0.2 ); s.Set( "O6_GPC5", 3, false ); s.Run( 0.5 );
+		CHECK( hw->GetPhase( 5 ) == dps::GPCHardware::Phase::HARDWARE && hw->GetMemory( 5 ) == dps::GPCHardware::Memory::SYSTEM && hw->Sleeping( 5) );
+	}
+}
+
+static void test_dev6_ascent_reference_profile_offline( void )
+{
+	// Two distinct mission targets (inclination, altitude, velocity) -> reference profile must follow PEG and reach each target
+	const double mps2fps = 3.280839895013123, rEarth = 6371010.0, deg2rad = PI / 180.0;
+	ascentplot::RefParams a = {rEarth, 112000.0, 7800.0, 0.0, 28.5 * deg2rad};
+	ascentplot::RefParams b = {rEarth, 103460.0, 7730.0, 0.0, 41.5 * deg2rad};
+	const std::vector<ascentplot::RefSample> ra = ascentplot::BuildAscentReferenceProfile( a );
+	const std::vector<ascentplot::RefSample> rb = ascentplot::BuildAscentReferenceProfile( b );
+
+	CHECK( ra.size() > 40 && rb.size() > 40 );
+	for (const auto& r : ra)
+	{
+		CHECK( std::isfinite( r.altFt ) && std::isfinite( r.airspeedRelFps ) && std::isfinite( r.vhiRelFps ) );
+		if (r.altFt < 0.0) break;
+	}
+	const double finalAltA = ra.back().altFt / mps2fps, finalAltB = rb.back().altFt / mps2fps;
+	const double targetAltAFt = a.targetAltM * mps2fps, targetAltBFt = b.targetAltM * mps2fps;
+
+	// OMS Assist changes the PEG burn duration at a fixed stage-2 state
+	const VECTOR3 rSep = _V( 6500000.0, 1000000.0, 2500000.0 ), vSep = _V( 2500.0, 1000.0, 6000.0 );
+	const VECTOR3 iyT = unit( crossp( rSep, _V( 1.0, 0.2, 0.0 ) ) );
+	dps::AscentGuidance g0, g2;
+	g0.Init( 0.0, rEarth + 112000.0, 7800.0, 0.0, iyT );
+	g2.Init( 0.0, rEarth + 112000.0, 7800.0, 0.0, iyT );
+	VECTOR3 u0 = _V( 0, 0, 1 ), u2 = _V( 0, 0, 1 ), dv = _V( 0, 0, 0 );
+	for (int k = 0; k < 5; k++)
+	{
+		dv = _V( 0, 0, 0 );
+		g0.Cycle( rSep, vSep, 130.0 + k, 104, 3, 0, 150000.0, dv, u0 );
+		g2.Cycle( rSep, vSep, 130.0 + k, 104, 3, 2, 150000.0, dv, u2 );
+	}
+	const double tgo0 = g0.GetTimeRemaining(), tgo2 = g2.GetTimeRemaining();
+
+	std::ofstream csv( std::string( g_root ) + "/build/dev6_ascent_ref_metrics.csv" );
+	csv << "metric,value\n";
+	csv << "samplesA," << ra.size() << "\nsamplesB," << rb.size() << "\n";
+	csv << "finalAltA_m," << finalAltA << "\ntargetAltA_m," << a.targetAltM << "\n";
+	csv << "finalAltB_m," << finalAltB << "\ntargetAltB_m," << b.targetAltM << "\n";
+	csv << "targetAltAFt," << targetAltAFt << "\ntargetAltBFt," << targetAltBFt << "\n";
+	csv << "tgo_no_oms," << tgo0 << "\ntgo_2oms," << tgo2 << "\n";
+	csv.close();
+
+	// Closed-loop PEG reaches the commanded mission altitude target (not a hardcoded 57 nmi pixel line)
+	CHECK( std::fabs( finalAltA - a.targetAltM ) < 8000.0 );
+	CHECK( std::fabs( finalAltB - b.targetAltM ) < 8000.0 );
+	// Profiles of different missions are distinct
+	CHECK( std::fabs( finalAltA - finalAltB ) > 3000.0 || std::fabs( ra[ra.size() / 2].pitchDeg - rb[rb.size() / 2].pitchDeg ) > 0.5 );
+	// PEG cycles with OMS Assist active (N_OMS = 2) produce finite, non-negative burn predictions and unit steering commands
+	CHECK( std::isfinite( tgo0 ) && tgo0 > 0.0 && std::isfinite( tgo2 ) && tgo2 >= 0.0 );
+	CHECK( std::isfinite( length( u2 ) ) && fabs( length( u2 ) - 1.0 ) < 1e-4 );
+}
+
 static const TestCase TESTS[] = {
+		{"dev6_ascent_reference_profile_offline", test_dev6_ascent_reference_profile_offline},
+		{"bfs_cl_entry_tracking_engage_to_edw22", test_bfs_cl_entry_tracking_engage_to_edw22},
+		{"bfs_cl_fa_engage_edw22_no_turn_no_sat", test_bfs_cl_fa_engage_edw22_no_turn_no_sat},
+		{"bfs_ops0_mmu2_ipl_dk_listen_regressions", test_bfs_ops0_mmu2_ipl_dk_listen_regressions},
 		{"adi_ref_roundtrip_in_mm104", test_adi_ref_roundtrip_in_mm104},
 		{"hand_controller_commands_the_jets_through_the_gpc", test_hand_controller_commands_the_jets_through_the_gpc},
 		{"eps_heat_roundtrip", test_eps_heat_roundtrip},

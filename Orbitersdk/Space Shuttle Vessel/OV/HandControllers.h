@@ -58,6 +58,12 @@ public:
 		RMS_RATE_HOLD,// RHC RATE HOLD pushbutton
 		RMS_RATE_TOGGLE,// RHC RATE switch (toggles between vernier and coarse)
 		RMS_CONTROL_TOGGLE,// toggles the control of the RMS with the hand controllers
+		// user-assignable button commands for the kneeboard position adjustment mode (never passed to the vehicle while the mode is active)
+		FDF_ADJUST,// enters adjustment mode / saves and exits
+		FDF_LEFT, FDF_RIGHT,// move along station x (left / right)
+		FDF_UP, FDF_DOWN,// move along station y (up / down)
+		FDF_NEAR, FDF_FAR,// move along station normal (closer to the reader / farther away)
+		FDF_TILT_UP, FDF_TILT_DOWN,// tilt the reading position (+/-5 deg)
 		INPUT_COUNT
 	};
 

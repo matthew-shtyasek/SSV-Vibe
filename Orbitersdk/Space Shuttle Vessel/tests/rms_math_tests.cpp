@@ -38,6 +38,7 @@ static char g_debugstring[1024];
 #include "../OV/RelNavFilter.h"
 #include "../OV/ParameterValues.h"
 #include "../OV/SettingsModel.h"
+#include "../OV/dps/Software/GNC/AscentTrajPlot.h"
 #include "../OV/FreeMoveMath.h"
 #include "../OV/LightingMath.h"
 #include "../OV/CabinLightingData.h"
@@ -6708,6 +6709,114 @@ static void test_hyd_circ_pump_and_accum_gpc( void )
 
 
 
+static void test_dev6_bfs_mm_and_kneeboard_rules( void )
+{
+	// OPS 0 never tracks PASS and an explicit restart OPS 0 wins over PASS MM 301
+	auto d = bfsclk::DecideBfsMm( 301, 0, true, -1, false, 301, true, 4, true );
+	CHECK( d.targetMM == 0u && !d.tracking );
+	d = bfsclk::DecideBfsMm( 0, static_cast<unsigned int>(-1), false, -1, false, 301, true, 4, true );
+	CHECK( d.targetMM == 0u && !d.tracking );
+	// manual OPS 301 PRO on BFS enters OPS 3 and tracks PASS 301 without manual hold
+	d = bfsclk::DecideBfsMm( 0, 301, true, 301, false, 301, true, 4, true );
+	CHECK( d.targetMM == 301u && d.tracking && d.manualMM == -1 );
+	// manual OPS 000 PRO holds BFS in OPS 0 even when PASS is in 301; not released automatically
+	d = bfsclk::DecideBfsMm( 301, 0, true, 0, false, 301, true, 4, true );
+	CHECK( d.targetMM == 0u && !d.tracking && d.manualMM == 0 );
+	d = bfsclk::DecideBfsMm( 0, static_cast<unsigned int>(-1), false, d.manualMM, false, 301, true, 4, true );
+	CHECK( d.targetMM == 0u && !d.tracking && d.manualMM == 0 );
+	// manual hold in a different OPS group waits standalone until PASS joins that OPS group
+	d = bfsclk::DecideBfsMm( 301, 101, true, 101, false, 301, true, 4, true );
+	CHECK( d.targetMM == 101u && !d.tracking && d.manualMM == 101 );
+	// engaged BFS ignores PASS MM and never tracks; pending BFS MM still applies
+	d = bfsclk::DecideBfsMm( 304, static_cast<unsigned int>(-1), false, -1, true, 101, true, 4, true );
+	CHECK( d.targetMM == 304u && !d.tracking );
+	d = bfsclk::DecideBfsMm( 304, 305, true, -1, true, 101, true, 4, true );
+	CHECK( d.targetMM == 305u && !d.tracking );
+	// fewer than two healthy strings -> standalone
+	d = bfsclk::DecideBfsMm( 304, static_cast<unsigned int>(-1), false, -1, false, 304, true, 1, true );
+	CHECK( d.targetMM == 304u && !d.tracking );
+
+	// Kneeboard: Ctrl+Alt+1..8 never produces an adjustment command (nor toggles)
+	for (unsigned k = OAPI_KEY_1; k <= OAPI_KEY_8; k++)
+	{
+		CHECK( fdfbook::MapAdjustKey( k, 5u, 0, false ) == fdfbook::AdjustKeyCmd::None );
+		CHECK( fdfbook::MapAdjustKey( k, 5u, 0, true ) == fdfbook::AdjustKeyCmd::None );
+	}
+	CHECK( fdfbook::MapAdjustKey( OAPI_KEY_K, 3u, 0, false ) == fdfbook::AdjustKeyCmd::Toggle );// Ctrl+Shift+K
+	CHECK( fdfbook::MapAdjustKey( OAPI_KEY_K, 3u, 0, true ) == fdfbook::AdjustKeyCmd::Toggle );// repeated press saves
+	CHECK( fdfbook::MapAdjustKey( OAPI_KEY_K, 5u, 0, false ) == fdfbook::AdjustKeyCmd::None );// Ctrl+Alt+K not the combo
+	CHECK( fdfbook::MapAdjustKey( OAPI_KEY_ESCAPE, 0u, 0, true ) == fdfbook::AdjustKeyCmd::Cancel );
+	CHECK( fdfbook::MapAdjustKey( OAPI_KEY_LEFT, 0u, 0, true ) == fdfbook::AdjustKeyCmd::MoveLeft );
+
+	// session preview, save and exact cancel; limits and per-station independence
+	fdfbook::ReaderAdjustment savedCdr = {0.02, -0.03, 0.01, 0.1}, savedPlt = {-0.04, 0.0, 0.0, -0.05};
+	fdfbook::ReaderAdjustSession sess;
+	CHECK( sess.Begin( 0, 4, savedCdr ) );
+	fdfbook::AdjustMove mv;
+	CHECK( fdfbook::KeyCmdToMove( fdfbook::AdjustKeyCmd::MoveLeft, mv ) && mv == fdfbook::AdjustMove::ADJ_LEFT );
+	for (int i = 0; i < 3; i++) CHECK( fdfbook::ApplyAdjustMove( sess.draft, fdfbook::AdjustMove::ADJ_LEFT ) );
+	CHECK( fabs( sess.draft.x - (savedCdr.x - 0.06) ) < 1e-12 && savedCdr.x == 0.02 );// saved value untouched by preview
+	fdfbook::ReaderAdjustment out = savedCdr;
+	CHECK( sess.Finish( out, false ) && out.x == savedCdr.x && out.tilt == savedCdr.tilt && !sess.active );
+	// tilt step and limits
+	CHECK( sess.Begin( 0, 4, savedCdr ) );
+	for (int i = 0; i < 30; i++) fdfbook::ApplyAdjustMove( sess.draft, fdfbook::AdjustMove::ADJ_TILT_UP );
+	CHECK( sess.draft.tilt <= fdfbook::ADJUST_TILT_LIMIT_RAD + 1e-12 );
+	for (int i = 0; i < 30; i++) fdfbook::ApplyAdjustMove( sess.draft, fdfbook::AdjustMove::ADJ_RIGHT );
+	CHECK( sess.draft.x <= 0.08 + 1e-12 );
+	sess.Finish( out, true );
+	CHECK( fabs( out.x - 0.08 ) < 1e-12 && savedPlt.x == -0.04 );// other station untouched
+
+	// auto-repeat of held user-assigned THC commands: immediate edge, delay, then periodic
+	CHECK( sess.Begin( 0, 4, savedCdr ) );
+	bool held[fdfbook::ADJUST_MOVE_COUNT] = {};
+	held[0] = true;
+	unsigned fire = sess.PollHeld( held, 0.016 );
+	CHECK( fire == 1u );
+	CHECK( sess.PollHeld( held, 0.05 ) == 0u );
+	unsigned firedAfterDelay = 0;
+	for (int i = 0; i < 10; i++) firedAfterDelay |= sess.PollHeld( held, 0.05 );
+	CHECK( firedAfterDelay == 1u );
+	bool noneHeld[fdfbook::ADJUST_MOVE_COUNT] = {};
+	CHECK( sess.PollHeld( noneHeld, 0.05 ) == 0u );
+	sess.Reset();
+}
+
+static void test_dev6_ascent_traj_plot_math( void )
+{
+	std::vector<ascentplot::RefSample> ref;
+	for (int i = 0; i <= 40; i++)
+	{
+		const double f = i / 40.0;
+		ref.push_back( {f * 24000.0, f * 23200.0, f * 25500.0, 350000.0 * f * (1.2 - 0.2 * f), 70.0 - 50.0 * f} );
+	}
+	for (int page = 1; page <= 2; page++)
+	{
+		const ascentplot::Scale sc = ascentplot::MakeScaleFromReference( ref, page == 1, 100.0, 496.0, 56.0, 324.0 );
+		for (const auto& r : ref)
+		{
+			const double v = (page == 1) ? r.airspeedRelFps : r.vhiRelFps;
+			CHECK( sc.ToX( v ) >= 99.99 && sc.ToX( v ) <= 496.01 );
+			CHECK( sc.ToY( r.altFt ) >= 55.99 && sc.ToY( r.altFt ) <= 324.01 );
+			// vehicle symbol and reference polyline share the exact same mapping (nominal state lies on the line)
+			CHECK( sc.SymbolX( v ) == sc.ToX( v ) && sc.SymbolY( r.altFt ) == sc.ToY( r.altFt ) );
+		}
+	}
+	// Vr bar: CO cutoff marker and symbol coincide exactly when inertial velocity equals TgtSpd
+	for (double tgtSpd : {24800.0, 26100.0, 27000.0})
+	{
+		const ascentplot::BarScale bs = ascentplot::MakeBarScale( tgtSpd, 100.0, 498.0 );
+		CHECK( bs.ToX( 26000.0 ) > bs.ToX( 25000.0 ) );
+		CHECK( bs.ToX( tgtSpd ) > 100.0 && bs.ToX( tgtSpd ) < 498.0 );
+		CHECK( bs.ToX( 25000.0 ) < bs.ToX( tgtSpd ) || tgtSpd <= 25000.0 );
+	}
+	// ballistic predictor sanity: positive vertical speed rises first then falls under gravity; forward speed non-negative
+	const auto pUp = ascentplot::Predict( 100000.0, 8000.0, 1500.0, 0.0, 0.0, 10.0, 1.4076e16, 20905586.0 );
+	CHECK( pUp.altFt > 100000.0 && pUp.vHorizFps > 0.0 );
+	const auto pFall = ascentplot::Predict( 100000.0, 8000.0, -100.0, 0.0, 0.0, 10.0, 1.4076e16, 20905586.0 );
+	CHECK( pFall.altFt < 100000.0 );
+}
+
 static const TestCase TESTS[] = {
 		{"plid_xo_is_checked", test_plid_xo_is_checked},
 		{"pdrs_scenario_lines", test_pdrs_scenario_lines},
@@ -6793,6 +6902,8 @@ static const TestCase TESTS[] = {
 		{"acc3_mdu_auto_port_and_talkback_uv", test_acc3_mdu_auto_port_and_talkback_uv},
 		{"acc3_bfs_rules_and_clock", test_acc3_bfs_rules_and_clock},
 		{"fdf_book_map_and_click_quads", test_fdf_book_map_and_click_quads},
+		{"dev6_bfs_mm_and_kneeboard_rules", test_dev6_bfs_mm_and_kneeboard_rules},
+		{"dev6_ascent_traj_plot_math", test_dev6_ascent_traj_plot_math},
 		{"eps_bus_that_sags_at_every_other_step_drops_the_load", test_eps_bus_that_sags_at_every_other_step_drops_the_load},
 };
 

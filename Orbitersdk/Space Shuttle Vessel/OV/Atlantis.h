@@ -335,6 +335,7 @@ const int RCS_R5R = 13;
 // ==========================================================
 
 namespace vc { class FdfBookRack; }
+namespace flightdiag { struct DiagState; }
 class Atlantis: public VESSEL4
 {
 	friend class ChecklistConnector;
@@ -698,6 +699,7 @@ class Atlantis: public VESSEL4
 
 		vc::MDU* mdus[11];
 		vc::FdfBookRack* pFdfBooks = NULL;// independent physical FDF documents in the VC
+		bool fdfAdjustBtnPrev = false;// previous step state of the FDF_ADJUST controller button
 
 		bool SERCstop;
 
@@ -1097,13 +1099,14 @@ class Atlantis: public VESSEL4
 		double navLogTime = -1.0e9;// [s] simulated time of the last NAV line
 		double rcsLogTime = -1.0e9;
 		unsigned int navLogMM = 0xFFFFFFFFu;// major mode of the last line MM
+		flightdiag::DiagState* flightDiag = NULL;// side-by-side PASS/BFS diagnostics state (allocated lazily when FlightDataLog is on)
 		double lastSinkRate = 0.0, lastGroundSpeed = 0.0, lastAirspeed = 0.0;// of the step before (the contact of the wheels takes them away)
 		bool touchedDown = false, rolloutEnded = false;
 		double lastWheelsOnTime = -1.0e9;// [s] simulation time of the last step with a wheel on the ground
 		static constexpr double GO_AROUND_AIR_TIME = 10.0;// [s] in the air after a touchdown: a go-around, not a bounce
 		void LogFlightData( double simt );
 		/** The runway that the entry software flies to: its name (blanks replaced by '_') and the position of the vehicle in the runway coordinates [ft] (x along the runway, y to the right, z down); only the entry, the approach and the landing set them */
-		void RunwayPosition( char* name, size_t size, double& x, double& y, double& z ) const;
+		void RunwayPosition( char* name, size_t size, double& x, double& y, double& z, dps::SimpleGPCSystem* src = NULL ) const;
 		void RunReportOnExit( void );
 		double rotLogTime = -1.0e9;// [s] simulated time of the last ROT line
 		VECTOR3 rotLogRates = {0.0, 0.0, 0.0};// [rad/s] angular rate of the last ROT line

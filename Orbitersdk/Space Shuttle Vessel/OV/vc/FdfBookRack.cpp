@@ -8,6 +8,8 @@
 #include "../Atlantis.h"
 #include "../Atlantis_vc_defs.h"
 #include "../ParameterValues.h"
+#include "../SSVOptions.h"
+#include "../SettingsModel.h"
 #include "../checklist/ChecklistController.h"
 #include "../../SSVSound.h"
 #include <cJSON.h>
@@ -402,7 +404,8 @@ namespace vc
 		}
 		Frame ReadingFrame(int station, Format format) const
 		{
-			const auto& r=readers[station]; const auto& f=r.frame; const auto& a=r.adjustment;
+			const auto& r=readers[station]; const auto& f=r.frame;
+			const auto& a=(adjust.active && adjust.station==station) ? adjust.draft : r.adjustment;
 			return Frame(f.center+f.right*a.x+f.up*a.y+f.normal*(a.z+(format==Format::Small?.045:r.largeOffset)), f.normal*std::cos(a.tilt)+f.up*std::sin(a.tilt), f.up*std::cos(a.tilt)-f.normal*std::sin(a.tilt));
 		}
 		bool ReaderClear(int station, Format format) const
@@ -1015,7 +1018,12 @@ namespace vc
 		}
 		void Step( double dt )
 		{
-			if (!initialized || !inCabin) return;
+			if (!initialized || !inCabin) { if (adjust.active) FinishAdjust( false ); return; }
+			if (adjust.active && (oapiCockpitMode() != COCKPIT_VIRTUAL || oapiCameraTarget() != sts->GetHandle() || CurrentReader() != adjust.station || state.ReadingBook( adjust.station ) != adjust.book))
+			{
+				FinishAdjust( false );
+				return;
+			}
 			if (pendingVisual && visual) { retry += dt; if (retry >= .25) { retry = 0; Refresh(); SyncAreas(); } }
 			VECTOR3 origin,direction;
 			if (CursorRay( origin,direction ) && !(GetAsyncKeyState( VK_RBUTTON ) & 0x8000))
@@ -1045,32 +1053,102 @@ namespace vc
 			if (lifted || movementFinished) { SyncAreas(); RefreshOutlines(); }
 			if (std::any_of( clipMotions.begin(),clipMotions.end(),[]( const ClipMotion& m ) { return m.time > 0; } )) RefreshClips( dt );
 		}
+		fdfbook::ReaderAdjustSession adjust;
+
+		/** Checks draft validity against limits, clearance and neighbours while previewing draft in ReadingFrame. */
+		bool DraftAllowed( const fdfbook::ReaderAdjustment& next )
+		{
+			const int st = adjust.station, bk = adjust.book;
+			if (st < 0 || bk < 0) return false;
+			const auto prevDraft = adjust.draft, prevSaved = readers[st].adjustment;
+			adjust.draft = next; readers[st].adjustment = next;
+			auto limCheck = next;
+			const bool ok = limCheck.Limit( fdfbook::ADJUST_TILT_LIMIT_RAD ) && ReaderClear( st, Format::Small ) && ReaderClear( st, Format::Large ) && ReaderAvailable( bk, st );
+			readers[st].adjustment = prevSaved; adjust.draft = prevDraft;
+			return ok;
+		}
+		bool ApplyDraftMove( fdfbook::AdjustMove move )
+		{
+			if (!adjust.active || adjust.book < 0) return false;
+			auto next = adjust.draft;
+			if (!fdfbook::ApplyAdjustMove( next, move ) || !DraftAllowed( next )) return false;
+			adjust.draft = next;
+			StartMotion( adjust.book ); Refresh(); SyncAreas();
+			return true;
+		}
+		void StartAdjust()
+		{
+			if (!initialized || !inCabin || Active() || oapiCockpitMode() != COCKPIT_VIRTUAL || oapiCameraTarget() != sts->GetHandle()) return;
+			const int station = CurrentReader(), book = state.ReadingBook( station );
+			if (station < 0 || book < 0 || !adjust.Begin( station, book, readers[station].adjustment )) return;
+			Sound( ClipSound );
+			char label[128];
+			sprintf_s( label, sizeof( label ), "Book adjust: THC commands move/tilt (%s saves, Esc cancels)", settings::FDF_ADJUST_KEYS[sts->GetOptions()->FdfAdjustKey()] );
+			oapiWriteLogV( "(SSV_OV) [INFO] %s", label );
+			Refresh(); SyncAreas();
+		}
+		void FinishAdjust( bool save )
+		{
+			if (!adjust.active) return;
+			const int st = adjust.station, bk = adjust.book;
+			auto& r = readers[st];
+			auto target = r.adjustment;
+			adjust.Finish( target, save );
+			if (save) { r.adjustment = target; StartMotion( bk ); }
+			Sound( save ? ClipSound : PageSound );
+			char label[64];
+			sprintf_s( label, sizeof( label ), save ? "Book position saved (%s)" : "Book position unchanged", r.id.c_str() );
+			oapiWriteLogV( "(SSV_OV) [INFO] %s", label );
+			Refresh(); SyncAreas();
+		}
+		bool IsAdjusting() const { return adjust.active; }
+		void ToggleAdjust() { if (adjust.active) FinishAdjust( true ); else StartAdjust(); }
+		void ControllerAdjust( unsigned int heldMask, double dt )
+		{
+			if (!adjust.active) return;
+			bool nowHeld[fdfbook::ADJUST_MOVE_COUNT] = {};
+			for (int i = 0; i < fdfbook::ADJUST_MOVE_COUNT; i++) nowHeld[i] = (heldMask & (1u << i)) != 0;
+			const unsigned int fire = adjust.PollHeld( nowHeld, (std::max)( 0.0, (std::min)( dt, 0.25 ) ) );
+			for (int i = 0; i < fdfbook::ADJUST_MOVE_COUNT; i++)
+				if (fire & (1u << i)) ApplyDraftMove( static_cast<fdfbook::AdjustMove>( i ) );
+		}
+
 		bool Key( DWORD key, bool down, char* stateKeys )
 		{
 			const bool latched=key<readingKeys.size() && readingKeys[key];
-			if(latched && !down) { readingKeys[key]=false;return true; }
-			if(!down || !initialized || !inCabin || oapiCockpitMode()!=COCKPIT_VIRTUAL || oapiCameraTarget()!=sts->GetHandle()) return false;
-			const unsigned mods=fdfbook::Modifiers(KEYMOD_CONTROL(stateKeys),KEYMOD_SHIFT(stateKeys),KEYMOD_ALT(stateKeys));
-			if(Active() && ((key==OAPI_KEY_ESCAPE && mods==0) || (key==OAPI_KEY_F && mods==3))) { readingKeys[key]=true;Sound(ClipSound);Cancel();return true; }
-			if(mods!=5 || Active()) return latched;
-			const int station=CurrentReader(),book=state.ReadingBook(station); if(book<0) return latched;
-			auto& r=readers[station]; const auto old=r.adjustment;
-			switch(key)
+			// while the adjustment mode is active swallow every buffered key (down and up) so nothing reaches MFDs, RCS, brakes or panel shortcuts
+			if (adjust.active)
 			{
-			case OAPI_KEY_K: readingKeys[key]=true;ToggleReading(book);return true;
-			case OAPI_KEY_1:r.adjustment.x-=.02;break;
-			case OAPI_KEY_2:r.adjustment.x+=.02;break;
-			case OAPI_KEY_3:r.adjustment.y-=.02;break;
-			case OAPI_KEY_4:r.adjustment.y+=.02;break;
-			case OAPI_KEY_5:r.adjustment.z+=.02;break;
-			case OAPI_KEY_6:r.adjustment.z-=.02;break;
-			case OAPI_KEY_7:r.adjustment.tilt+=5*RAD;break;
-			case OAPI_KEY_8:r.adjustment.tilt-=5*RAD;break;
-			default:return false;
+				if (latched && !down) { readingKeys[key]=false; return true; }
+				// keep draft live when station/camera is still valid; otherwise cancel safely
+				if (CurrentReader() != adjust.station || state.ReadingBook( adjust.station ) != adjust.book || oapiCockpitMode() != COCKPIT_VIRTUAL || oapiCameraTarget() != sts->GetHandle())
+				{
+					FinishAdjust( false );
+					if (key < readingKeys.size()) { if (down) readingKeys[key] = true; }
+					return true;
+				}
+				const unsigned modsNow=fdfbook::Modifiers(KEYMOD_CONTROL(stateKeys),KEYMOD_SHIFT(stateKeys),KEYMOD_ALT(stateKeys));
+				const auto cmd = fdfbook::MapAdjustKey( key, modsNow, sts->GetOptions()->FdfAdjustKey(), true );
+				if (key < readingKeys.size() && down) readingKeys[key] = true;
+				if (!down) return true;
+				if (cmd == fdfbook::AdjustKeyCmd::Toggle || cmd == fdfbook::AdjustKeyCmd::Save) FinishAdjust( true );
+				else if (cmd == fdfbook::AdjustKeyCmd::Cancel) FinishAdjust( false );
+				else { fdfbook::AdjustMove mv; if (fdfbook::KeyCmdToMove( cmd, mv )) ApplyDraftMove( mv ); }
+				return true;
 			}
-			readingKeys[key]=true;
-			if(!r.adjustment.Limit(20*RAD) || !ReaderClear(station,Format::Small) || !ReaderClear(station,Format::Large) || !ReaderAvailable(book,station)) {r.adjustment=old;return true;}
-			StartMotion(book);Refresh();SyncAreas();return true;
+			if(latched && !down) { readingKeys[key]=false;return true; }
+			if(!initialized || !inCabin || oapiCockpitMode()!=COCKPIT_VIRTUAL || oapiCameraTarget()!=sts->GetHandle()) return false;
+			const unsigned mods=fdfbook::Modifiers(KEYMOD_CONTROL(stateKeys),KEYMOD_SHIFT(stateKeys),KEYMOD_ALT(stateKeys));
+			// the configured single combination toggles the mode on; Ctrl+Alt+digits are not used anymore
+			if (key == fdfbook::AdjustToggleKey( sts->GetOptions()->FdfAdjustKey() ) && mods == fdfbook::AdjustToggleMods( sts->GetOptions()->FdfAdjustKey() ))
+			{
+				if (down) { readingKeys[key]=true; ToggleAdjust(); }
+				else if (key < readingKeys.size()) readingKeys[key]=false;
+				return true;
+			}
+			if(!down) return latched;
+			if(Active() && ((key==OAPI_KEY_ESCAPE && mods==0) || (key==OAPI_KEY_F && mods==3))) { readingKeys[key]=true;Sound(ClipSound);Cancel();return true; }
+			return false;
 		}
 		void VisualCreated( VISHANDLE vis ) { visual = vis; Refresh(); SyncAreas(); }
 		void VisualDestroyed( VISHANDLE vis )
@@ -1090,6 +1168,9 @@ namespace vc
 	void FdfBookRack::Step( double dt ) { impl->Step( dt ); }
 	bool FdfBookRack::OnVCMouseEvent( int id, int event, VECTOR3& point ) { return impl->Mouse( id,event,point ); }
 	bool FdfBookRack::OnKey( DWORD key, bool down, char* state ) { return impl->Key( key,down,state ); }
+	bool FdfBookRack::IsAdjusting( void ) const { return impl->IsAdjusting(); }
+	void FdfBookRack::ToggleAdjust( void ) { impl->ToggleAdjust(); }
+	void FdfBookRack::ControllerAdjust( unsigned int heldMask, double dt ) { impl->ControllerAdjust( heldMask, dt ); }
 	void FdfBookRack::Save( FILEHANDLE scn ) const
 	{
 		for (const auto& book : impl->state.books)

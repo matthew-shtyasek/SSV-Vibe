@@ -61,6 +61,10 @@ namespace settings
 	inline constexpr const char* const FREE_MOVE_KEYS[] = {"Ctrl+Home", "Ctrl+End", "Ctrl+Insert", "Ctrl+Delete", "Ctrl+Scroll Lock", "Ctrl+Grave (`)"};
 	inline constexpr int FREE_MOVE_KEY_COUNT = sizeof( FREE_MOVE_KEYS ) / sizeof( FREE_MOVE_KEYS[0] );
 
+	/** Combinations (free of Ctrl+Alt / AltGr and of SSV bindings) that toggle/save the kneeboard position adjustment mode. */
+	inline constexpr const char* const FDF_ADJUST_KEYS[] = {"Ctrl+Shift+K", "Ctrl+Shift+B", "Ctrl+Shift+V", "Ctrl+Shift+N", "Shift+F10", "Ctrl+F10"};
+	inline constexpr int FDF_ADJUST_KEY_COUNT = sizeof( FDF_ADJUST_KEYS ) / sizeof( FDF_ADJUST_KEYS[0] );
+
 	/** Random failures of the water spray boilers: names of the choices and the rate of each [1/hour per boiler]. */
 	/** Error of the vector of the target that the ground uploads (REL NAV): none (the truth), late years (GPS and relay satellites), early years (stations); see RelNavFilter.h. */
 	inline constexpr const char* const REL_ERROR_NAMES[] = {"None", "Late years", "Early years"};
@@ -113,6 +117,7 @@ namespace settings
 		KNOB_R10_REVERSE,
 		VC_FREE_MOVE,
 		VC_FREE_MOVE_KEY,
+		FDF_ADJUST_KEY,
 		MIDDECK_LIGHTS,
 		PANEL_GLOW,
 		RMS_REACTION,
@@ -164,6 +169,7 @@ namespace settings
 		{"KnobR10Reverse", "Knobs R10: reversed", "Reverses the direction of the pointer; live", KIND_BOOL, 1.0, 0.0, 1.0, 1.0, false, GROUP_CABIN},
 		{"VCFreeMove", "Free head movement", "A key switches it on: then the arrows and Ins/Del move the head around the station", KIND_BOOL, 1.0, 0.0, 1.0, 1.0, false, GROUP_CABIN},
 		{"VCFreeMoveKey", "Free movement key", "Key that switches the free movement of the head on and off (the arrows are used by the THC)", KIND_CHOICE, 0.0, 0.0, FREE_MOVE_KEY_COUNT - 1, 1.0, false, GROUP_CABIN, FREE_MOVE_KEYS},
+		{"FdfAdjustKey", "Kneeboard adjust key", "Combination that enters and saves kneeboard position adjustment (Esc cancels; THC commands move it)", KIND_CHOICE, 0.0, 0.0, FDF_ADJUST_KEY_COUNT - 1, 1.0, false, GROUP_CABIN, FDF_ADJUST_KEYS},
 		{"MiddeckLights", "Middeck floodlights", "Floodlights of the middeck (panel MO13Q is not in the cockpit)", KIND_CHOICE, 2.0, 0.0, 2.0, 1.0, false, GROUP_CABIN, MIDDECK_LIGHT_NAMES},
 		{"PanelGlow", "Panel glow, lamps off", "Self illumination of the panels when the cabin lamps are off (1 = as in the meshes, 0 = none)", KIND_FLOAT, 0.5, 0.0, 1.0, 0.05, false, GROUP_CABIN},
 		{"RMSReaction", "Arm pushes the orbiter", "Reaction forces of the arm and of its payload on the orbiter (it turns with the DAP in FREE)", KIND_BOOL, 0.0, 0.0, 1.0, 1.0, false, GROUP_MASS},

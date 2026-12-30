@@ -596,15 +596,17 @@ void APU::OnPreStep(double simt, double simdt, double mjd)
 				if (loSet < 500.0) loSet = 500.0;
 				if (loSet > 1000.0) loSet = 1000.0;
 
+				// Clamp the approach to the set point so a large simdt cannot overshoot across the +/-50 psi band (monotonic at any dt;
+				// unchanged at normal small steps where 200*simdt is far smaller than 50 psi).
 				if(APU_HydPumpPress.IsSet()) {
 					if(HydraulicPressure[1]<(hiSet - 50.0)) {
 						if(HydraulicPressure[1]>(hiSet - 100.0))
 							HydraulicPressure[1]=hiSet-(10*oapiRand());
 						else
-							HydraulicPressure[1]+=200*simdt;
+							HydraulicPressure[1]=min(hiSet, HydraulicPressure[1]+200*simdt);
 					}
 					else if(HydraulicPressure[1]>(hiSet + 50.0))
-						HydraulicPressure[1]-=200*simdt;
+						HydraulicPressure[1]=max(hiSet, HydraulicPressure[1]-200*simdt);
 					else
 						HydraulicPressure[1]+=2.0 * oapiRand() - 1.0;
 				}
@@ -612,10 +614,10 @@ void APU::OnPreStep(double simt, double simdt, double mjd)
 					if(HydraulicPressure[1]<(loSet - 50.0)) {
 						if(HydraulicPressure[1]>(loSet - 100.0))
 							HydraulicPressure[1]=loSet-10*oapiRand();
-						else HydraulicPressure[1]+=200*simdt;
+						else HydraulicPressure[1]=min(loSet, HydraulicPressure[1]+200*simdt);
 					}
 					else if(HydraulicPressure[1]>(loSet + 50.0))
-						HydraulicPressure[1]-=200*simdt;
+						HydraulicPressure[1]=max(loSet, HydraulicPressure[1]-200*simdt);
 					else {
 						HydraulicPressure[1]+=(2.0*oapiRand() - 1.0);
 					}

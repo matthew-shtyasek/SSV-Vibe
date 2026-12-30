@@ -85,8 +85,15 @@ namespace dps
 	void EGRT::OnPreStep( double simt, double simdt, double mjd )
 	{
 		step += simdt;
-		if (step < 1.92) return;
+		constexpr double CYCLE = 1.92;
+		if (step < CYCLE) return;
+		int cycles = 1;
+		while ( (step - (cycles * CYCLE)) >= CYCLE && cycles < 16 ) cycles++;
+		step -= cycles * CYCLE;
+		if (step < 0.0 || step >= CYCLE) step = 0.0;
 
+		for (int c = 0; c < cycles; c++)
+		{
 		OVHD = ReadCOMPOOL_IS( SCP_OVHD );
 		RWID = ReadCOMPOOL_IS( SCP_RWID );
 		RWID0 = ReadCOMPOOL_IS( SCP_RWID0 );
@@ -123,8 +130,7 @@ namespace dps
 		WriteCOMPOOL_SS( SCP_DELAZ, static_cast<float>(DELAZ) );
 		WriteCOMPOOL_SS( SCP_TRANG, static_cast<float>(TRANG) );
 		WriteCOMPOOL_SS( SCP_XHAC, static_cast<float>(RC.data[0]) );
-
-		step = 0.0;
+		}
 		return;
 	}
 

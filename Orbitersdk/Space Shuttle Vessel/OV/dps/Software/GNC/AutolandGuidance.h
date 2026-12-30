@@ -192,6 +192,9 @@ namespace dps
 			void OnPreStep( double simt, double simdt, double mjd ) override;
 
 			bool OnMajorModeChange( unsigned int newMajorMode ) override;
+
+			/** Pre-ENGAGE BFS tracking sync: adopt the sequenced phase from PASS status transfer without running ALGINIT's cold RESET=1 jump to PMODE 1. */
+			void AdoptPhaseForBfsSync( void ) { RESET = 0; }
 	};
 
 }

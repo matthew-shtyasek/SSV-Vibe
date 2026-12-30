@@ -82,7 +82,9 @@ Date         Developer
 
 
 #include "../GeneralDisplays.h"
+#include "AscentTrajPlot.h"
 #include <discsignals.h>
+#include <vector>
 
 
 using namespace discsignals; 
@@ -102,6 +104,9 @@ namespace dps
 	class GNCDisplays:public GeneralDisplays
 	{
 		private:
+			mutable std::vector<ascentplot::RefSample> ascentRefProf;// cached offline mission reference profile for ASCENT TRAJ 1/2 (never from actual flight)
+			mutable double ascentRefAltKey = -1.0, ascentRefVelKey = -1.0, ascentRefFpaKey = -999.0, ascentRefIncKey = -1.0, ascentRefRadiusKey = -1.0;
+			void EnsureAscentReference( const ascentplot::RefParams& p ) const;
 			AscentDAP* pAscentDAP;
 			SRBSepSequence* pSRBSepSequence;
 			OMSBurnSoftware* pOMSBurnSoftware;

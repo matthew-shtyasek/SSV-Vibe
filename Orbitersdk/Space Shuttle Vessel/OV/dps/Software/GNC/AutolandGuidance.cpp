@@ -268,8 +268,15 @@ namespace dps
 		if (ReadCOMPOOL_IS( SCP_TG_END ) == 0) return;
 
 		step += simdt;
-		if (step < 0.16) return;
+		constexpr double CYCLE = 0.16;
+		if (step < CYCLE) return;
+		int cycles = 1;
+		while ( (step - (cycles * CYCLE)) >= CYCLE && cycles < 64 ) cycles++;
+		step -= cycles * CYCLE;
+		if (step < 0.0 || step >= CYCLE) step = 0.0;
 
+		for (int c = 0; c < cycles; c++)
+		{
 		// read inputs
 		PMODE = ReadCOMPOOL_IS( SCP_PMODE );
 		FMODE = ReadCOMPOOL_IS( SCP_FMODE );
@@ -303,7 +310,7 @@ namespace dps
 		H_FLARE = ReadCOMPOOL_SS( SCP_H_FLARE );
 		H_CLOOP = ReadCOMPOOL_SS( SCP_H_CLOOP );
 
-		ALGEXEC( step/*simdt*/ );
+		ALGEXEC( CYCLE );
 
 		// write outputs
 		WriteCOMPOOL_IS( SCP_PMODE, PMODE );
@@ -313,8 +320,7 @@ namespace dps
 		WriteCOMPOOL_SS( SCP_RC, static_cast<float>(RC) );
 		WriteCOMPOOL_SS( SCP_DSBC_AL, static_cast<float>(DSBC_AL) );
 		WriteCOMPOOL_SS( SCP_HERR, static_cast<float>(HERR) );
-
-		step = 0.0;
+		}
 		return;
 	}
 

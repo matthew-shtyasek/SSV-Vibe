@@ -495,6 +495,18 @@ void AerojetDAP::ReadILOADs( const std::map<std::string,std::string>& ILOADs )
 
 void AerojetDAP::OnPreStep(double simt, double simdt, double mjd)
 {
+	// The explicit trapezoidal filters and trim integrators of the channels become unstable when called once with a multi-second dt
+	// (time acceleration x100 or a frame hitch). Integrate them in fixed substeps h <= 0.05 s that cover the whole elapsed simdt.
+	const double dtFrame = (simdt > 0.0) ? simdt : 0.0;
+	int n = static_cast<int>( ceil( dtFrame / 0.05 ) );
+	if (n < 1) n = 1;
+	if (n > 400) n = 400;
+	const double h = dtFrame / n;
+	for (int k = 0; k < n; k++) Cycle( simt - dtFrame + (h * (k + 1)), h, mjd );
+}
+
+void AerojetDAP::Cycle(double simt, double simdt, double mjd)
+{
 	SelectFCS();
 
 	VE = ReadCOMPOOL_SS( SCP_VE );

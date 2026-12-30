@@ -212,6 +212,7 @@ namespace flightlog
 	{
 		FILE* fp = NULL;
 		bool failed = false;
+		std::chrono::steady_clock::time_point lastFailTime{};
 		std::mutex mtx;
 		std::condition_variable cv;
 		std::string pending;
@@ -253,7 +254,12 @@ namespace flightlog
 		bool Open( uint64_t runId, const char* tag, bool* resumed = NULL )
 		{
 			if (fp != NULL) return true;
-			if (failed) return false;
+			if (failed)
+			{
+				// retry a transient open failure at most once every 5 real seconds instead of disabling the log for the whole run
+				const auto now = std::chrono::steady_clock::now();
+				if (std::chrono::duration<double>( now - lastFailTime ).count() < 5.0) return false;
+			}
 			char folder[96];
 			RunFolder( folder, sizeof( folder ), runId );
 			_mkdir( FOLDER );// they exist already, most of the time
@@ -266,6 +272,7 @@ namespace flightlog
 			{
 				fp = NULL;
 				failed = true;
+				lastFailTime = std::chrono::steady_clock::now();
 				return false;
 			}
 			stopping = false;

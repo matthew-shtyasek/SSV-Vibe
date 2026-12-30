@@ -26,7 +26,55 @@ namespace bfsclk
 	/** Page IDs that BFS can draw in GNC (others fall back to the current MM base display instead of a blank screen). */
 	inline bool IsBfsGncPage( int page )
 	{
-		return (page == 0) || (page == 2) || (page == 6) || (page == 18) || (page == 19) || (page == 51) || (page == 55) || (page == 99);
+		return (page == 0) || (page == 2) || (page == 6) || (page == 18) || (page == 19) || (page == 50) || (page == 51) || (page == 55) || (page == 99);
+	}
+
+	/** OPS groups (1, 3, 6) in which BFS can track the PASS (DPS Workbook USA005350, 4.1.1.2 and 4.2.1; OPS 0 never tracks PASS). */
+	inline bool IsBfsTrackGroup( unsigned int group )
+	{
+		return (group == 1u) || (group == 3u) || (group == 6u);
+	}
+
+	struct BfsMmDecision
+	{
+		unsigned int targetMM;
+		bool tracking;
+		int manualMM;// updated manual hold (-1: follow PASS transitions while tracking; 0: hold OPS 0 until manual OPS xxx PRO)
+	};
+
+	/**
+	 * Pure pre/post-ENGAGE BFS MM and PASS-tracking decision (DPS Workbook 4.1.7, 4.2.1, BFS UG 3.1.1 and Fig. 3.1-1, SCOM 2.6):
+	 * - an explicit OPS xxx PRO / restart OPS 0 request is never overwritten by PASS tracking on the same step;
+	 * - after IPL/restart BFS lands in OPS 0 (MM 0, BFS MEMORY) and stays there without tracking until a manual OPS 1xx/3xx PRO;
+	 * - tracking requires BFS itself in OPS 1/3/6, PASS in OPS 1/3/6, at least two healthy strings and no conflicting manual hold;
+	 * - once ENGAGED, PASS MM and tracking are never consulted and manual hold is cleared.
+	 */
+	inline BfsMmDecision DecideBfsMm( unsigned int curMM, unsigned int pendingMM, bool validPending, int manualMM,
+		bool engaged, unsigned int passMM, bool passTrackable, int healthyStrings, bool bfsAlive )
+	{
+		BfsMmDecision out = {curMM, false, manualMM};
+		if (!bfsAlive) return out;
+		if (engaged)
+		{
+			out.targetMM = validPending ? pendingMM : curMM;
+			out.manualMM = -1;
+			return out;
+		}
+
+		unsigned int targetMM = validPending ? pendingMM : curMM;
+		if ((out.manualMM >= 0) && passTrackable)
+		{
+			const unsigned int holdGroup = static_cast<unsigned int>( out.manualMM / 100 );
+			// manual hold in a trackable OPS ends when PASS reaches that OPS; OPS 0 hold ends only on another manual OPS request
+			if ((holdGroup != 0u) && (passMM / 100u == holdGroup)) out.manualMM = -1;
+		}
+		if (out.manualMM >= 0) targetMM = static_cast<unsigned int>( out.manualMM );
+
+		const bool bfsTrackable = IsBfsTrackGroup( targetMM / 100u );
+		out.tracking = bfsTrackable && passTrackable && (healthyStrings >= 2) && (out.manualMM < 0);
+		if (out.tracking) targetMM = passMM;
+		out.targetMM = targetMM;
+		return out;
 	}
 
 	inline constexpr int BfsPageUndefined = 65535;// (unsigned short)-1 (IDP MODE_UNDEFINED) — base MM page / BFS MEMORY in MM 0

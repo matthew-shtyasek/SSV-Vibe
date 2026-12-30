@@ -255,6 +255,12 @@ class SSVOptions
 			return (int)values[settings::VC_FREE_MOVE_KEY];
 		}
 
+		/** @return the index of the toggle combination of the kneeboard position adjustment (settings::FDF_ADJUST_KEYS) */
+		int FdfAdjustKey( void ) const
+		{
+			return (int)values[settings::FDF_ADJUST_KEY];
+		}
+
 		bool HydraulicThermal( void ) const
 		{
 			return values[settings::HYDRAULIC_THERMAL] != 0.0;

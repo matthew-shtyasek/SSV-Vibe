@@ -135,6 +135,13 @@ private:
 	int bfsManualMM = -1;// BFS manual pre-engage MM from OPS xxx PRO when BFS is not tracking PASS (-1 = follow PASS)
 	bool bfsOwnIoWindow = false;// true only inside engaged BFS own pFCOS_IO->input() call (own bus replies accepted, PASS broadcasts ignored)
 	uint64_t bfsOwnBusReadCount = 0;// diagnostic: number of bus reply blocks consumed by BFS's own input() polls
+	SimpleGPCSystem* pBfsPeer = NULL;// for PASS GPC 1 only: the BFS GPC 5 instance listening on DK (looked up lazily in the director)
+	unsigned int memEpochSeen = 0;// memory-image epoch in GPCHardware that this COMPOOL/software state belongs to
+	bool scnLoaded = false;// scenario state was read; validated against GPCHardware memory on the first step
+	// Pre-ENGAGE BFS synchronization only (never called once BFSEngaged): target/runway/phase status inputs and one-time state-vector snapshot
+	void SyncBfsStatusInputsFromPass( const SimpleGPCSystem* pass, bool fullTargets );
+	void BfsSnapshotStateVectorFromPass( const SimpleGPCSystem* pass );
+	void BfsAdoptPhaseFlagsForSync( void );
 	bool hwSynced = false;
 	unsigned int hwRestarts = 0;// the restarts of the unit that this computer has taken into account
 	unsigned int failsSeen[4] = {0, 0, 0, 0};// the failures of each unit of the common set (1 to 4) that this computer has voted on

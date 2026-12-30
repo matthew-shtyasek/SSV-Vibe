@@ -179,6 +179,19 @@ void AeroSurfaces::Realize( void )
 	dipSpeedBrake.Connect( pBundle, 5 );
 	dipBodyFlap.Connect( pBundle, 6 );
 
+	// Initialize the command bus to the initial surface positions: 0 V on an elevon/rudder/speedbrake line is NOT neutral
+	// (for an elevon 0 V decodes to -36.5 deg). Without a commanding GPC yet the surfaces must hold their starting positions.
+	const double cmdVolt[6] = {
+		((Elevon_LOB - ELEVON_CMD_MIN) * 5.0) / ELEVON_CMD_RANGE,
+		((Elevon_LIB - ELEVON_CMD_MIN) * 5.0) / ELEVON_CMD_RANGE,
+		((Elevon_RIB - ELEVON_CMD_MIN) * 5.0) / ELEVON_CMD_RANGE,
+		((Elevon_ROB - ELEVON_CMD_MIN) * 5.0) / ELEVON_CMD_RANGE,
+		((Rudder + 27.6) * 5.0) / 55.2,
+		((SpeedBrake + 9.9) * 5.0) / 108.5
+	};
+	for (int i = 0; i < 6; i++) pBundle->SetDiscrete( static_cast<unsigned short>( i ), static_cast<float>( range( 0.0, cmdVolt[i], 5.0 ) ) );
+	pBundle->SetDiscrete( 6, 0.0f );// body flap rate command 0 = hold
+
 	pBundle = BundleManager()->CreateBundle( "AEROSURFACE_POS", 16 );
 	dopElevon_LOB.Connect( pBundle, 0 );
 	dopElevon_LIB.Connect( pBundle, 1 );

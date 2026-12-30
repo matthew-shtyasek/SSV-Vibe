@@ -26,15 +26,16 @@ using namespace discsignals;
 namespace dps
 {
 	/**
-	 * The five GPCs as hardware (DPS Workbook USA005350, sections 2.1 and 3.1; Shuttle Flight Operations Manual JSC-12770 vol 5, IPL). Each unit has:
-	 * - power: the switch GPC POWER (panel O6) and the RPCs from the main buses under the control of the essential buses (GPCPower.h). The memory of a GPC is volatile: it is lost with the power.
+	 * The five GPCs as hardware (DPS Workbook USA005350, sections 2.1 and 3.1; PASS User's Guide OI-20; Flight Rule A7-7). Each unit has:
+	 * - power: the switch GPC POWER (panel O6) and the RPCs from the main buses under the control of the essential buses (GPCPower.h). The AP-101S CMOS memory is volatile, but the internal
+	 *   rechargeable BBU keeps it powered while GPC power is removed (without ECC correction); it is erased when the BBU charge runs out or overwritten by an IPL (Flight Rule A7-7, SCOM 2.6).
 	 * - mode: the switch MODE (HALT, STBY, RUN). HALT is the hardware control (the firmware reads the switches; only an IPL can be done), STBY and RUN are the software control; a unit moded to RUN
-	 *   starts the processing in OPS 0 (also after STBY or HALT).
+	 *   starts the processing in OPS 0 (also after STBY or HALT). Power-up of a retained-memory unit is done in HALT (PASS User's Guide 2.3-1).
 	 * - initial program load (IPL): in HALT with an MMU selected on IPL SOURCE the IPL pushbutton starts the microcode that loads the bootstrap loader (talkback IPL, then barberpole); the
 	 *   mode switch to STBY loads the system software (OPS 0) from the MMU; the talkback goes to RUN when the load is complete. A load that cannot start (no MMU selected or the MMU has no
 	 *   power) keeps the talkback in IPL until the power switch is cycled (JSC-12770, IPL microcode locks down the GPC).
-	 * - sleep mode: a GPC in HALT for 4.5 minutes draws 56 W instead of 560 W.
-	 * The units 1 and 2 host the software of the simulation (the GNC and the SM computer, SimpleGPCSystem); the units 3 to 5 have the same hardware but run no software.
+	 * - sleep mode: a GPC powered ON in HALT with IPL SOURCE OFF for 4.5 minutes draws 56 W (ECC keeps running); IPL pushbutton is ignored in SLEEP (PASS User's Guide 2.3-1).
+	 * Unit 1 hosts PASS GNC software, unit 2 PASS SM software and unit 5 BFS software (SimpleGPCSystem); units 3 and 4 have the same hardware and run no modeled software.
 	 */
 	class GPCHardware : public AtlantisSubsystem
 	{
@@ -43,6 +44,8 @@ namespace dps
 			static constexpr double IPL_BOOTSTRAP_S = 6.0;// [s] [E] the microcode loads the bootstrap loader (the limit of the tape MMUs of the procedures is 2 minutes)
 			static constexpr double IPL_SYSTEM_LOAD_S = 25.0;// [s] [E] the load of the system software (OPS 0) from the MMU, after the mode switch to STBY
 			static constexpr double SLEEP_DELAY_S = 270.0;// [s] a GPC in HALT goes to sleep mode after 4.5 minutes (DPS Workbook, 2.1.1)
+			static constexpr double BBU_FULL_BACKUP_S = 3600.0;// [s] [E] charge reserve of a full BBU for memory retention with power off (NASA gives no hour figure: A7-7 specifies risk growth, not a hard limit)
+			static constexpr double BBU_RECHARGE_S = 3600.0;// [s] [E] time to recharge an empty BBU to full while GPC main power is applied ([E]: NASA states only that BBU charges with power applied)
 
 			/** What the memory of a unit holds. */
 			enum class Memory {EMPTY = 0, LOADER = 1, SYSTEM = 2};
@@ -91,6 +94,16 @@ namespace dps
 			bool InStandby( int unit ) const;
 			/** @param mmu 1 or 2 @return true if the switch IPL SOURCE (panel O6) selects the MMU: it is reserved for an IPL */
 			bool IPLSourceSelects( int mmu ) const;
+			/** @return fraction of the BBU charge remaining, 0 to 1 (for diagnostics and tests) */
+			double GetBBUCharge( int unit ) const;
+			/** @return duration of the current continuous loss of main power [s] (0 while powered) */
+			double GetPowerOffDuration( int unit ) const;
+			/** @return epoch of the memory image: incremented when the memory is overwritten by IPL or lost on BBU depletion (not on power loss with a charged BBU) */
+			unsigned int GetMemoryEpoch( int unit ) const;
+			/** @return switch MODE position: 0 = HALT, 1 = STBY, 2 = RUN */
+			int ModeSwitchPosition( int unit ) const;
+			/** True while the unit is holding off software start after power application until MODE HALT is selected (retained memory not in HALT on power-up). */
+			bool IsPowerOnHold( int unit ) const;
 
 		private:
 			enum class Mode {HALT, STBY, RUN};
@@ -109,6 +122,10 @@ namespace dps
 				bool iplPrev = false;
 				unsigned int restarts = 0;
 				unsigned int fails = 0;
+				double bbuCharge = 1.0;// [0..1] remaining charge of the internal battery backup unit
+				double powerOffS = 0.0;// [s] continuous duration without GPC main power
+				unsigned int memEpoch = 0;// increments when memory content is invalidated (IPL overwrite, BBU exhausted)
+				bool powerOnHold = false;// retained memory is held out of execution until MODE is seen in HALT
 			};
 
 			static constexpr int PASS_UNITS = 4;// the units of the common set of PASS (the unit 5 runs the BFS and does not take part in the votes)
@@ -136,6 +153,7 @@ namespace dps
 
 			Mode ModeOf( const Unit& u ) const;
 			bool HasPower( const Unit& u ) const;
+			bool IsSleepingUnit( const Unit& u ) const;
 			void StartIPL( Unit& u );
 			void StepUnit( Unit& u, double dt, bool bfs );
 			void Publish( Unit& u );

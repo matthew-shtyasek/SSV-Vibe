@@ -424,6 +424,7 @@ private:
 	 * Sets FCS pitch, roll/yaw and speedbrake variables.
 	 */
 	void SelectFCS( void );
+	void Cycle( double simt, double simdt, double mjd );// one integration cycle of the channels with dt <= internal substep
 
 	/**
 	 * Controls FCS pitch, roll/yaw and speedbrake lights.

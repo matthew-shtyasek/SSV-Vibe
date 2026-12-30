@@ -72,12 +72,8 @@ namespace dps
 		dopYpos[0].Connect( bundle, 3 );
 		dopYpos[1].Connect( bundle, 4 );
 		dopYpos[2].Connect( bundle, 5 );
-
-		for (int i = 0; i < 3; i++)
-		{
-			dopPpos[i].SetLine( static_cast<float>(Ppos[i]) );
-			dopYpos[i].SetLine( static_cast<float>(Ypos[i]) );
-		}
+		// Do not write initial ATVC lines here: Realize() runs for both PASS and pre-ENGAGE BFS and would overwrite
+		// the PASS saved positions with uncommanded BFS values. Active OnPostStep writes the bus under authority inhibit.
 		return;
 	}
 

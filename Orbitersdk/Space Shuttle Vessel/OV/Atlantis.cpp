@@ -202,6 +202,8 @@ Date         Developer
 #define ORBITER_MODULE
 #include "Atlantis.h"
 #include "vc/FdfBookRack.h"
+#include "vc/FdfBookMap.h"
+#include "FlightDataDiag.h"
 #include "../SRB/SRB.h"
 #include "../ET/ET.h"
 #include "CRT.h"
@@ -936,6 +938,8 @@ Atlantis::~Atlantis()
 		exitMark = now;
 	};
 	delete vcai;
+	delete flightDiag;
+	flightDiag = NULL;
 	// the part of the logs that this load wrote ends here (the DAP closes its own log)
 	LogEnd( hydLogFile );
 	LogEnd( rotLogFile );
@@ -1041,7 +1045,8 @@ void Atlantis::LogSegment( flightlog::Writer& log, bool resumed ) const
 		strncpy_s( mission, sizeof( mission ), pMission->GetMissionFileName().c_str(), _TRUNCATE );
 		for (char* c = mission; *c != '\0'; c++) if ((*c == ' ') || (*c == '=')) *c = '_';
 	}
-	const unsigned int mm = pSimpleGPC ? pSimpleGPC->GetMajorMode() : 0;
+	dps::SimpleGPCSystem* actGpc = flightdiag::ActiveLoop( pSimpleGPC, pSimpleGPC5 );
+	const unsigned int mm = actGpc ? actGpc->GetMajorMode() : 0;
 	const time_t now = time( NULL );
 	tm t;
 	localtime_s( &t, &now );
@@ -1149,32 +1154,28 @@ void Atlantis::LogLanding( bool nlg, bool lmg, bool rmg )
 	}
 }
 
-void Atlantis::RunwayPosition( char* name, size_t size, double& x, double& y, double& z ) const
+void Atlantis::RunwayPosition( char* name, size_t size, double& x, double& y, double& z, dps::SimpleGPCSystem* src ) const
 {
 	name[0] = '\0';
 	x = y = z = 0.0;
-	if (pSimpleGPC == NULL) return;
+	dps::SimpleGPCSystem* g = (src != NULL) ? src : flightdiag::ActiveLoop( pSimpleGPC, pSimpleGPC5 );
+	if (g == NULL) return;
 	char id[6] = {0};
-	pSimpleGPC->ReadCOMPOOL_C( (pSimpleGPC->ReadCOMPOOL_IS( SCP_RWID ) == 2) ? SCP_SEC_ID : SCP_PRI_ID, id, 5 );
+	g->ReadCOMPOOL_C( (g->ReadCOMPOOL_IS( SCP_RWID ) == 2) ? SCP_SEC_ID : SCP_PRI_ID, id, 5 );
 	size_t n = 0;
 	for (; (n < 5) && (id[n] != '\0') && (n + 1 < size); n++) name[n] = (id[n] == ' ') ? '_' : id[n];
 	name[n] = '\0';
-	x = pSimpleGPC->ReadCOMPOOL_SS( SCP_X );
-	y = pSimpleGPC->ReadCOMPOOL_SS( SCP_Y );
-	z = pSimpleGPC->ReadCOMPOOL_SS( SCP_Z );
+	x = g->ReadCOMPOOL_SS( SCP_X );
+	y = g->ReadCOMPOOL_SS( SCP_Y );
+	z = g->ReadCOMPOOL_SS( SCP_Z );
 }
 
 void Atlantis::LogFlightData( double simt )
 {
 	flightlog::Writer* nav = NavLog();
-	if (nav == NULL) return;
 	const double acc = oapiGetTimeAcceleration();
-	const unsigned int mm = pSimpleGPC ? pSimpleGPC->GetMajorMode() : 0;
-	if (mm != navLogMM)
-	{
-		nav->Line( "MM simt=%.2f met=%.1f acc=%.1f from=%u to=%u stage=%s", simt, GetMET(), acc, (navLogMM == 0xFFFFFFFFu) ? 0u : navLogMM, mm, flightlog::StageName( mm ) );
-		navLogMM = mm;
-	}
+	dps::SimpleGPCSystem* activeGpc = flightdiag::ActiveLoop( pSimpleGPC, pSimpleGPC5 );
+	const unsigned int mm = activeGpc ? activeGpc->GetMajorMode() : 0;
 	VECTOR3 hv;
 	GetHorizonAirspeedVector( hv );// x east, y up, z north
 	lastSinkRate = -hv.y;
@@ -1182,45 +1183,89 @@ void Atlantis::LogFlightData( double simt )
 	lastAirspeed = GetAirspeed();
 	const double alt = GetAltitude();
 	const double q = GetDynPressure();
-	if ((simt - navLogTime) >= flightlog::NavInterval( alt, q ))
+	if (nav != NULL)
 	{
-		navLogTime = simt;
-		double lng, lat, rad;
-		GetEquPos( lng, lat, rad );
-		double heading = 0.0;
-		oapiGetHeading( GetHandle(), &heading );
-		VECTOR3 force;
-		GetForceVector( force );
-		VECTOR3 weight;
-		GetWeightVector( weight );
-		force = force - weight;// the force of Orbiter has the gravity in it (0.83 g in orbit): an accelerometer does not feel it
-		const double mass = GetMass();
-		const double gamma = atan2( hv.y, sqrt( (hv.x * hv.x) + (hv.z * hv.z) ) );
-		// the orbit: apoapsis and periapsis altitudes (only a closed orbit has them)
-		double apo = 0.0, per = 0.0;
-		ELEMENTS el;
-		ORBITPARAM prm;
-		OBJHANDLE ref = GetSurfaceRef();
-		if ((alt > 80000.0) && (ref != NULL) && GetElements( ref, el, &prm, 0, FRAME_ECL ) && (el.e < 1.0))
+		if (flightDiag == NULL) flightDiag = new flightdiag::DiagState();
+		if (mm != navLogMM)
 		{
-			const double r = oapiGetSize( ref );
-			apo = prm.ApD - r;
-			per = prm.PeD - r;
+			nav->Line( "MM simt=%.2f met=%.1f acc=%.1f from=%u to=%u stage=%s active_gpc=%u", simt, GetMET(), acc, (navLogMM == 0xFFFFFFFFu) ? 0u : navLogMM, mm, flightlog::StageName( mm ),
+				(activeGpc == pSimpleGPC5 && pSimpleGPC5 != NULL) ? 5u : 1u );
+			navLogMM = mm;
 		}
-		nav->Line( "NAV simt=%.2f met=%.1f acc=%.1f mm=%u lat=%.5f lon=%.5f alt=%.1f vrel=%.2f vgnd=%.2f mach=%.3f q=%.1f alpha=%.2f slip=%.2f bank=%.2f pitch=%.2f heading=%.2f gamma=%.3f vz=%.2f load=%.3f mass=%.0f apo=%.0f per=%.0f",
-			simt, GetMET(), acc, mm, lat * DEG, lng * DEG, alt, GetAirspeed(), GetGroundspeed(), GetMachNumber(), q, GetAOA() * DEG, GetSlipAngle() * DEG, GetBank() * DEG, GetPitch() * DEG,
-			heading * DEG, gamma * DEG, hv.y, flightlog::LoadFactor( length( force ), mass ), mass, apo, per );
-		// the entry guidance: what it commands and what it computes (the degrees and the nautical miles of the display)
-		if (pSimpleGPC && (((mm / 100) == 3) || ((mm / 100) == 6)))
+		if ((simt - navLogTime) >= flightlog::NavInterval( alt, q ))
 		{
-			char rwy[8];
-			double rx, ry, rz;
-			RunwayPosition( rwy, sizeof( rwy ), rx, ry, rz );
-			nav->Line( "GUID simt=%.2f met=%.1f alpcmd=%.2f rollcmd=%.2f nz=%.3f nzcmd=%.3f eow=%.0f trang=%.2f delaz=%.2f hdot=%.1f rwy=%s x_ft=%.0f y_ft=%.0f z_ft=%.0f keas=%.1f",
-				simt, GetMET(), pSimpleGPC->ReadCOMPOOL_SS( SCP_ALPCMD ), pSimpleGPC->ReadCOMPOOL_SS( SCP_ROLLCMD ), pSimpleGPC->ReadCOMPOOL_SS( SCP_NZ ), pSimpleGPC->ReadCOMPOOL_SS( SCP_NZ_CMD ),
-				pSimpleGPC->ReadCOMPOOL_SS( SCP_EOW ), pSimpleGPC->ReadCOMPOOL_SS( SCP_TRANG ), pSimpleGPC->ReadCOMPOOL_SS( SCP_DELAZ ) * DEG, pSimpleGPC->ReadCOMPOOL_SS( SCP_HDOT ),
-				rwy, rx, ry, rz, pSimpleGPC->ReadCOMPOOL_SS( SCP_KEAS ) );
+			navLogTime = simt;
+			double lng, lat, rad;
+			GetEquPos( lng, lat, rad );
+			double heading = 0.0;
+			oapiGetHeading( GetHandle(), &heading );
+			VECTOR3 force;
+			GetForceVector( force );
+			VECTOR3 weight;
+			GetWeightVector( weight );
+			force = force - weight;// the force of Orbiter has the gravity in it (0.83 g in orbit): an accelerometer does not feel it
+			const double mass = GetMass();
+			const double gamma = atan2( hv.y, sqrt( (hv.x * hv.x) + (hv.z * hv.z) ) );
+			double apo = 0.0, per = 0.0;
+			ELEMENTS el;
+			ORBITPARAM prm;
+			OBJHANDLE ref = GetSurfaceRef();
+			if ((alt > 80000.0) && (ref != NULL) && GetElements( ref, el, &prm, 0, FRAME_ECL ) && (el.e < 1.0))
+			{
+				const double r = oapiGetSize( ref );
+				apo = prm.ApD - r;
+				per = prm.PeD - r;
+			}
+			nav->Line( "NAV simt=%.2f met=%.1f acc=%.1f mm=%u lat=%.5f lon=%.5f alt=%.1f vrel=%.2f vgnd=%.2f mach=%.3f q=%.1f alpha=%.2f slip=%.2f bank=%.2f pitch=%.2f heading=%.2f gamma=%.3f vz=%.2f load=%.3f mass=%.0f apo=%.0f per=%.0f src_gpc=%u",
+				simt, GetMET(), acc, mm, lat * DEG, lng * DEG, alt, GetAirspeed(), GetGroundspeed(), GetMachNumber(), q, GetAOA() * DEG, GetSlipAngle() * DEG, GetBank() * DEG, GetPitch() * DEG,
+				heading * DEG, gamma * DEG, hv.y, flightlog::LoadFactor( length( force ), mass ), mass, apo, per, (activeGpc == pSimpleGPC5 && pSimpleGPC5 != NULL) ? 5u : 1u );
+			if (activeGpc && (((mm / 100) == 3) || ((mm / 100) == 6)))
+			{
+				char rwy[8];
+				double rx, ry, rz;
+				RunwayPosition( rwy, sizeof( rwy ), rx, ry, rz, activeGpc );
+				nav->Line( "GUID simt=%.2f met=%.1f alpcmd=%.2f rollcmd=%.2f nz=%.3f nzcmd=%.3f eow=%.0f trang=%.2f delaz=%.2f hdot=%.1f rwy=%s x_ft=%.0f y_ft=%.0f z_ft=%.0f keas=%.1f gpc=%u roll_eff=%.2f phiat=%.2f phial=%.2f nz_eff=%.3f",
+					simt, GetMET(), activeGpc->ReadCOMPOOL_SS( SCP_ALPCMD ), activeGpc->ReadCOMPOOL_SS( SCP_ROLLCMD ), activeGpc->ReadCOMPOOL_SS( SCP_NZ ), activeGpc->ReadCOMPOOL_SS( SCP_NZ_CMD ),
+					activeGpc->ReadCOMPOOL_SS( SCP_EOW ), activeGpc->ReadCOMPOOL_SS( SCP_TRANG ), activeGpc->ReadCOMPOOL_SS( SCP_DELAZ ) * DEG, activeGpc->ReadCOMPOOL_SS( SCP_HDOT ),
+					rwy, rx, ry, rz, activeGpc->ReadCOMPOOL_SS( SCP_KEAS ), (activeGpc == pSimpleGPC5) ? 5u : 1u,
+					flightdiag::RollEff( activeGpc ), activeGpc->ReadCOMPOOL_SS( SCP_PHIC_AT ), activeGpc->ReadCOMPOOL_SS( SCP_PHIC_AL ),
+					(mm == 305 && activeGpc->ReadCOMPOOL_IS( SCP_TG_END ) != 0) ? activeGpc->ReadCOMPOOL_SS( SCP_NZ_CMD ) : activeGpc->ReadCOMPOOL_SS( SCP_NZC ) );
+			}
 		}
+		// side-by-side PASS/BFS loop telemetry and edge events (keeps updating when PASS is HALTed and BFS is flying)
+		flightdiag::TruthFrame tr;
+		double lngT = 0.0, latT = 0.0, radT = 0.0;
+		GetEquPos( lngT, latT, radT );
+		double hdgT = 0.0;
+		oapiGetHeading( GetHandle(), &hdgT );
+		VECTOR3 forceT, weightT;
+		GetForceVector( forceT ); GetWeightVector( weightT );
+		const VECTOR3 specForce = forceT - weightT;
+		tr.latDeg = latT * DEG; tr.lonDeg = lngT * DEG; tr.altM = alt; tr.hdgDeg = hdgT * DEG;
+		tr.pitchDeg = GetPitch() * DEG; tr.bankDeg = GetBank() * DEG; tr.aoaDeg = GetAOA() * DEG;
+		tr.mach = GetMachNumber(); tr.qPa = q; tr.tasMs = GetAirspeed(); tr.gsMs = GetGroundspeed(); tr.hdotMs = hv.y;
+		tr.load = flightlog::LoadFactor( length( specForce ), GetMass() ); tr.massKg = GetMass();
+		VECTOR3 av;
+		GetAngularVel( av );
+		tr.ratePitchDps = av.x * DEG; tr.rateYawDps = av.y * DEG; tr.rateRollDps = av.z * DEG;
+		if (DiscreteBundle* pb = BundleManager()->FindBundle( "AEROSURFACE_POS" ))
+		{
+			tr.elvLob = (pb->GetVoltage( 0 ) * 57.6f / 5.0f) - 36.5f;
+			tr.elvLib = (pb->GetVoltage( 1 ) * 57.8f / 5.0f) - 36.5f;
+			tr.elvRib = (pb->GetVoltage( 2 ) * 57.8f / 5.0f) - 36.5f;
+			tr.elvRob = (pb->GetVoltage( 3 ) * 57.6f / 5.0f) - 36.5f;
+			tr.rud = (pb->GetVoltage( 4 ) * 55.2f / 5.0f) - 27.6f;
+			tr.sb = (pb->GetVoltage( 5 ) * 108.5f / 5.0f) - 9.9f;
+			tr.bf = (pb->GetVoltage( 6 ) * 44.1f / 5.0f) - 16.6f;
+		}
+		if (DiscreteBundle* cb = BundleManager()->FindBundle( "AEROSURFACE_CMD" ))
+			for (int i = 0; i < 7; i++) tr.busCmd[i] = cb->GetVoltage( static_cast<unsigned short>( i ) );
+		tr.thrCmd[0] = RotThrusterCommands[0].GetVoltage(); tr.thrCmd[1] = RotThrusterCommands[1].GetVoltage();
+		tr.thrCmd[2] = RotThrusterCommands[2].GetVoltage(); tr.thrCmd[3] = RotThrusterCommands[3].GetVoltage();
+		for (int j = 0; j < rcsjets::COUNT; j++) if (rcsValve[j].open) tr.rcsOpen++;
+		tr.rcsPropKg = GetPropellantMass( ph_frcs ) + GetPropellantMass( ph_lrcs ) + GetPropellantMass( ph_rrcs );
+		dps::GPCHardware* hwPtr = (pSimpleGPC != NULL) ? pSimpleGPC->GetHardware() : (pSimpleGPC5 != NULL ? pSimpleGPC5->GetHardware() : NULL);
+		flightdiag::Log( *nav, simt, GetMET(), acc, pSimpleGPC, pSimpleGPC5, hwPtr, tr, *flightDiag );
 	}
 	if (flightlog::Writer* rcs = RcsLog())
 	{
@@ -2282,6 +2327,18 @@ int Atlantis::clbkConsumeDirectKey( char* kstate )
 {
 	try
 	{
+		if (pFdfBooks && pFdfBooks->IsAdjusting())
+		{
+			// kneeboard position adjustment mode: direct wheel-brake keys and RMS Shift fine flag do not reach the vehicle
+			RESETKEY( kstate, OAPI_KEY_COMMA );
+			RESETKEY( kstate, OAPI_KEY_PERIOD );
+			RESETKEY( kstate, OAPI_KEY_LSHIFT );
+			RESETKEY( kstate, OAPI_KEY_RSHIFT );
+			LeftBrake_Input = 0.0;
+			RightBrake_Input = 0.0;
+			rmsFineKey = false;
+			return 0;
+		}
 		if (KEYDOWN(kstate, OAPI_KEY_COMMA))
 		{
 			RESETKEY(kstate, OAPI_KEY_COMMA);// prevent default processing of the key
@@ -4931,7 +4988,12 @@ void Atlantis::LogTransitionCommand( int axis, double level, double rate, double
 void Atlantis::UpdateRCSJets( double simt, double simdt )
 {
 	using namespace rcsjets;
-	const double red = RCSThrustReduction();// >= 1
+	// On entry the aerojet DAP does not divide its jet torque demands by the time acceleration; dividing physical thrust by `acc` there
+	// starved RCS damping by a factor of 100 in model time at x100 and caused loss of control. Orbit DAP keeps its accepted warp scaling.
+	const double red = rcsEntry ? 1.0 : RCSThrustReduction();// >= 1
+	// Watchdog on the shared THRUSTER_CMD bus: a halted or otherwise non-commanding computer leaves stale voltages on the bus.
+	// Without a computer holding flight authority, rotation/translation/SERC commands are zero (valves close via their normal off-delay).
+	const bool rcsCommanderActive = ((pSimpleGPC != NULL) && pSimpleGPC->CanCommandFlight()) || ((pSimpleGPC5 != NULL) && pSimpleGPC5->CanCommandFlight());
 	uint64_t on = 0;
 
 	// diagnostics of the RCS with time acceleration: the hand controller is deflected and no jet is commanded
@@ -4969,7 +5031,7 @@ void Atlantis::UpdateRCSJets( double simt, double simdt )
 	const int rotAxis[3] = {PITCH, YAW, ROLL};
 	for (int i = 0; i < 3; i++)
 	{
-		const double cmd = RotThrusterCommands[rotAxis[i]].GetVoltage();
+		const double cmd = rcsCommanderActive ? RotThrusterCommands[rotAxis[i]].GetVoltage() : 0.0;
 		if (fabs( cmd ) > 0.0001)
 		{
 			const int sign = (cmd > 0.0) ? 1 : -1;
@@ -4992,7 +5054,7 @@ void Atlantis::UpdateRCSJets( double simt, double simdt )
 	{
 		static const char* const rollLeft[] = {"L1U", "L2U", "L4U", "R2D", "R3D", "R4D", "F2R", "F4R", "R1R", "R2R", "R3R", "R4R"};
 		static const char* const rollRight[] = {"R1U", "R2U", "R4U", "L2D", "L3D", "L4D", "F1L", "F3L", "L1L", "L2L", "L3L", "L4L"};
-		const double serc = RotThrusterCommands[3].GetVoltage();
+		const double serc = rcsCommanderActive ? RotThrusterCommands[3].GetVoltage() : 0.0;
 		if (fabs( serc ) > 0.0001)
 		{
 			const char* const* names = (serc > 0.0) ? rollLeft : rollRight;
@@ -5003,7 +5065,7 @@ void Atlantis::UpdateRCSJets( double simt, double simdt )
 	// translation: 0 = forward (+), 1 = right (+), 2 = down (+)
 	for (int i = 0; i < 3; i++)
 	{
-		const double cmd = TransThrusterCommands[i].GetVoltage();
+		const double cmd = rcsCommanderActive ? TransThrusterCommands[i].GetVoltage() : 0.0;
 		if (fabs( cmd ) > 0.0001)
 		{
 			const int sign = (cmd > 0.0) ? 1 : -1;
@@ -5020,7 +5082,7 @@ void Atlantis::UpdateRCSJets( double simt, double simdt )
 	}
 
 	// The ascent ET separation table gives -Z priority. Allocate rotation and translation together.
-	const bool etSep = (GetGPCMajorMode() == 103) && (TransThrusterCommands[2].GetVoltage() < -0.5);
+	const bool etSep = rcsCommanderActive && (GetGPCMajorMode() == 103) && (TransThrusterCommands[2].GetVoltage() < -0.5);
 	if (etSep)
 	{
 		VECTOR3 pmi, desired = _V( 0.0, 0.0, 0.0 );
@@ -5085,7 +5147,16 @@ void Atlantis::UpdateRCSJets( double simt, double simdt )
 		const double onDelay = (jets[j].vernier ? VERNIER_DELAY_ON : PRIMARY_DELAY_ON) * delayFactor;
 		const double offDelay = (jets[j].vernier ? VERNIER_DELAY_OFF : PRIMARY_DELAY_OFF) * delayFactor;
 		const bool wasOpen = rcsValve[j].open;
-		const double share = StepValve( rcsValve[j], command, simdt, onDelay, offDelay );
+		double share = 0.0;
+		if (simdt > 0.05)
+		{
+			// Substep the valve dynamics over long steps so on/off delays and min-on are not skipped; share is the mean open fraction of the step.
+			int nv = static_cast<int>( ceil( simdt / 0.05 ) );
+			if (nv > 400) nv = 400;
+			const double hv = simdt / nv;
+			for (int k = 0; k < nv; k++) share += StepValve( rcsValve[j], command, hv, onDelay, offDelay ) / nv;
+		}
+		else share = StepValve( rcsValve[j], command, simdt, onDelay, offDelay );
 		if (etSep && command && (share > 0.0))
 		{
 			const double onset = simt + simdt * (1.0 - share);
@@ -5303,11 +5374,36 @@ void Atlantis::UpdateControllers( double dt )
 			pHC->Init();
 		}
 		pHC->Poll();
-		UpdateHCButtons();
+		const bool fdfBtnNow = (pFdfBooks != NULL) && pHC->GetButton( HandControllers::FDF_ADJUST );
+		if (pFdfBooks && fdfBtnNow && !fdfAdjustBtnPrev) pFdfBooks->ToggleAdjust();
+		fdfAdjustBtnPrev = fdfBtnNow;
+		const bool fdfAdjusting = (pFdfBooks != NULL) && pFdfBooks->IsAdjusting();
 
-		// buttons connected to panel components
-		HandControllers::PanelEvent pe;
-		while (pHC->PopPanelEvent( pe )) PerformPanelAction( pe.panel, pe.component, pe.action, pe.pressed );
+		if (!fdfAdjusting)
+		{
+			UpdateHCButtons();
+			// buttons connected to panel components
+			HandControllers::PanelEvent pe;
+			while (pHC->PopPanelEvent( pe )) PerformPanelAction( pe.panel, pe.component, pe.action, pe.pressed );
+		}
+		else
+		{
+			// FDF adjustment mode: discard queued panel commands (never execute now or later) and route user-assigned THC adjustment commands to the book
+			HandControllers::PanelEvent pe;
+			while (pHC->PopPanelEvent( pe )) {}
+			bool held[8] = {};
+			held[static_cast<int>(fdfbook::AdjustMove::ADJ_LEFT)] = pHC->GetButton( HandControllers::FDF_LEFT );
+			held[static_cast<int>(fdfbook::AdjustMove::ADJ_RIGHT)] = pHC->GetButton( HandControllers::FDF_RIGHT );
+			held[static_cast<int>(fdfbook::AdjustMove::ADJ_UP)] = pHC->GetButton( HandControllers::FDF_UP );
+			held[static_cast<int>(fdfbook::AdjustMove::ADJ_DOWN)] = pHC->GetButton( HandControllers::FDF_DOWN );
+			held[static_cast<int>(fdfbook::AdjustMove::ADJ_NEAR)] = pHC->GetButton( HandControllers::FDF_NEAR );
+			held[static_cast<int>(fdfbook::AdjustMove::ADJ_FAR)] = pHC->GetButton( HandControllers::FDF_FAR );
+			held[static_cast<int>(fdfbook::AdjustMove::ADJ_TILT_UP)] = pHC->GetButton( HandControllers::FDF_TILT_UP );
+			held[static_cast<int>(fdfbook::AdjustMove::ADJ_TILT_DOWN)] = pHC->GetButton( HandControllers::FDF_TILT_DOWN );
+			unsigned int mask = 0;
+			for (int i = 0; i < 8; i++) if (held[i]) mask |= (1u << i);
+			pFdfBooks->ControllerAdjust( mask, dt );
+		}
 	}
 	UpdateHCView();
 
@@ -5319,6 +5415,23 @@ void Atlantis::UpdateControllers( double dt )
         for (int input = HandControllers::RHC_PITCH; input <= HandControllers::THC_Z; ++input)
             explicitFlightAxes |= pHC->HasInput(input);
     const DWORD legacyDevice = explicitFlightAxes ? MANCTRL_KEYBOARD : MANCTRL_ANYDEVICE;
+
+	// While adjusting the kneeboard position, RHC, THC, trims, pedals and RMS controller inputs are neutralized for the vessel (nothing is sent to FCS/RCS/RMS).
+	if (pFdfBooks && pFdfBooks->IsAdjusting())
+	{
+		for (int i = 0; i < 3; i++)
+		{
+			LeftRHC[i] = 0.0; RightRHC[i] = 0.0; AftRHC[i] = 0.0;
+			LeftTHC[i] = 0; AftTHC[i] = 0;
+		}
+		for (int i = 0; i < 2; i++) { LeftRHCTrim[i] = 0; RightRHCTrim[i] = 0; }
+		THC_AltInput = _V( 0.0, 0.0, 0.0 );
+		RPTA_Input = 0.0;
+		RPTAs = 0.0;
+		rmsFineKey = false;
+		AnimateControllers();
+		return;
+	}
 
 	// RHC and THC input (RMS included)
 	UpdateRMSControl();

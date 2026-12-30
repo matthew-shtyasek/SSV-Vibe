@@ -5,6 +5,7 @@
   **************************************************************************/
 #ifndef _FDFBOOKMAP_H_
 #define _FDFBOOKMAP_H_
+#include <OrbiterAPI.h>
 #include <algorithm>
 #include <cmath>
 #include <iomanip>
@@ -82,6 +83,160 @@ namespace fdfbook
 			output << std::setprecision(std::numeric_limits<double>::max_digits10) << x << ' ' << y << ' ' << z << ' ' << tilt;
 		}
 		bool Parse( std::istream& input ) { return static_cast<bool>(input >> x >> y >> z >> tilt); }
+	};
+
+	/** Directions of the kneeboard reading-position adjustment (station-local x/y/z and tilt). */
+	enum class AdjustMove { ADJ_LEFT = 0, ADJ_RIGHT, ADJ_DOWN, ADJ_UP, ADJ_NEAR, ADJ_FAR, ADJ_TILT_UP, ADJ_TILT_DOWN };
+
+	/** Pure keyboard decision for the adjustment mode (modifiers use Modifiers(ctrl, shift, alt): Ctrl=1, Shift=2, Alt=4). */
+	enum class AdjustKeyCmd { None, Toggle, Save, Cancel, MoveLeft, MoveRight, MoveDown, MoveUp, MoveNear, MoveFar, MoveTiltUp, MoveTiltDown };
+
+	inline unsigned int AdjustToggleKey( int choice )
+	{
+		switch (choice)
+		{
+			case 0: return OAPI_KEY_K;
+			case 1: return OAPI_KEY_B;
+			case 2: return OAPI_KEY_V;
+			case 3: return OAPI_KEY_N;
+			case 4: return OAPI_KEY_F10;
+			case 5: return OAPI_KEY_F10;
+		}
+		return OAPI_KEY_K;
+	}
+	inline unsigned int AdjustToggleMods( int choice )
+	{
+		switch (choice)
+		{
+			case 0: case 1: case 2: case 3: return 3u;// Ctrl+Shift
+			case 4: return 2u;// Shift
+			case 5: return 1u;// Ctrl
+		}
+		return 3u;
+	}
+	inline AdjustKeyCmd MapAdjustKey( unsigned int key, unsigned int mods, int toggleChoice, bool sessionActive )
+	{
+		if (key == AdjustToggleKey( toggleChoice ) && mods == AdjustToggleMods( toggleChoice )) return AdjustKeyCmd::Toggle;
+		if (!sessionActive || mods != 0u) return AdjustKeyCmd::None;
+		switch (key)
+		{
+			case OAPI_KEY_ESCAPE: return AdjustKeyCmd::Cancel;
+			case OAPI_KEY_RETURN: return AdjustKeyCmd::Save;
+			case OAPI_KEY_LEFT: return AdjustKeyCmd::MoveLeft;
+			case OAPI_KEY_RIGHT: return AdjustKeyCmd::MoveRight;
+			case OAPI_KEY_DOWN: return AdjustKeyCmd::MoveDown;
+			case OAPI_KEY_UP: return AdjustKeyCmd::MoveUp;
+			case OAPI_KEY_PRIOR: return AdjustKeyCmd::MoveNear;
+			case OAPI_KEY_NEXT: return AdjustKeyCmd::MoveFar;
+			case OAPI_KEY_9: return AdjustKeyCmd::MoveTiltUp;
+			case OAPI_KEY_0: return AdjustKeyCmd::MoveTiltDown;
+		}
+		return AdjustKeyCmd::None;
+	}
+	inline bool KeyCmdToMove( AdjustKeyCmd cmd, AdjustMove& move )
+	{
+		switch (cmd)
+		{
+			case AdjustKeyCmd::MoveLeft: move = AdjustMove::ADJ_LEFT; return true;
+			case AdjustKeyCmd::MoveRight: move = AdjustMove::ADJ_RIGHT; return true;
+			case AdjustKeyCmd::MoveDown: move = AdjustMove::ADJ_DOWN; return true;
+			case AdjustKeyCmd::MoveUp: move = AdjustMove::ADJ_UP; return true;
+			case AdjustKeyCmd::MoveNear: move = AdjustMove::ADJ_NEAR; return true;
+			case AdjustKeyCmd::MoveFar: move = AdjustMove::ADJ_FAR; return true;
+			case AdjustKeyCmd::MoveTiltUp: move = AdjustMove::ADJ_TILT_UP; return true;
+			case AdjustKeyCmd::MoveTiltDown: move = AdjustMove::ADJ_TILT_DOWN; return true;
+			default: return false;
+		}
+	}
+	inline constexpr int ADJUST_MOVE_COUNT = 8;
+	inline constexpr double ADJUST_POS_STEP_M = .02;
+	inline constexpr double ADJUST_TILT_STEP_DEG = 5.0;
+	inline constexpr double ADJUST_TILT_LIMIT_RAD = 20.0 * 0.017453292519943295;
+	inline constexpr double ADJUST_REPEAT_DELAY_S = .35;
+	inline constexpr double ADJUST_REPEAT_RATE_S = .12;
+
+	/** Applies one position/tilt step to a candidate and keeps it only if it stays inside the adjustment limits. */
+	inline bool ApplyAdjustMove( ReaderAdjustment& draft, AdjustMove move, double tiltLimitRad = ADJUST_TILT_LIMIT_RAD )
+	{
+		const double degRad = 0.017453292519943295;
+		ReaderAdjustment next = draft;
+		switch (move)
+		{
+			case AdjustMove::ADJ_LEFT: next.x -= ADJUST_POS_STEP_M; break;
+			case AdjustMove::ADJ_RIGHT: next.x += ADJUST_POS_STEP_M; break;
+			case AdjustMove::ADJ_DOWN: next.y -= ADJUST_POS_STEP_M; break;
+			case AdjustMove::ADJ_UP: next.y += ADJUST_POS_STEP_M; break;
+			case AdjustMove::ADJ_NEAR: next.z += ADJUST_POS_STEP_M; break;
+			case AdjustMove::ADJ_FAR: next.z -= ADJUST_POS_STEP_M; break;
+			case AdjustMove::ADJ_TILT_UP: next.tilt += ADJUST_TILT_STEP_DEG * degRad; break;
+			case AdjustMove::ADJ_TILT_DOWN: next.tilt -= ADJUST_TILT_STEP_DEG * degRad; break;
+			default: return false;
+		}
+		if (!next.Limit( tiltLimitRad )) return false;
+		draft = next;
+		return true;
+	}
+
+	/**
+	 * Modal session for adjusting a station's reading position: draft preview without touching the saved setting until Save;
+	 * Cancel restores the exact original setting. Handles discrete/auto-repeat timing of held THC-assigned commands.
+	 */
+	struct ReaderAdjustSession
+	{
+		bool active = false;
+		int station = -1, book = -1;
+		ReaderAdjustment before{}, draft{};
+		bool held[ADJUST_MOVE_COUNT] = {};
+		double heldTime[ADJUST_MOVE_COUNT] = {};
+
+		bool Begin( int st, int bk, const ReaderAdjustment& current )
+		{
+			if (active || st < 0 || bk < 0) return false;
+			active = true; station = st; book = bk; before = draft = current;
+			ResetRepeat();
+			return true;
+		}
+		/** Commits (save=true) or discards (save=false) the draft into target. */
+		bool Finish( ReaderAdjustment& target, bool save )
+		{
+			if (!active) return false;
+			target = save ? draft : before;
+			active = false; station = -1; book = -1;
+			ResetRepeat();
+			return true;
+		}
+		void Reset()
+		{
+			active = false; station = -1; book = -1; before = draft = ReaderAdjustment{};
+			ResetRepeat();
+		}
+		void ResetRepeat()
+		{
+			for (int i = 0; i < ADJUST_MOVE_COUNT; i++) { held[i] = false; heldTime[i] = 0.0; }
+		}
+		/**
+		 * Computes which commands fire on this frame for the held-button mask (8 booleans, indexed by AdjustMove 0..7):
+		 * a rising edge fires immediately, then repeats after ADJUST_REPEAT_DELAY_S every ADJUST_REPEAT_RATE_S while held.
+		 */
+		unsigned int PollHeld( const bool nowHeld[ADJUST_MOVE_COUNT], double dt )
+		{
+			unsigned int fire = 0;
+			if (!active) return 0;
+			for (int i = 0; i < ADJUST_MOVE_COUNT; i++)
+			{
+				if (!nowHeld[i]) { held[i] = false; heldTime[i] = 0.0; continue; }
+				if (!held[i]) { held[i] = true; heldTime[i] = 0.0; fire |= (1u << i); continue; }
+				heldTime[i] += dt;
+				if (heldTime[i] >= ADJUST_REPEAT_DELAY_S)
+				{
+					// one step per poll; carry excess up to the next interval without burst storms on a long frame
+					heldTime[i] = ADJUST_REPEAT_DELAY_S - ADJUST_REPEAT_RATE_S;
+					if (heldTime[i] < 0.0) heldTime[i] = 0.0;
+					fire |= (1u << i);
+				}
+			}
+			return fire;
+		}
 	};
 	// Perpendicular distance to the picking ray, evaluated at the visible clamp
 	// body (not the glass plane), so oblique views retain the same snap target.

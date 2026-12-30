@@ -641,6 +641,7 @@ namespace dps
 
 		if (bFCS_SAT_POS) WriteCOMPOOL_IS( SCP_FF3_IOM5_CH1_DATA, ReadCOMPOOL_IS( SCP_FF3_IOM5_CH1_DATA ) | 0x0020 );
 		if (bL_OMS_GMBL || bR_OMS_GMBL) WriteCOMPOOL_IS( SCP_FF3_IOM5_CH1_DATA, ReadCOMPOOL_IS( SCP_FF3_IOM5_CH1_DATA ) | 0x0002 );
+		step = 0.0;// restore the 0.96 s GAX cycle (previously the accumulator was never reset, running FCS SAT and fault checks every frame)
 		return;
 	}
 

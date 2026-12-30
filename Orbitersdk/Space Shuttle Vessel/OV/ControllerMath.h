@@ -144,7 +144,8 @@ namespace ctrlmath
 	/** Names of the inputs in the column INPUT of the files, in the order of HandControllers::Input. */
 	inline constexpr const char* const INPUT_NAMES[] = {
 		"RHC_PITCH", "RHC_YAW", "RHC_ROLL", "THC_X", "THC_Y", "THC_Z", "RPTA", "SBTC", "BRAKE_LEFT", "BRAKE_RIGHT",
-		"RMS_CAPTURE", "RMS_RELEASE", "RMS_RATE_HOLD", "RMS_RATE_TOGGLE", "RMS_CONTROL_TOGGLE"
+		"RMS_CAPTURE", "RMS_RELEASE", "RMS_RATE_HOLD", "RMS_RATE_TOGGLE", "RMS_CONTROL_TOGGLE",
+		"FDF_ADJUST", "FDF_LEFT", "FDF_RIGHT", "FDF_UP", "FDF_DOWN", "FDF_NEAR", "FDF_FAR", "FDF_TILT_UP", "FDF_TILT_DOWN"
 	};
 	inline constexpr int INPUT_NAME_COUNT = sizeof( INPUT_NAMES ) / sizeof( INPUT_NAMES[0] );
 

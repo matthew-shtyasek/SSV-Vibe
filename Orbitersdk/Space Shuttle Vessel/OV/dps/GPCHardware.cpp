@@ -102,8 +102,11 @@ namespace dps
 
 	void GPCHardware::StartIPL( Unit& u )
 	{
-		// the microcode overwrites the memory; the selected MMU (exactly one) has to answer, or the microcode does not release the unit
+		// the microcode overwrites the memory with the fixed pattern; the selected MMU (exactly one) has to answer, or the microcode does not release the unit
+		if (u.memory != Memory::EMPTY) u.memEpoch++;
 		u.memory = Memory::EMPTY;
+		u.haltTime = 0.0;
+		u.powerOnHold = false;
 		const bool one = (IPLSourceSelects( 1 ) != IPLSourceSelects( 2 ));
 		const int mmu = IPLSourceSelects( 1 ) ? 1 : 2;
 		if (one && MMUReady( mmu ))
@@ -114,29 +117,68 @@ namespace dps
 		else u.phase = Phase::IPL_LOCKED;
 	}
 
+	bool GPCHardware::IsSleepingUnit( const Unit& u ) const
+	{
+		// SLEEP (PASS User's Guide 2.3-1, DPS Workbook 2.1.1): Power ON, MODE HALT, IPL SOURCE OFF for 4.5 min; ECC continues to correct errors
+		return u.powered && (u.phase == Phase::HARDWARE) && (ModeOf( u ) == Mode::HALT) && (u.haltTime >= SLEEP_DELAY_S) && !IPLSourceSelects( 1 ) && !IPLSourceSelects( 2 );
+	}
+
 	void GPCHardware::StepUnit( Unit& u, double dt, bool bfs )
 	{
 		const Mode mode = ModeOf( u );
 		const bool power = HasPower( u );
 		const bool pbEdge = u.iplPb.IsSet() && !u.iplPrev;
 		u.iplPrev = u.iplPb.IsSet();
+		const bool wasPowered = u.powered;
 
 		if (!power)
 		{
-			// the memory is volatile: the unit starts again from nothing
+			// AP-101S CMOS memory is retained by the internal BBU; without ECC correction memory integrity degrades with time (A7-7), and once BBU energy is spent memory is lost
+			if (wasPowered)
+			{
+				if (u.phase == Phase::IPL_BOOT)
+				{
+					// interrupted bootstrap load never produced a valid loader image
+					if (u.memory != Memory::EMPTY) u.memEpoch++;
+					u.memory = Memory::EMPTY;
+				}
+				u.phase = Phase::HARDWARE;
+				u.timer = 0.0;
+				u.haltTime = 0.0;
+				u.handover = false;
+			}
 			u.powered = false;
-			u.memory = Memory::EMPTY;
-			u.phase = Phase::HARDWARE;
-			u.timer = 0.0;
-			u.haltTime = 0.0;
-			u.handover = false;
+			u.powerOnHold = true;
+			u.powerOffS += dt;
+			u.bbuCharge -= dt / BBU_FULL_BACKUP_S;
+			if (u.bbuCharge < 0.0) u.bbuCharge = 0.0;
+			if ((u.bbuCharge <= 0.0) && (u.memory != Memory::EMPTY))
+			{
+				u.memory = Memory::EMPTY;
+				u.memEpoch++;
+			}
 		}
 		else
 		{
 			u.powered = true;
+			u.powerOffS = 0.0;
+			u.bbuCharge += dt / BBU_RECHARGE_S;
+			if (u.bbuCharge > 1.0) u.bbuCharge = 1.0;
+			// PASS User's Guide 2.3-1: a GPC with retained memory must be powered up in HALT (otherwise it is held out of processing until MODE HALT is selected)
+			if (power && !wasPowered && (u.memory != Memory::EMPTY)) u.powerOnHold = true;
+			if (u.powerOnHold)
+			{
+				if (mode == Mode::HALT) u.powerOnHold = false;
+				else
+				{
+					u.phase = Phase::HARDWARE;
+					u.handover = false;
+					u.timer = 0.0;
+				}
+			}
 			const bool oneSource = (IPLSourceSelects( 1 ) != IPLSourceSelects( 2 ));
 			const bool sourceReady = oneSource && MMUReady( IPLSourceSelects( 1 ) ? 1 : 2 );
-			switch (u.phase)
+			if (!u.powerOnHold) switch (u.phase)
 			{
 				case Phase::IPL_LOCKED:
 					break;// only the power switch releases the microcode
@@ -167,11 +209,12 @@ namespace dps
 					{
 						u.haltTime += dt;
 						u.handover = false;
-						if (pbEdge) StartIPL( u );
+						// a GPC in SLEEP mode does not respond to the IPL pushbutton (PASS User's Guide 2.3-1)
+						if (pbEdge && !IsSleepingUnit( u )) StartIPL( u );
 					}
 					else
 					{
-						// the mode switch hands the unit over to the software, if there is software in the memory
+						// the mode switch hands the unit over to the software, if there is software in the memory (retained memory: no MMU access)
 						u.haltTime = 0.0;
 						if (u.memory == Memory::SYSTEM)
 						{
@@ -244,7 +287,7 @@ namespace dps
 		const bool run = u.powered && (u.phase == Phase::SOFTWARE) && u.handover && (isBfsUnit || !bfsEngaged);
 		const bool ipl = u.powered && ((u.phase == Phase::IPL_BOOT) || (u.phase == Phase::IPL_LOCKED));
 		const bool output = OutputEnabled( idx + 1 );
-		const bool sleep = u.powered && (u.phase == Phase::HARDWARE) && (ModeOf( u ) == Mode::HALT) && (u.haltTime >= SLEEP_DELAY_S);
+		const bool sleep = IsSleepingUnit( u );
 		if (run) u.runTb.SetLine();
 		else u.runTb.ResetLine();
 		if (ipl) u.iplTb.SetLine();
@@ -379,8 +422,34 @@ namespace dps
 	bool GPCHardware::Sleeping( int unitNo ) const
 	{
 		if ((unitNo < 1) || (unitNo > UNIT_COUNT)) return false;
-		const Unit& u = unit[unitNo - 1];
-		return u.powered && (u.phase == Phase::HARDWARE) && (ModeOf( u ) == Mode::HALT) && (u.haltTime >= SLEEP_DELAY_S);
+		return IsSleepingUnit( unit[unitNo - 1] );
+	}
+
+	double GPCHardware::GetBBUCharge( int unitNo ) const
+	{
+		return ((unitNo >= 1) && (unitNo <= UNIT_COUNT)) ? unit[unitNo - 1].bbuCharge : 0.0;
+	}
+
+	double GPCHardware::GetPowerOffDuration( int unitNo ) const
+	{
+		return ((unitNo >= 1) && (unitNo <= UNIT_COUNT)) ? unit[unitNo - 1].powerOffS : 0.0;
+	}
+
+	unsigned int GPCHardware::GetMemoryEpoch( int unitNo ) const
+	{
+		return ((unitNo >= 1) && (unitNo <= UNIT_COUNT)) ? unit[unitNo - 1].memEpoch : 0;
+	}
+
+	int GPCHardware::ModeSwitchPosition( int unitNo ) const
+	{
+		if ((unitNo < 1) || (unitNo > UNIT_COUNT)) return 0;
+		const Mode m = ModeOf( unit[unitNo - 1] );
+		return (m == Mode::HALT) ? 0 : ((m == Mode::STBY) ? 1 : 2);
+	}
+
+	bool GPCHardware::IsPowerOnHold( int unitNo ) const
+	{
+		return ((unitNo >= 1) && (unitNo <= UNIT_COUNT)) && unit[unitNo - 1].powerOnHold;
 	}
 
 	GPCHardware::Phase GPCHardware::GetPhase( int unitNo ) const
@@ -430,6 +499,22 @@ namespace dps
 				for (int t = 0; t < PASS_UNITS; t++) vote[v][t] = ((mask >> ((4 * v) + t)) & 1u) != 0;
 			return true;
 		}
+		// BBUn bbuCharge powerOffS memEpoch powerOnHold (BBU reserve and memory-image epoch; separate key to keep the UNITn format unchanged)
+		if (!_strnicmp( line, "BBU", 3 ) && (line[3] >= '1') && (line[3] <= '5'))
+		{
+			const int g = line[3] - '1';
+			double charge = 1.0, powerOff = 0.0;
+			unsigned int epoch = 0;
+			int hold = 0;
+			if (sscanf_s( line + 4, "%lf %lf %u %d", &charge, &powerOff, &epoch, &hold ) != 4) return false;
+			if ((charge < 0.0) || (charge > 1.0) || (powerOff < 0.0)) return false;
+			Unit& u = unit[g];
+			u.bbuCharge = charge;
+			u.powerOffS = powerOff;
+			u.memEpoch = epoch;
+			u.powerOnHold = (hold != 0);
+			return true;
+		}
 		if (_strnicmp( line, "UNIT", 4 ) != 0) return false;
 		const int g = line[4] - '1';
 		if ((g < 0) || (g >= UNIT_COUNT)) return false;
@@ -465,6 +550,9 @@ namespace dps
 			char key[8], value[96];
 			sprintf_s( key, sizeof( key ), "UNIT%d", g + 1 );
 			sprintf_s( value, sizeof( value ), "%d %d %.3f %.3f %d %d", static_cast<int>(u.memory), static_cast<int>(u.phase), u.timer, u.haltTime, u.handover ? 1 : 0, u.powered ? 1 : 0 );
+			oapiWriteScenario_string( scn, key, value );
+			sprintf_s( key, sizeof( key ), "BBU%d", g + 1 );
+			sprintf_s( value, sizeof( value ), "%.6f %.3f %u %d", u.bbuCharge, u.powerOffS, u.memEpoch, u.powerOnHold ? 1 : 0 );
 			oapiWriteScenario_string( scn, key, value );
 		}
 	}

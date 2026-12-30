@@ -624,48 +624,54 @@ namespace dps
 
 	void EntryGuidance::OnPreStep( double simt, double simdt, double mjd )
 	{
+		// Discrete 1.92 s guidance cycle (DPS Workbook): always integrate with the fixed cycle period, catching up missed cycles on long steps
+		// instead of passing an accumulated multi-second dt into the guidance integrators.
 		step += simdt;
-		if (step < 1.92) return;
+		constexpr double CYCLE = 1.92;
+		if (step < CYCLE) return;
+		int cycles = 1;
+		while ( (step - (cycles * CYCLE)) >= CYCLE && cycles < 16 ) cycles++;
+		step -= cycles * CYCLE;
+		if (step < 0.0) step = 0.0;
+		if (step >= CYCLE) step = 0.0;// bound backlog on extreme pauses
 
-		ALPHA = ReadCOMPOOL_SS( SCP_ALPHA );
-		ROLL = ReadCOMPOOL_SS( SCP_PHI );
-		TRANGE = ReadCOMPOOL_SS( SCP_TRANG );
-		VE = ReadCOMPOOL_SS( SCP_VE );
-		VI = ReadCOMPOOL_SS( SCP_VI );
-		XLFAC = ReadCOMPOOL_SS( SCP_XLFAC );
-		DRAG = ReadCOMPOOL_SS( SCP_DRAG );
-		DELAZ = ReadCOMPOOL_SS( SCP_DELAZ );
-		HLS = ReadCOMPOOL_SD( SCP_H );
-		LOD = ReadCOMPOOL_SS( SCP_LOD );
-		RDOT = ReadCOMPOOL_SS( SCP_HDOT );
-		DLRDOT = ReadCOMPOOL_SS( SCP_DLRDOT );
-		ISLECT = ReadCOMPOOL_IS( SCP_ISLECT );
+		for (int c = 0; c < cycles; c++)
+		{
+			ALPHA = ReadCOMPOOL_SS( SCP_ALPHA );
+			ROLL = ReadCOMPOOL_SS( SCP_PHI );
+			TRANGE = ReadCOMPOOL_SS( SCP_TRANG );
+			VE = ReadCOMPOOL_SS( SCP_VE );
+			VI = ReadCOMPOOL_SS( SCP_VI );
+			XLFAC = ReadCOMPOOL_SS( SCP_XLFAC );
+			DRAG = ReadCOMPOOL_SS( SCP_DRAG );
+			DELAZ = ReadCOMPOOL_SS( SCP_DELAZ );
+			HLS = ReadCOMPOOL_SD( SCP_H );
+			LOD = ReadCOMPOOL_SS( SCP_LOD );
+			RDOT = ReadCOMPOOL_SS( SCP_HDOT );
+			DLRDOT = ReadCOMPOOL_SS( SCP_DLRDOT );
+			ISLECT = ReadCOMPOOL_IS( SCP_ISLECT );
 
-		EGEXEC( step/*simdt*/ );
+			EGEXEC( CYCLE );
 
-		//sprintf_s( oapiDebugString(), 256, "ISLECT%d (DRAG - DREFP)%.3f DRAG%.3f DREFP%.3f ACLAM%.3f ACLIM%.3f ACMD1%.3f ALPCMD%.3f", ISLECT, DRAG - DREFP, DRAG, DREFP, ACLAM, ACLIM, ACMD1, ALPCMD );
+			// ROLL REF status
+			double ROLLREFLIM = 0.0;
+			if (VE >= 9500.0) ROLLREFLIM = 37.0;
+			else if (VE >= 4000.0) ROLLREFLIM = 20.0;
+			else  ROLLREFLIM = -5.0;
+			WriteCOMPOOL_IS( SCP_REF_ROL_STAT, (fabs( ROLLC[2] ) < ROLLREFLIM) ? 1 : 0 );
 
-		// ROLL REF status
-		double ROLLREFLIM = 0.0;
-		if (VE >= 9500.0) ROLLREFLIM = 37.0;
-		else if (VE >= 4000.0) ROLLREFLIM = 20.0;
-		else  ROLLREFLIM = -5.0;
-		WriteCOMPOOL_IS( SCP_REF_ROL_STAT, (fabs( ROLLC[2] ) < ROLLREFLIM) ? 1 : 0 );
-
-
-		WriteCOMPOOL_SS( SCP_ALPCMD, static_cast<float>(ALPCMD) );
-		WriteCOMPOOL_SS( SCP_DREFP, static_cast<float>(DREFP) );
-		WriteCOMPOOL_SS( SCP_ROLLCMD, static_cast<float>(ROLLC[0]) );
-		WriteCOMPOOL_SS( SCP_ROLLREF, static_cast<float>(ROLLC[2]) );
-		WriteCOMPOOL_SS( SCP_RDTREF, static_cast<float>(RDTREF) );
-		WriteCOMPOOL_SS( SCP_DRDD, static_cast<float>(DRDD) );
-		WriteCOMPOOL_SS( SCP_DLRDOT, static_cast<float>(DLRDOT) );
-		WriteCOMPOOL_SS( SCP_YL, static_cast<float>(YL) );
-		WriteCOMPOOL_SS( SCP_ACMD1, static_cast<float>(ACMD1) );
-		WriteCOMPOOL_IS( SCP_ISLECT, ISLECT );
-		WriteCOMPOOL_IS( SCP_EG_END, EG_END );
-
-		step = 0.0;
+			WriteCOMPOOL_SS( SCP_ALPCMD, static_cast<float>(ALPCMD) );
+			WriteCOMPOOL_SS( SCP_DREFP, static_cast<float>(DREFP) );
+			WriteCOMPOOL_SS( SCP_ROLLCMD, static_cast<float>(ROLLC[0]) );
+			WriteCOMPOOL_SS( SCP_ROLLREF, static_cast<float>(ROLLC[2]) );
+			WriteCOMPOOL_SS( SCP_RDTREF, static_cast<float>(RDTREF) );
+			WriteCOMPOOL_SS( SCP_DRDD, static_cast<float>(DRDD) );
+			WriteCOMPOOL_SS( SCP_DLRDOT, static_cast<float>(DLRDOT) );
+			WriteCOMPOOL_SS( SCP_YL, static_cast<float>(YL) );
+			WriteCOMPOOL_SS( SCP_ACMD1, static_cast<float>(ACMD1) );
+			WriteCOMPOOL_IS( SCP_ISLECT, ISLECT );
+			WriteCOMPOOL_IS( SCP_EG_END, EG_END );
+		}
 		return;
 	}
 
@@ -1029,8 +1035,11 @@ namespace dps
 	{
 		unsigned short J = 0;
 
-		// compute angle of attack command
-		while ((VE < VALP[IALP - 1]) && (IALP > 0)) IALP -= 1;
+		// compute angle of attack command (IALP is unsigned short and 0..9 indexes CALP*[J-1] with J = IALP+1 <= 10 and VALP[IALP-1] with IALP <= 9).
+		// Check IALP > 0 BEFORE reading VALP[IALP-1]: at IALP==0 the old order read VALP[-1] first and could wrap IALP to 65535 on OOB data.
+		const unsigned short iMax = (NALP < 9u) ? NALP : 9u;
+		if (IALP > iMax) IALP = iMax;
+		while ((IALP > 0) && (VE < VALP[IALP - 1])) IALP -= 1;
 
 		J = IALP + 1;
 		ALPCMD = CALP0[J - 1] + (VE * (CALP1[J - 1] + (CALP2[J - 1] * VE)));

@@ -350,6 +350,13 @@ namespace dps
 			NZC = tmp;
 			return true;
 		}
+		else if (!_strnicmp( keyword, "PHI0", 4 ))
+		{
+			double tmp = 0.0;
+			if (sscanf_s( value, "%lf", &tmp ) != 1) return false;
+			PHI0 = tmp;
+			return true;
+		}
 		else if (!_strnicmp( keyword, "PHILIM", 6 ))
 		{
 			double tmp = 0.0;
@@ -519,7 +526,15 @@ namespace dps
 		if (TG_END == 1) return;
 
 		step += simdt;
-		if (step < 0.96) return;
+		constexpr double CYCLE = 0.96;
+		if (step < CYCLE) return;
+		int cycles = 1;
+		while ( (step - (cycles * CYCLE)) >= CYCLE && cycles < 16 ) cycles++;
+		step -= cycles * CYCLE;
+		if (step < 0.0 || step >= CYCLE) step = 0.0;
+
+		for (int c = 0; c < cycles; c++)
+		{
 
 		// read inputs
 		IPHASE = ReadCOMPOOL_IS( SCP_IPHASE );
@@ -557,7 +572,7 @@ namespace dps
 		R2 = ReadCOMPOOL_SS( SCP_R2 );
 		RMOH = ReadCOMPOOL_SS( SCP_RMOH );
 
-		TGEXEC( step/*simdt*/ );
+		TGEXEC( CYCLE );
 
 		//sprintf_s( oapiDebugString(), 256, "DSBC_AT%.2f NZC%.2f PHIC_AT%.2f DPSAC%.2f RPRED%.2f DRPRED%.2f DELRNG%.2f EAS_CMD%.2f HERROR%.2f", DSBC_AT, NZC, PHIC_AT, DPSAC, RPRED, DRPRED, DELRNG, EAS_CMD, HERROR );
 		//sprintf_s( oapiDebugString(), 256, "PSHA%.2f RTURN%.2f NZC%.2f PHIC_AT%.2f RPRED%.2f RPRED2:%.2f RPRED3:%.2f DRPRED%.2f DELRNG%.2f HERROR%.2f", PSHA, RTURN, NZC, PHIC_AT, RPRED, RPRED2, RPRED3, DRPRED, DELRNG, HERROR );
@@ -588,8 +603,7 @@ namespace dps
 		WriteCOMPOOL_SS( SCP_EMOH, static_cast<float>(EMOH) );
 		WriteCOMPOOL_SS( SCP_HERROR, static_cast<float>(HERROR) );
 		WriteCOMPOOL_SS( SCP_PSC, static_cast<float>(PSC) );
-
-		step = 0.0;
+		}
 		return;
 	}
 
@@ -597,6 +611,12 @@ namespace dps
 	{
 		if (newMajorMode == 305) return true;
 		else return false;
+	}
+
+	void TAEMGuidance::AdoptPhaseForBfsSync( void )
+	{
+		IRESET = 0;
+		PHI0 = static_cast<double>( ReadCOMPOOL_SS( SCP_PHIC_AT ) );
 	}
 
 	void TAEMGuidance::TGEXEC( double dt )

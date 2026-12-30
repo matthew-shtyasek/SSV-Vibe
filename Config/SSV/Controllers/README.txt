@@ -43,6 +43,12 @@ INPUT       RHC_PITCH, RHC_YAW, RHC_ROLL        rotation axes (+1 = pitch up, ya
             RMS_RATE_HOLD                       RATE HOLD pushbutton of the RHC
             RMS_RATE_TOGGLE                     RATE switch of the RHC (toggles vernier / coarse)
             RMS_CONTROL_TOGGLE                  toggles the control of the RMS with the hand controllers (Ctrl+A)
+            FDF_ADJUST                          enters the kneeboard position adjustment mode / saves and exits (same as FdfAdjustKey)
+            FDF_LEFT, FDF_RIGHT                  during adjustment mode: move the kneeboard reading position left / right (2 cm steps, auto-repeat)
+            FDF_UP, FDF_DOWN                     during adjustment mode: move up / down (2 cm steps)
+            FDF_NEAR, FDF_FAR                    during adjustment mode: move closer to the reader / farther away (2 cm steps)
+            FDF_TILT_UP, FDF_TILT_DOWN           during adjustment mode: tilt the kneeboard position + / - 5 deg
+                                                While this mode is active, none of these commands (nor RHC/THC/PANEL inputs) reach the vehicle.
 SUBDEVID    Axis X, Axis Y, Axis Z, Axis RX, Axis RY, Axis RZ, Slider 0, Slider 1, Button 0 ... Button 127, POV 0H, POV 0V (hat 0,
             horizontal / vertical; same for hats 1 to 3)
 REVERSE     true to invert the axis. For a button input from an axis, "true" uses the negative half of the axis

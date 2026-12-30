@@ -258,6 +258,9 @@ namespace dps
 			void OnPreStep( double simt, double simdt, double mjd ) override;
 
 			bool OnMajorModeChange( unsigned int newMajorMode ) override;
+
+			/** Pre-ENGAGE BFS tracking sync: inhibit TGINIT from resetting an already established flight phase; start roll interpolation from BFS's own last command. */
+			void AdoptPhaseForBfsSync( void );
 	};
 
 }
