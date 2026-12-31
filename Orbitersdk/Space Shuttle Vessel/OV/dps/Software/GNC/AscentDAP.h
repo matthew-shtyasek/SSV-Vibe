@@ -80,10 +80,15 @@ public:
 	VECTOR3 CalculateEFIYVector(double Incl, double Lat, double Lng, bool north, double dt_bias) const;
 	// Get time remaining
 	double GetTimeRemaining() const;
+	// PEG convergence status for the steering gate and acceptance telemetry
+	bool IsConverged() const { return SCONV; }
 	// Get IY vector
 	VECTOR3 GetIYVector() const;
 	// Get desired insertion velocity
 	double GetVDMAG() const;
+	double GetVgoMagnitude() const { return VGOMAG; }
+	double GetVmissMagnitude() const { return length( VMISS ); }
+	double GetDvsMagnitude() const { return length( DVS ); }
 private:
 
 	void AscentGuidanceTask();
@@ -321,6 +326,11 @@ public:
 	double GetInertialVelocity( void ) const;
 	double GetThrustAcceleration( void ) const;
 	double GetTimeRemaining( void ) const;
+	bool GetPegConverged( void ) const { return pegConverged; }
+	bool GetFineCount( void ) const { return finecount; }
+	double GetPegVgoMagnitude( void ) const { return guid.GetVgoMagnitude(); }
+	double GetPegVmissMagnitude( void ) const { return guid.GetVmissMagnitude(); }
+	double GetPegDvsMagnitude( void ) const { return guid.GetDvsMagnitude(); }
 	double GetCrossTrack(void) const;
 	double GetDeltaInclination(void) const;
 
@@ -458,6 +468,7 @@ private:
 	bool MEFail[3];
 	int NSSME;
 	bool finecount;
+	bool pegConverged;
 
 	double QPOLY[4];// SSME throttle velocity
 	unsigned short THROT[4];// SSME throttle command

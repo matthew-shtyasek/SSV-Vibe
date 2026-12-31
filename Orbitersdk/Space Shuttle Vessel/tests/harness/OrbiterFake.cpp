@@ -723,9 +723,11 @@ bool VESSEL::GetWeightVector( VECTOR3& v ) const { v = _V( 0.0, -fake::Data( thi
 bool VESSEL::NonsphericalGravityEnabled( void ) const { return false; }
 bool VESSEL::Playback( void ) const { return false; }
 
-double VESSEL::GetAltitude( AltitudeMode, int* )
+double VESSEL::GetAltitude( AltitudeMode mode, int* )
 {
-	return fake::Data( this ).altitude;
+	const auto& d = fake::Data( this );
+	if (mode == ALTMODE_GROUND && d.groundAltitude > -1.0e99) return d.groundAltitude;
+	return d.altitude;
 }
 
 double VESSEL::GetBank( void ) const { return fake::Data( this ).bank; }

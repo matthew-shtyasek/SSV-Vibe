@@ -62,8 +62,8 @@ namespace dps
 	constexpr double DEFAULT_STAGE1_GUIDANCE_TABLE_VEL[STAGE1_GUIDANCE_TABLE_SIZE] = {0, 127/MPS2FPS, 341/MPS2FPS, 414/MPS2FPS, 493/MPS2FPS, 571/MPS2FPS, 678/MPS2FPS, 747/MPS2FPS, 846/MPS2FPS, 932/MPS2FPS, 1068/MPS2FPS, 1149/MPS2FPS, 1304/MPS2FPS, 1382/MPS2FPS, 1463/MPS2FPS, 1550/MPS2FPS, 1693/MPS2FPS, 1797/MPS2FPS, 2027/MPS2FPS, 2154/MPS2FPS, 2286/MPS2FPS, 2353/MPS2FPS, 2421/MPS2FPS, 2746/MPS2FPS, 3019/MPS2FPS, 3157/MPS2FPS, 3350/MPS2FPS, 3573/MPS2FPS, 3950/MPS2FPS, 5000/MPS2FPS};
 	constexpr double DEFAULT_STAGE1_GUIDANCE_TABLE_PITCH[STAGE1_GUIDANCE_TABLE_SIZE] = {90.0, 70.5, 70.1, 70.0, 69.7, 69.4, 68.6, 67.8, 66.2, 64.4, 62.1, 61.1, 59.0, 58.2, 57.8, 57.1, 54.7, 52.9, 48.7, 46.4, 43.0, 42.0, 41.6, 38.6, 36.3, 35.3, 33.9, 32.4, 29.8, 22.6};
 
-	constexpr double ASCENT_MAJOR_CYCLE = 1.0000; // time (seconds) between guidance major cycles
-	constexpr double PEG_STOP_TIME = 7.000; // time (seconds) before expected MECO to stop PEG calculations and hold constant attitude (in real life, PEG ends 40 s before MECO, but active attitude control continues)
+	constexpr double ASCENT_MAJOR_CYCLE = 1.92; // NASA TD358A PEG task major cycle [s]
+	constexpr double PEG_STOP_TIME = 10.0; // nominal second-stage open-loop/fine-count window [s]; RTLS uses 6 s below
 
 	constexpr double SSME_TAILOFF_DV_67 = 90;// fps
 	constexpr double SSME_TAILOFF_DV_91_1EO = 75;// fps
@@ -829,6 +829,7 @@ AscentDAP::AscentDAP(SimpleGPCSystem* _gpc)
 	NSSME = 3;
 
 	finecount = false;
+	pegConverged = false;
 
 	TgtSpd = 0.0;
 	timeRemaining = 0.0;
@@ -1190,11 +1191,11 @@ void AscentDAP::SecondStageGuidance( double dt )
 	{
 		STS()->CalcSSMEThrustAngles(0, ThrAngleP, ThrAngleY);
 		//Navigate();
-		// Fixed 1.0 s epoch grid anchored to whole MET seconds: identical grid phase for PASS and BFS (previously anchored to the first frame MET
-		// of each computer, which shifted PEG epochs, DVS windows and throttle transitions between PASS and BFS).
+		// Fixed 1.92 s PEG epoch grid anchored to a common MET grid for PASS and BFS (NASA TD358A, The PEG Task).
+		// Fine count is open loop: no fresh PEG solution is allowed to steer after entry.
 		if (tLastMajorCycle < 0.0) tLastMajorCycle = floor( STS()->GetMET() / ASCENT_MAJOR_CYCLE ) * ASCENT_MAJOR_CYCLE;
 		const double metNow = STS()->GetMET();
-		if (metNow >= (tLastMajorCycle + ASCENT_MAJOR_CYCLE)) {
+		if (!finecount && metNow >= (tLastMajorCycle + ASCENT_MAJOR_CYCLE)) {
 			const double missed = floor((metNow - (tLastMajorCycle + ASCENT_MAJOR_CYCLE)) / ASCENT_MAJOR_CYCLE);
 			tLastMajorCycle += (1.0 + missed) * ASCENT_MAJOR_CYCLE;
 			MajorCycle();
@@ -1211,6 +1212,7 @@ void AscentDAP::InitializeAutopilot()
 	VS = VSP = DVS = _V(0,0,0);
 	tLastMajorCycle = -1.0;
 	finecount = false;
+	pegConverged = false;
 	timeRemaining = 0.0;
 	VECTOR3 IYD;
 	double TgtAlt, TgtInc, TgtFPA, VDMAG, EarthRadius, NODE_SLOPE, T_GMTLO_REF;
@@ -1517,7 +1519,7 @@ void AscentDAP::SecondStageRateCommand()
 		degReqdRatesGuidance.data[ROLL]=0.0;
 	}
 	else {
-		if(timeRemaining>PEG_STOP_TIME)
+		if (!finecount && timeRemaining > PEG_STOP_TIME)
 		{
 			double radHeading = GetCurrentHeading();
 			double degBank = STS()->GetBank()*DEG;
@@ -1700,9 +1702,10 @@ void AscentDAP::SecondStageThrottle( double dt )
 		kinematicTgo = max( 0.0, (TgtSpd - inertialVelocity) / thrustAcceleration );
 	}
 
-	// fine count
-	// HACK only throttle back, no real count for now
-	if ((kinematicTgo <= 6.0) && (finecount == false))
+	// Nominal fine count starts 10 s before predicted MECO (RTLS 6 s), leaving time for the real 10%/s throttle-down
+	// and approximately 6 s at minimum throttle (NASA TD358A MPS Guidance Cutoff Subtask).
+	const double fineCountTime = ((GetMajorMode() >= 601) && (GetMajorMode() <= 603)) ? 6.0 : 10.0;
+	if ((kinematicTgo <= fineCountTime) && (finecount == false))
 	{
 		if (NSSME == 3 ) WriteCOMPOOL_IS( SCP_K_CMD, ReadCOMPOOL_IS( SCP_KMIN ) );
 		else WriteCOMPOOL_IS( SCP_K_CMD,  K_CO_MAX );
@@ -1735,6 +1738,11 @@ void AscentDAP::MajorCycle()
 	const double metNow = STS()->GetMET();
 	const int nOmsAssist = (OMSASS == 1 && GetMajorMode() == 103 && metNow >= (tSRBSep + 10.0) && metNow < (tSRBSep + 10.0 + NOMTM)) ? 2 : 0;
 	guid.Cycle(pos, vel, ReadClock(), ReadCOMPOOL_IS(SCP_K_CMD), NSSME, nOmsAssist, STS()->GetMass(), DVS, U_STEER);
+	pegConverged = guid.IsConverged();
+	const double tgoPeg = guid.GetTimeRemaining();
+	if (std::isfinite( tgoPeg )) timeRemaining = tgoPeg;
+	// Record convergence for diagnostics. A historically complete pre-convergence hold requires validated mission tracking;
+	// retain the existing SSV steering behavior here rather than freezing flight on the synthetic unconverged model.
 
 	// Convert to old steering system
 	MATRIX3 M_EF_M50;
@@ -1762,14 +1770,12 @@ void AscentDAP::MajorCycle()
 
 	//sprintf_s(oapiDebugString(), 128, "Heading %lf deg, Pitch %lf deg", radHeading * DEG, radPitch * DEG);
 
-	const double tgoPeg = guid.GetTimeRemaining();
 	const double pPitch = radPitch * DEG;
 	if (!std::isfinite( pPitch ) || !std::isfinite( radHeading )) return;
 
 	// Use outputs
 	target_pitch = pPitch;
 	radTargetHeading = radHeading;
-	if (std::isfinite( tgoPeg )) timeRemaining = tgoPeg;
 
 	// From old Guide(): bound the held pitch rate command so a post-freeze PEG reconvergence cannot command a violent attitude slew
 	const double rawPDot = (target_pitch - ThrAngleP * cos(STS()->GetBank()) - STS()->GetPitch() * DEG) / (2 * ASCENT_MAJOR_CYCLE);
@@ -1982,7 +1988,6 @@ namespace ascentplot
 		const double rad2deg = 57.29577951308232;
 		const double earthR = (p.earthRadiusM > 6.0e6) ? p.earthRadiusM : 6371010.0;
 		const double fpaDeg = p.targetFpaRad * rad2deg;
-		const double incDeg = p.targetIncRad * rad2deg;
 		const double inc = p.targetIncRad;
 		const double vHTgt = p.targetVelMps * cos( p.targetFpaRad );
 
@@ -2016,10 +2021,7 @@ namespace ascentplot
 		auto runPass = [&]( double targetAlt, double pitchBias, std::vector<RefSample>& out, double& tSepOut )
 		{
 			out.clear();
-			double lat0Deg = 28.5;
-			if (lat0Deg > (incDeg - 3.4)) lat0Deg = incDeg - 3.4;
-			if (lat0Deg < 3.0) lat0Deg = 3.0;
-			const double lat0 = lat0Deg / rad2deg;
+			const double lat0 = 28.6086 / rad2deg;// KSC; dogleg is a steering history, not a fictitious launch-site latitude shift
 			const double azSin = std::clamp( cos( inc ) / cos( lat0 ), -1.0, 1.0 );
 			const double azN = asin( azSin );
 			const VECTOR3 zAxis = _V( 0.0, 0.0, 1.0 );

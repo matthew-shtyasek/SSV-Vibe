@@ -12,8 +12,8 @@ namespace ascentplot
 	struct RefSample
 	{
 		double airspeedRelFps;   // TRAJ 1 X: magnitude of velocity relative to the rotating atmosphere [ft/s]
-		double vhiRelFps;        // TRAJ 2 main plot X: horizontal component of Earth-relative velocity [ft/s]
-		double inertialMagFps;   // TRAJ 2 Vr bar X: magnitude of inertial velocity [ft/s]
+		double vhiRelFps;        // retained by the [E] offline profile; not the TRAJ 2 chart coordinate
+		double inertialMagFps;   // TRAJ 2 main plot and Vr bar X: magnitude of inertial velocity [ft/s]
 		double altFt;            // altitude above mean reference radius [ft]
 		double pitchDeg;         // reference thrust direction angle above local horizon [deg]
 	};
@@ -43,26 +43,51 @@ namespace ascentplot
 		double ClampY( double y ) const { return (std::clamp)( y, yTop, yBottom ); }
 		double SymbolX( double v ) const { return ClampX( ToX( v ) ); }
 		double SymbolY( double h ) const { return ClampY( ToY( h ) ); }
+
+		/** Liang-Barsky clipping in MDU pixels; off-chart reference segments are not drawn. */
+		bool ClipSegment( double& ax, double& ay, double& bx, double& by ) const
+		{
+			if (!std::isfinite( ax ) || !std::isfinite( ay ) || !std::isfinite( bx ) || !std::isfinite( by )) return false;
+			const double dx = bx - ax, dy = by - ay;
+			double t0 = 0.0, t1 = 1.0;
+			auto clip = [&]( double p, double q ) -> bool
+			{
+				if (p == 0.0) return q >= 0.0;
+				const double r = q / p;
+				if (p < 0.0)
+				{
+					if (r > t1) return false;
+					if (r > t0) t0 = r;
+				}
+				else
+				{
+					if (r < t0) return false;
+					if (r < t1) t1 = r;
+				}
+				return true;
+			};
+			if (!(clip( -dx, ax - x0 ) && clip( dx, x1 - ax ) && clip( -dy, ay - yTop ) && clip( dy, yBottom - ay ))) return false;
+			if (t1 < 1.0) { bx = ax + t1 * dx; by = ay + t1 * dy; }
+			if (t0 > 0.0) { ax += t0 * dx; ay += t0 * dy; }
+			return true;
+		}
 	};
 
-	/** Chart domain from the reference profile ONLY (with fixed margins). Actual flight values never widen or shift it. */
-	inline Scale MakeScaleFromReference( const std::vector<RefSample>& ref, bool traj1, double x0, double x1, double yTop, double yBottom )
+	/** Fixed chart domains from USA007171 Rev A, sections 6.3.1 and 6.3.2. */
+	inline Scale MakeScale( bool traj1, double x0, double x1, double yTop, double yBottom )
 	{
 		Scale s;
 		s.x0 = x0; s.x1 = x1; s.yTop = yTop; s.yBottom = yBottom;
-		double vmin = 0.0, vmax = 0.0, hmax = 0.0;
-		for (const auto& r : ref)
+		if (traj1)
 		{
-			const double v = traj1 ? r.airspeedRelFps : r.vhiRelFps;
-			if (v < vmin) vmin = v;
-			if (v > vmax) vmax = v;
-			if (r.altFt > hmax) hmax = r.altFt;
+			s.vMin = 0.0; s.vMax = 5000.0;
+			s.hMin = 0.0; s.hMax = 170000.0;
 		}
-		const double spanV = (vmax - vmin > 1000.0) ? (vmax - vmin) : 1000.0;
-		s.vMin = (vmin < 0.0) ? vmin : 0.0;
-		s.vMax = vmax + 0.04 * spanV;
-		s.hMin = 0.0;
-		s.hMax = (hmax > 100000.0) ? (hmax * 1.05) : 400000.0;
+		else
+		{
+			s.vMin = 5000.0; s.vMax = 26000.0;
+			s.hMin = 140000.0; s.hMax = 525000.0;
+		}
 		return s;
 	}
 
@@ -122,35 +147,66 @@ namespace ascentplot
 		return r;
 	}
 
-	/** Result of a 2D local polar predictor integration. */
+	/** Result in the native X/Y quantities of either ascent trajectory chart. */
 	struct PredState
 	{
-		double altFt, vHorizFps, vUpFps;
+		double velocityFps = 0.0, altFt = 0.0;
 	};
 
 	/**
-	 * Forward 2D point-mass predictor in local polar coordinates (radial r and horizontal range):
-	 * dh/dt = vUp, dr = earthR + h, dvUp/dt = a*sin(theta) - mu/r^2 + vHoriz^2/r, dvHoriz/dt = a*cos(theta) along track.
-	 * Uses one consistent altitude/radius definition with the chart (no extra sqrt(r^2+x^2) offset and no bank sign hack).
+	 * FSSR ascent display predictor history (STS 83-0020V3-34, B.4.160.1/.2 and B.4.206.1/.2).
+	 * Four samples are retained at 0.96 s intervals. The median of the three successive deltas rejects
+	 * a single sample spike; the 20/30/60 s prediction is linear in V and quadratic in altitude.
 	 */
-	inline PredState Predict( double altFt, double vHorizFps, double vUpFps, double thrustAccFps2, double thrustAngleAboveHorizRad, double seconds, double muFt3S2, double earthRFt )
+	class PredictorHistory
 	{
-		PredState s = {altFt, vHorizFps, vUpFps};
-		if (!(seconds > 0.0)) return s;
-		const int n = (std::max)( 1, static_cast<int>( std::ceil( seconds / 0.5 ) ) );
-		const double dt = seconds / n;
-		const double sinT = std::sin( thrustAngleAboveHorizRad ), cosT = std::cos( thrustAngleAboveHorizRad );
-		for (int k = 0; k < n; k++)
+		static constexpr double SAMPLE_INTERVAL = 0.96;
+		unsigned int activeGate = 0;
+		bool initialized = false;
+		double lastSampleTime = 0.0;
+		double V[4] = {0.0, 0.0, 0.0, 0.0};
+		double H[4] = {0.0, 0.0, 0.0, 0.0};
+		double HDOT[4] = {0.0, 0.0, 0.0, 0.0};
+
+		static double Median3( double a, double b, double c )
 		{
-			const double r = (std::max)( 1.0e6, earthRFt + s.altFt );
-			const double aUp = thrustAccFps2 * sinT - muFt3S2 / (r * r) + (s.vHorizFps * s.vHorizFps) / r;
-			const double aH = thrustAccFps2 * cosT - (s.vUpFps * s.vHorizFps) / r;
-			s.altFt += s.vUpFps * dt;
-			s.vUpFps += aUp * dt;
-			s.vHorizFps = (std::max)( 0.0, s.vHorizFps + aH * dt );
+			return (std::max)( (std::min)( a, b ), (std::min)( (std::max)( a, b ), c ) );
 		}
-		return s;
-	}
+		void Initialize( unsigned int gate, double sampleTime, double velocityFps, double altFt, double hDotFps )
+		{
+			activeGate = gate; initialized = true; lastSampleTime = sampleTime;
+			for (int i = 0; i < 4; i++) { V[i] = velocityFps; H[i] = altFt; HDOT[i] = hDotFps; }
+		}
+	public:
+		/** Returns true only when a new history sample was accepted. A gate/time discontinuity reinitializes all four samples. */
+		bool Update( unsigned int gate, double sampleTime, double velocityFps, double altFt, double hDotFps )
+		{
+			if (!std::isfinite( sampleTime ) || !std::isfinite( velocityFps ) || !std::isfinite( altFt ) || !std::isfinite( hDotFps )) return false;
+			const double elapsed = sampleTime - lastSampleTime;
+			if (!initialized || activeGate != gate || elapsed < -1.0e-9 || elapsed > (2.0 * SAMPLE_INTERVAL + 1.0e-9))
+			{
+				Initialize( gate, sampleTime, velocityFps, altFt, hDotFps );
+				return true;
+			}
+			if (elapsed < (SAMPLE_INTERVAL - 1.0e-9)) return false;
+			for (int i = 0; i < 3; i++) { V[i] = V[i + 1]; H[i] = H[i + 1]; HDOT[i] = HDOT[i + 1]; }
+			V[3] = velocityFps; H[3] = altFt; HDOT[3] = hDotFps;
+			lastSampleTime = sampleTime;
+			return true;
+		}
+		bool IsInitialized() const { return initialized; }
+		PredState Predict( double seconds ) const
+		{
+			PredState s = {V[3], H[3]};
+			if (!initialized || !(seconds > 0.0)) return s;
+			const double deltaV = Median3( V[3] - V[2], V[2] - V[1], V[1] - V[0] );
+			const double deltaH = Median3( H[3] - H[2], H[2] - H[1], H[1] - H[0] );
+			const double deltaHDOT = Median3( HDOT[3] - HDOT[2], HDOT[2] - HDOT[1], HDOT[1] - HDOT[0] );
+			s.velocityFps = V[3] + (deltaV / SAMPLE_INTERVAL) * seconds;
+			s.altFt = H[3] + (deltaH / SAMPLE_INTERVAL) * seconds + 0.5 * (deltaHDOT / SAMPLE_INTERVAL) * seconds * seconds;
+			return s;
+		}
+	};
 }
 
 #endif// _ASCENTTRAJPLOT_H_

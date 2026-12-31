@@ -896,7 +896,7 @@ namespace dps
 						if (ReadCOMPOOL_SD( SCP_H ) > 30000.0) OnPaint_VERTSIT1_PASS( pMDU );
 						else OnPaint_VERTSIT2_PASS( pMDU );
 						return true;
-					case 601: case 602: case 603: OnPaint_ASCENTTRAJ2_PASS( pMDU ); return true;
+					case 601: case 602: case 603: break;// RTLS TRAJ 2 is a separate, not yet implemented BFS format
 					default: break;
 				}
 				PrintCommonHeader( "       BFS", pMDU );
@@ -4185,12 +4185,16 @@ namespace dps
 		const ascentplot::RefParams refP = {oapiGetSize( STS()->GetSurfaceRef() ),
 			STS()->GetMissionData()->GetMECOAlt(), STS()->GetMissionData()->GetMECOVel(), STS()->GetMissionData()->GetMECOFPA(), STS()->GetMissionData()->GetMECOInc()};
 		EnsureAscentReference( refP );
-		const ascentplot::Scale sc = ascentplot::MakeScaleFromReference( ascentRefProf, true, 78.0, 482.0, 56.0, 324.0 );
+		const ascentplot::Scale sc = ascentplot::MakeScale( true, 78.0, 482.0, 56.0, 324.0 );
 		if (!ascentRefProf.empty())
 		{
 			for (size_t i = 1; i < ascentRefProf.size(); i++)
-				pMDU->Line( Round( sc.ToX( ascentRefProf[i - 1].airspeedRelFps ) ), Round( sc.ToY( ascentRefProf[i - 1].altFt ) ),
-					Round( sc.ToX( ascentRefProf[i].airspeedRelFps ) ), Round( sc.ToY( ascentRefProf[i].altFt ) ) );
+			{
+				double ax = sc.ToX( ascentRefProf[i - 1].airspeedRelFps ), ay = sc.ToY( ascentRefProf[i - 1].altFt );
+				double bx = sc.ToX( ascentRefProf[i].airspeedRelFps ), by = sc.ToY( ascentRefProf[i].altFt );
+				if (sc.ClipSegment( ax, ay, bx, by ))
+					pMDU->Line( Round( ax ), Round( ay ), Round( bx ), Round( by ) );
+			}
 
 			// pitch-angle reference ticks on the profile itself (labels 40/50/60/70 placed from the profile where pitch crosses those values)
 			const double pitchMarks[4] = {40.0, 50.0, 60.0, 70.0};
@@ -4201,9 +4205,11 @@ namespace dps
 				for (int m = 0; m < 4; m++)
 					if (!found[m] && (p0 - pitchMarks[m]) * (p1 - pitchMarks[m]) <= 0.0)
 					{
+						double tx = sc.ToX( ascentRefProf[i].airspeedRelFps ), ty = sc.ToY( ascentRefProf[i].altFt );
+						double bx = tx, by = ty + 8.0;
+						if (!sc.ClipSegment( tx, ty, bx, by )) continue;
 						found[m] = true;
-						const double tx = sc.ToX( ascentRefProf[i].airspeedRelFps ), ty = sc.ToY( ascentRefProf[i].altFt );
-						pMDU->Line( Round( tx ), Round( ty ), Round( tx ), Round( ty ) + 8 );
+						pMDU->Line( Round( tx ), Round( ty ), Round( bx ), Round( by ) );
 						char lb[8]; sprintf_s( lb, sizeof( lb ), "%d", static_cast<int>( pitchMarks[m] ) );
 						const int col = (std::max)( 1, (std::min)( 49, Round( tx * 0.1 ) - 1 ) );
 						const int row = (std::max)( 1, (std::min)( 23, Round( ty / 14.0 ) ) );
@@ -4245,19 +4251,16 @@ namespace dps
 		pMDU->Line( stX - 6, stY + 6, stX + 6, stY + 6, dps::DEUATT_OVERBRIGHT );
 		pMDU->Line( stX + 6, stY + 6, stX, stY - 6, dps::DEUATT_OVERBRIGHT );
 
-		VECTOR3 thr;
-		STS()->GetThrustVector( thr );
-		const double mKg = STS()->GetMass();
-		const double thrustAccFps = (mKg > 1.0) ? (length( thr ) / mKg) * MPS2FPS : 0.0;
 		VECTOR3 LVLH_Vel;
 		GetGPCLVLHVel( LVLH_Vel );
-		const double vUpFps = -LVLH_Vel.z;
-		const double earthRFt = refP.earthRadiusM * MPS2FPS;
-		const double muFt3S2 = 3.986004418e14 * MPS2FPS * MPS2FPS * MPS2FPS;
-		// 20s point-mass predictor integrated in polar coordinates on the same axis scales
-		const auto pred = ascentplot::Predict( Altitude, VR, vUpFps, thrustAccFps, STS()->GetPitch(), 20.0, muFt3S2, earthRFt );
-		const short px = static_cast<short>( sc.SymbolX( pred.vHorizFps ) ), py = static_cast<short>( sc.SymbolY( pred.altFt ) );
-		pMDU->Ellipse( px - 6, py - 6, px + 6, py + 6, dps::DEUATT_OVERBRIGHT );
+		const double displayTime = GetGPC()->IsBFS() ? GetGPC()->BfsClockSeconds() : STS()->GetMET();
+		ascentTraj1Predictor.Update( GetMajorMode(), displayTime, VR, Altitude, -LVLH_Vel.z );
+		if (ascentTraj1Predictor.IsInitialized())
+		{
+			const auto pred = ascentTraj1Predictor.Predict( 20.0 );
+			const short px = static_cast<short>( sc.SymbolX( pred.velocityFps ) ), py = static_cast<short>( sc.SymbolY( pred.altFt ) );
+			pMDU->Ellipse( px - 6, py - 6, px + 6, py + 6, dps::DEUATT_OVERBRIGHT );
+		}
 		return;
 	}
 
@@ -4284,11 +4287,15 @@ namespace dps
 		const ascentplot::RefParams refP = {oapiGetSize( STS()->GetSurfaceRef() ),
 			STS()->GetMissionData()->GetMECOAlt(), STS()->GetMissionData()->GetMECOVel(), STS()->GetMissionData()->GetMECOFPA(), STS()->GetMissionData()->GetMECOInc()};
 		EnsureAscentReference( refP );
-		const ascentplot::Scale sc = ascentplot::MakeScaleFromReference( ascentRefProf, false, 100.0, 496.0, 56.0, 324.0 );
+		const ascentplot::Scale sc = ascentplot::MakeScale( false, 100.0, 496.0, 56.0, 324.0 );
 		if (!ascentRefProf.empty())
 			for (size_t i = 1; i < ascentRefProf.size(); i++)
-				pMDU->Line( Round( sc.ToX( ascentRefProf[i - 1].vhiRelFps ) ), Round( sc.ToY( ascentRefProf[i - 1].altFt ) ),
-					Round( sc.ToX( ascentRefProf[i].vhiRelFps ) ), Round( sc.ToY( ascentRefProf[i].altFt ) ) );
+			{
+				double ax = sc.ToX( ascentRefProf[i - 1].inertialMagFps ), ay = sc.ToY( ascentRefProf[i - 1].altFt );
+				double bx = sc.ToX( ascentRefProf[i].inertialMagFps ), by = sc.ToY( ascentRefProf[i].altFt );
+				if (sc.ClipSegment( ax, ay, bx, by ))
+					pMDU->Line( Round( ax ), Round( ay ), Round( bx ), Round( by ) );
+			}
 
 		pMDU->Line( 270, 151, 322, 159 );
 		pMDU->Line( 322, 159, 388, 166 );
@@ -4393,30 +4400,27 @@ namespace dps
 		VECTOR3 LVLH_Vel;
 		GetGPCLVLHVel( LVLH_Vel );
 
-		// Current vehicle state on the exact same axis scales as the mission reference profile (VHI horizontal relative velocity, altitude above oapiGetSize)
-		const double VHI = LVLH_Vel.x;
+		// FSSR B.4.160.2/B.4.206.2: the central TRAJ 2 X coordinate is inertial velocity magnitude.
+		const double VI = inertialVelocity;
 		const double Altitude = STS()->GetAltitude() * MPS2FPS;
 		const short stY = static_cast<short>( sc.SymbolY( Altitude ) );
-		const short stX = static_cast<short>( sc.SymbolX( VHI ) );
-		pMDU->Line( stX, stY - 6, stX - 6, stY + 6, dps::DEUATT_OVERBRIGHT );
-		pMDU->Line( stX - 6, stY + 6, stX + 6, stY + 6, dps::DEUATT_OVERBRIGHT );
-		pMDU->Line( stX + 6, stY + 6, stX, stY - 6, dps::DEUATT_OVERBRIGHT );
+		const short stX = static_cast<short>( sc.SymbolX( VI ) );
+		pMDU->Line( stX + 6, stY, stX - 6, stY - 6, dps::DEUATT_OVERBRIGHT );
+		pMDU->Line( stX - 6, stY - 6, stX - 6, stY + 6, dps::DEUATT_OVERBRIGHT );
+		pMDU->Line( stX - 6, stY + 6, stX + 6, stY, dps::DEUATT_OVERBRIGHT );
 
-		// Polar 2D point-mass predictors on the same scales (no bank-sign hack and no extra curvature offset on an already radial altitude)
-		VECTOR3 thrVec;
-		STS()->GetThrustVector( thrVec );
-		const double mKg = STS()->GetMass();
-		const double thrustAccFps = (mKg > 1.0) ? (length( thrVec ) / mKg) * MPS2FPS : 0.0;
-		const double vUpFps = -LVLH_Vel.z;
-		const double earthRFt = refP.earthRadiusM * MPS2FPS;
-		const double muFt3S2 = 3.986004418e14 * MPS2FPS * MPS2FPS * MPS2FPS;
-		const auto pred30 = ascentplot::Predict( Altitude, VHI, vUpFps, thrustAccFps, STS()->GetPitch(), 30.0, muFt3S2, earthRFt );
-		const int p30x = Round( sc.SymbolX( pred30.vHorizFps ) ), p30y = Round( sc.SymbolY( pred30.altFt ) );
-		pMDU->Ellipse( p30x - 6, p30y - 6, p30x + 6, p30y + 6, dps::DEUATT_OVERBRIGHT );
+		const double displayTime = GetGPC()->IsBFS() ? GetGPC()->BfsClockSeconds() : STS()->GetMET();
+		ascentTraj2Predictor.Update( GetMajorMode(), displayTime, VI, Altitude, -LVLH_Vel.z );
+		if (ascentTraj2Predictor.IsInitialized())
+		{
+			const auto pred30 = ascentTraj2Predictor.Predict( 30.0 );
+			const int p30x = Round( sc.SymbolX( pred30.velocityFps ) ), p30y = Round( sc.SymbolY( pred30.altFt ) );
+			pMDU->Ellipse( p30x - 6, p30y - 6, p30x + 6, p30y + 6, dps::DEUATT_OVERBRIGHT );
 
-		const auto pred60 = ascentplot::Predict( Altitude, VHI, vUpFps, thrustAccFps, STS()->GetPitch(), 60.0, muFt3S2, earthRFt );
-		const int p60x = Round( sc.SymbolX( pred60.vHorizFps ) ), p60y = Round( sc.SymbolY( pred60.altFt ) );
-		pMDU->Ellipse( p60x - 6, p60y - 6, p60x + 6, p60y + 6, dps::DEUATT_OVERBRIGHT );
+			const auto pred60 = ascentTraj2Predictor.Predict( 60.0 );
+			const int p60x = Round( sc.SymbolX( pred60.velocityFps ) ), p60y = Round( sc.SymbolY( pred60.altFt ) );
+			pMDU->Ellipse( p60x - 6, p60y - 6, p60x + 6, p60y + 6, dps::DEUATT_OVERBRIGHT );
+		}
 		return;
 	}
 

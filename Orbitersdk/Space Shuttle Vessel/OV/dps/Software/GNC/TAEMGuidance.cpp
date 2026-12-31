@@ -223,10 +223,43 @@ namespace dps
 		QBD = 0.0;
 		DSBI = 0.0;
 		DSBC = 0.0;
+		DSBC_AT = 0.0;
+		PHIC = 0.0;
+		PHIC_AT = 0.0;
+		DPSAC = 0.0;
+		HERROR = 0.0;
+		DELRNG = 0.0;
+		EOW = 0.0;
+		EN = 0.0;
+		ES = 0.0;
+		EMEP = 0.0;
+		EMOH = 0.0;
+		RPRED = 0.0;
+		RPRED2 = 0.0;
+		RPRED3 = 0.0;
+		DRPRED = 0.0;
+		RCIR = 0.0;
+		XCIR = 0.0;
+		YCIR = 0.0;
+		XHAC = 0.0;
+		XALI = 0.0;
+		DHDRRF = 0.0;
+		QBREF = 0.0;
+		QBERR = 0.0;
+		IEL = 1;
+		IGS = 1;
+		IGI = 1;
+		IPHASE = 1;
+		TG_END = 0;
+		MEP = 0;
+		S = 1.0;
+		RWID0 = 1;
 
 		PSC = 0.0;
 
 		step = 0.96;
+		bfsSyncPhase = 0xFFFFu;
+		bfsSyncEnd = 0;
 
 		ISR = RFTC;
 
@@ -326,6 +359,8 @@ namespace dps
 		PSOHAL = 200.0;
 
 		PHILIM = PHILM1;// nonzero valid initial roll limit before first TGINIT (e.g. IRESET=0 restored state)
+		DNZUL = DNZUC1;
+		DNZLL = DNZLC1;
 		WriteCOMPOOL_IS( SCP_OTT_ST_IN, 0 );
 		WriteCOMPOOL_IS( SCP_SW_TO_MEP, 0 );
 		return;
@@ -408,6 +443,27 @@ namespace dps
 			DSBC = tmp;
 			return true;
 		}
+		else if (_stricmp( keyword, "S" ) == 0)
+		{
+			double tmp = 0.0;
+			if (sscanf_s( value, "%lf", &tmp ) != 1) return false;
+			S = tmp;
+			return true;
+		}
+		else if (!_strnicmp( keyword, "ISR", 3 ))
+		{
+			double tmp = 0.0;
+			if (sscanf_s( value, "%lf", &tmp ) != 1) return false;
+			ISR = tmp;
+			return true;
+		}
+		else if (!_strnicmp( keyword, "PHIC", 4 ))
+		{
+			double tmp = 0.0;
+			if (sscanf_s( value, "%lf", &tmp ) != 1) return false;
+			PHIC = tmp;
+			return true;
+		}
 		else return false;
 	}
 
@@ -423,6 +479,9 @@ namespace dps
 		oapiWriteScenario_float( scn, "QBD", QBD );
 		oapiWriteScenario_float( scn, "DSBI", DSBI );
 		oapiWriteScenario_float( scn, "DSBC", DSBC );
+		oapiWriteScenario_float( scn, "S", S );
+		oapiWriteScenario_float( scn, "ISR", ISR );
+		oapiWriteScenario_float( scn, "PHIC", PHIC );
 		return;
 	}
 
@@ -622,15 +681,65 @@ namespace dps
 
 	void TAEMGuidance::AdoptPhaseForBfsSync( void )
 	{
-		IRESET = 0;
+		// A transferred phase is not a transfer of PASS's guidance solution. Initialize BFS's own filters and all phase-dependent
+		// limits before accepting the sequenced phase; otherwise a cold BFS carries DNZLL=DNZUL=0 and commands exactly zero NZC.
+		const unsigned short syncedPhase = ReadCOMPOOL_IS( SCP_IPHASE );
+		const unsigned short syncedEnd = ReadCOMPOOL_IS( SCP_TG_END );
+		if ((IRESET == 1) || !(DNZUL > DNZLL) || !(PHILIM > 0.0) || !std::isfinite( QBARF ))
+		{
+			// Defer TGINIT until the first guidance cycle: TAEM_UPP then supplies live QBAR for BFS's own filter.
+			// The transferred phase is re-applied immediately after that initialization.
+			QBAR = ReadCOMPOOL_SS( SCP_QBAR );
+			bfsSyncPhase = (syncedPhase <= 3) ? syncedPhase : 1;
+			bfsSyncEnd = (syncedEnd != 0) ? 1 : 0;
+			IRESET = 1;
+		}
+		else IRESET = 0;
+		IPHASE = (syncedPhase <= 3) ? syncedPhase : 1;
+		TG_END = (syncedEnd != 0) ? 1 : 0;
+		if ((QBARF <= 0.0) && (QBAR > 0.0)) QBARF = QBAR;
+		YSGN = ReadCOMPOOL_SS( SCP_YSGN );
 		PHI0 = static_cast<double>( ReadCOMPOOL_SS( SCP_PHIC_AT ) );
+		PHIC = PHI0;
+		PHIC_AT = PHI0;
+		switch (IPHASE)
+		{
+			case 0:
+				PHILIM = PHILM0;
+				S = (YSGN < 0.0) ? 1.0 : -1.0;
+				PSD = ReadCOMPOOL_SS( SCP_PSD );
+				PSHA = ReadCOMPOOL_SS( SCP_PSHA );
+				{
+					const double SPSI = S * RES180( PSD );
+					if ((SPSI < 0.0) && (PSHA < 90.0)) S = -S;
+				}
+				break;
+			case 2:
+				PHILIM = PHILM2;
+				break;
+			case 3:
+				PHILIM = PHILM3;
+				DNZUL = DNZUC2;
+				DNZLL = DNZLC2;
+				break;
+			default:
+				PHILIM = PHILM1;
+				DNZUL = DNZUC1;
+				DNZLL = DNZLC1;
+				break;
+		}
 	}
 
 	void TAEMGuidance::TGEXEC( double dt )
 	{
-		// Also initialize when PHILIM was never initialized (e.g. a partial BFS block with IRESET=0 and PHILIM=0):
-		// flying TAEM with an uninitialized 0-deg roll limit is invalid and used to assert in TGPHIC range().
-		if ((IRESET == 1) || (RWID != RWID0) || !(PHILIM > 0.0) || !std::isfinite( PHILIM )) TGINIT();
+		// A valid TAEM state must have a nonzero normal-acceleration command envelope as well as a roll limit. Partial scenario/BFS
+		// blocks with IRESET=0 are re-initialized instead of silently clamping every NZC to zero.
+		if ((IRESET == 1) || (RWID != RWID0) || !(PHILIM > 0.0) || !std::isfinite( PHILIM ) || !(DNZUL > DNZLL)) TGINIT();
+		if (bfsSyncPhase != 0xFFFFu)
+		{
+			AdoptPhaseForBfsSync();
+			bfsSyncPhase = 0xFFFFu;
+		}
 		TGXHAC();
 		GTP();
 		TGCOMP( dt );

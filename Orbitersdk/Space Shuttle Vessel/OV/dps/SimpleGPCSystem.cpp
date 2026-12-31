@@ -57,6 +57,7 @@ Date         Developer
 2026/04/05   indy91
 ********************************************/
 #include <cassert>
+#include <cstring>
 #include "SimpleGPCSystem.h"
 #include "GPCHardware.h"
 #include "BfsRules.h"
@@ -2041,6 +2042,10 @@ void SimpleGPCSystem::SyncBfsStatusInputsFromPass( const SimpleGPCSystem* pass, 
 	// on track acquisition or MM entry. After that SPEC 50 selections arrive via DK listen (or local BFS keyboard) and are not overwritten per frame.
 	// NO guidance solutions (ROLLCMD/ALPCMD/PHIC/NZ_CMD/DECC/DAC) and NO fault/clock words are copied; BFS computes its own solutions.
 	if (pass == NULL) return;
+	const unsigned short oldPhase[] = {
+		ReadCOMPOOL_IS( SCP_TG_END ), ReadCOMPOOL_IS( SCP_EG_END ), ReadCOMPOOL_IS( SCP_IPHASE ),
+		ReadCOMPOOL_IS( SCP_PMODE ), ReadCOMPOOL_IS( SCP_FMODE ), ReadCOMPOOL_IS( SCP_ISLECT )
+	};
 	static const unsigned int phaseIs[] = {
 		SCP_FLATTURN, SCP_WOWLON, SCP_ROLLOUT, SCP_HUD_WOWLON, SCP_HUD_ROLLOUT,
 		SCP_TG_END, SCP_EG_END, SCP_IPHASE, SCP_PMODE, SCP_FMODE, SCP_ISLECT
@@ -2051,6 +2056,11 @@ void SimpleGPCSystem::SyncBfsStatusInputsFromPass( const SimpleGPCSystem* pass, 
 	};
 	for (unsigned int addr : phaseIs) WriteCOMPOOL_IS( addr, pass->ReadCOMPOOL_IS( addr ) );
 	if (fullTargets) for (unsigned int addr : targetIs) WriteCOMPOOL_IS( addr, pass->ReadCOMPOOL_IS( addr ) );
+	const unsigned short newPhase[] = {
+		ReadCOMPOOL_IS( SCP_TG_END ), ReadCOMPOOL_IS( SCP_EG_END ), ReadCOMPOOL_IS( SCP_IPHASE ),
+		ReadCOMPOOL_IS( SCP_PMODE ), ReadCOMPOOL_IS( SCP_FMODE ), ReadCOMPOOL_IS( SCP_ISLECT )
+	};
+	if (!fullTargets && (std::memcmp( oldPhase, newPhase, sizeof( oldPhase ) ) != 0)) BfsAdoptPhaseFlagsForSync();
 }
 
 void SimpleGPCSystem::BfsSnapshotStateVectorFromPass( const SimpleGPCSystem* pass )

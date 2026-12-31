@@ -79,7 +79,8 @@ namespace fake
 		std::vector<Force> forces;// the forces applied by AddForce since ClearForces
 		double atmPressure = 0.0;// [Pa] what GetAtmPressure returns
 		double dynPressure = 0.0;// [Pa] what GetDynPressure returns
-		double altitude = 0.0;// [m] what GetAltitude returns
+		double altitude = 0.0;// [m] what GetAltitude returns (atmosphere/reference-body altitude)
+		double groundAltitude = -1.0e100;// [m] optional ALTMODE_GROUND terrain AGL; sentinel preserves legacy single-altitude tests
 		double thrusterGroupLevel = 0.0;// what GetThrusterGroupLevel returns for any group
 		double airspeed = 0.0, groundspeed = 0.0;// [m/s] what GetAirspeed and GetGroundspeed return
 		double aoa = 0.0, pitch = 0.0;// [rad] what GetAOA and GetPitch return

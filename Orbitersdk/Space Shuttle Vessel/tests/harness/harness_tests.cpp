@@ -7044,8 +7044,8 @@ namespace
 
 	struct EntryOutputs
 	{
-		double trang, delaz, acmd1, alpcmd, rollcmd;// [NM], [deg], [deg], [deg], [deg]
-		unsigned short islect, egEnd;
+		double trang, delaz, acmd1, alpcmd, rollcmd, rollref;// [NM], [deg], [deg], [deg], [deg], [deg]
+		unsigned short islect, egEnd, refRolStat;
 		unsigned short majorMode;
 	};
 
@@ -7066,8 +7066,10 @@ namespace
 		o.acmd1 = s.gncGpc->ReadCOMPOOL_SS( SCP_ACMD1 );
 		o.alpcmd = s.gncGpc->ReadCOMPOOL_SS( SCP_ALPCMD );
 		o.rollcmd = s.gncGpc->ReadCOMPOOL_SS( SCP_ROLLCMD );
+		o.rollref = s.gncGpc->ReadCOMPOOL_SS( SCP_ROLLREF );
 		o.islect = s.gncGpc->ReadCOMPOOL_IS( SCP_ISLECT );
 		o.egEnd = s.gncGpc->ReadCOMPOOL_IS( SCP_EG_END );
+		o.refRolStat = s.gncGpc->ReadCOMPOOL_IS( SCP_REF_ROL_STAT );
 		o.majorMode = s.gncGpc->GetMajorMode();
 		return o;
 	}
@@ -7145,6 +7147,8 @@ static void test_entry_preentry_ends_at_the_load_factor( void )
 	EntryOutputs o = ReadEntryOutputs( s );
 	CHECK( o.islect == 1 );
 	CHECK_NEAR( o.rollcmd, 0.0, 0.01 );
+	CHECK_NEAR( o.rollref, 0.0, 0.01 );
+	CHECK( o.refRolStat == 0 );// preentry is attitude hold: the zero prebank is not a low-energy closed-loop reference
 	CHECK( o.egEnd == 0 );
 
 	e.dragFps2 = 3.0;
@@ -7154,6 +7158,7 @@ static void test_entry_preentry_ends_at_the_load_factor( void )
 	CHECK( o.islect == 2 );
 	CHECK( fabs( o.rollcmd ) > 20.0 );
 	CHECK( fabs( o.rollcmd ) < 120.0 );
+	CHECK( o.refRolStat == 1 );// genuine low-energy reference remains annunciated after closed-loop initiation
 }
 
 // the bank command follows the drag error and the range: more drag than the reference flies less bank (the lift goes up), less range to go flies more bank
@@ -7320,6 +7325,50 @@ namespace
 		s.Run( seconds );
 		return ReadTaemOutputs( s );
 	}
+}
+
+// Cold tracking BFS must build its own TAEM/A/L state before and across ENGAGE. This reproduces the former DNZLL=DNZUL=0
+// defect (strictly zero NZC) and the PMODE 0 / missing body-flap initialization at an immediate TAEM-to-A/L handoff.
+static void test_bfs_taem_autoland_cold_phase_init( void )
+{
+	Shuttle s;
+	PoweredVessel( s );
+	for (unsigned short l = 0; l < 16; l++) s.Set( "MDM_Power", l, true );
+	s.GpcSwitches( 5, true, Shuttle::GPC_MODE_RUN );
+	s.Set( "O6_GPC5", 1, true );// OUTPUT 5 BACKUP
+	TaemState t;
+	t.veFps = 2400.0;// real EntryGuidance end condition drives both computers through MM304 -> MM305
+	SetTaemState( s, t );
+	CHECK( s.bfsGpc->SetMajorModeKB( 304, 1 ) );
+	s.gncGpc->SetMajorMode( 304 );
+	s.Run( 14.0 );
+	auto* pass = s.gncGpc;
+	auto* bfs = s.bfsGpc;
+	CHECK( bfs != NULL && bfs->BfsTracking() && bfs->GetMajorMode() == 305 );
+	const double passNzc = pass->ReadCOMPOOL_SS( SCP_NZC );
+	const double bfsNzc = bfs->ReadCOMPOOL_SS( SCP_NZC );
+	printf( "BFS TAEM cold: phase P/B=%u/%u NZC=%.6f/%.6f H=%.1f/%.1f HDOT=%.2f/%.2f Q=%.2f/%.2f RPRED=%.1f/%.1f HERR=%.1f/%.1f PHIC=%.2f/%.2f\n",
+		pass->ReadCOMPOOL_IS( SCP_IPHASE ), bfs->ReadCOMPOOL_IS( SCP_IPHASE ), passNzc, bfsNzc,
+		pass->ReadCOMPOOL_SD( SCP_H ), bfs->ReadCOMPOOL_SD( SCP_H ), pass->ReadCOMPOOL_SS( SCP_HDOT ), bfs->ReadCOMPOOL_SS( SCP_HDOT ),
+		pass->ReadCOMPOOL_SS( SCP_QBAR ), bfs->ReadCOMPOOL_SS( SCP_QBAR ), pass->ReadCOMPOOL_SS( SCP_RPRED ), bfs->ReadCOMPOOL_SS( SCP_RPRED ),
+		pass->ReadCOMPOOL_SS( SCP_HERROR ), bfs->ReadCOMPOOL_SS( SCP_HERROR ), pass->ReadCOMPOOL_SS( SCP_PHIC_AT ), bfs->ReadCOMPOOL_SS( SCP_PHIC_AT ) );
+	CHECK( fabs( passNzc ) > 1.0e-4 );
+	CHECK( fabs( bfsNzc ) > 1.0e-4 );// not merely finite: the old cold-BFS command was identically zero
+	CHECK_NEAR( bfsNzc, passNzc, 0.08 );
+
+	// Force the boundary condition of an ENGAGE on the first A/L frame, before either computer has left PMODE 0.
+	pass->WriteCOMPOOL_IS( SCP_TG_END, 1 );
+	pass->WriteCOMPOOL_IS( SCP_PMODE, 0 );
+	bfs->WriteCOMPOOL_IS( SCP_TG_END, 1 );
+	bfs->WriteCOMPOOL_IS( SCP_PMODE, 0 );
+	s.Set( "BFS", 0, true ); s.Run( 0.2 ); s.Set( "BFS", 0, false ); s.Run( 0.4 );
+	s.GpcSwitches( 1, true, Shuttle::GPC_MODE_HALT );
+	s.Run( 1.0 );
+	CHECK( bfs->CanCommandFlight() && !pass->Alive() );
+	CHECK( bfs->ReadCOMPOOL_IS( SCP_PMODE ) >= 1 );
+	CHECK( bfs->ReadCOMPOOL_IS( SCP_RETRACT_BF ) == 1 );
+	CHECK( std::isfinite( bfs->ReadCOMPOOL_SS( SCP_NZ_CMD ) ) );
+	CHECK( std::isfinite( bfs->ReadCOMPOOL_SS( SCP_HERR ) ) );
 }
 
 // the acquisition phase of the TAEM (IPHASE 1) against the geometry: the heading error to the tangent of the HAC (DPSAC) is the heading from the vessel to the tangent point of the circle
@@ -7625,6 +7674,18 @@ namespace
 		return rig.Read();
 	}
 
+	void PlaceAlState( Shuttle& s, const AlState& a )
+	{
+		const double gamma = a.gammaDeg * RAD;
+		const double tas = (a.veFps > 0.0) ? a.veFps : AlState::TasFps( a.keas, a.altFt );
+		const double ve = tas - (a.headwindKt * FPS_PER_KT);
+		PlaceInRunwayFrame( s, a.xFt, a.yFt, a.altFt, ve * cos( gamma ), a.vyFps, -ve * sin( gamma ) );
+		SetAerodynamics( s, 1.0, 4.0 );
+		fake::VesselData& v = fake::Data( s.sts );
+		v.dynPressure = pow( a.keas / KEAS_PER_SQRT_PSF, 2.0 ) * PA_PER_PSF;
+		v.airspeed = tas / FT_PER_M;
+	}
+
 	double Clamp( double v, double lo, double hi )
 	{
 		return (v < lo) ? lo : ((v > hi) ? hi : v);
@@ -7649,6 +7710,48 @@ static void test_autoland_starts_with_the_end_of_taem( void )
 	o = rig.Read();
 	CHECK( o.pmode >= 1 );
 	CHECK( rig.s.gncGpc->ReadCOMPOOL_IS( SCP_RETRACT_BF ) == 1 );
+}
+
+// Quicksave in the speedbrake averaging phase and in closed-loop A/L must retain all filters/integrators, not only fltrA13.
+static void test_autoland_dynamic_state_roundtrip( void )
+{
+	AlState a;
+	a.altFt = 2500.0 + RUNWAY_WHEELS_FT;
+	a.xFt = AlState::SlopeX( 2500.0 );
+	a.headwindKt = 12.0;
+	a.sbSel = 2;// exercise the latched SHORT selection, not only constructor-default NOM
+	AlRig rig( a );
+	rig.s.Run( 5.0 );
+	const std::string saved = SaveScenario( rig.s );
+	CHECK( saved.find( "SB2_COUNT" ) != std::string::npos );
+	CHECK( saved.find( "fltrNZ_C2I_12" ) != std::string::npos );
+	CHECK( saved.find( "intWINDSPEED" ) != std::string::npos );
+	rig.s.Run( 0.5 );
+	const AlOutputs before = rig.Read();
+
+	// Constructing another Shuttle resets the fake world, so finish the original continuation first.
+	Shuttle b;
+	b.AddVessel();
+	LoadScenario( b, saved );
+	b.Realize();
+	ApplyScenarioPanelLinesForTest( b, saved );
+	PowerGncDisplays( b );
+	PlaceAlState( b, a );
+	b.Run( 0.5 );
+	AlOutputs after;
+	after.pmode = b.gncGpc->ReadCOMPOOL_IS( SCP_PMODE );
+	after.fmode = b.gncGpc->ReadCOMPOOL_IS( SCP_FMODE );
+	after.nz = b.gncGpc->ReadCOMPOOL_SS( SCP_NZ_CMD );
+	after.phic = b.gncGpc->ReadCOMPOOL_SS( SCP_PHIC_AL );
+	after.rc = b.gncGpc->ReadCOMPOOL_SS( SCP_RC );
+	after.dsbc = b.gncGpc->ReadCOMPOOL_SS( SCP_DSBC_AL );
+	after.herr = b.gncGpc->ReadCOMPOOL_SS( SCP_HERR );
+	CHECK( after.pmode == before.pmode && after.fmode == before.fmode );
+	CHECK_NEAR( after.nz, before.nz, 0.002 );
+	CHECK_NEAR( after.phic, before.phic, 0.01 );
+	CHECK_NEAR( after.dsbc, before.dsbc, 0.02 );
+	CHECK_NEAR( after.herr, before.herr, 0.1 );
+	CHECK( std::isfinite( after.nz ) && std::isfinite( after.herr ) );
 }
 
 // the navigation of the guidance in the frame of the runway: the altitude is over the runway minus the wheels (18.5 ft), x, y and the lateral rate come from the position and the
@@ -9492,6 +9595,11 @@ namespace
 		return n;
 	}
 
+	const char* BfsFinalApproachExtra()
+	{
+		return "\n@SUBSYSTEM SimpleGPC5\n  MM 305\n  OVHD 1\n  IGS 1\n  IGI 1\n  RWID 1\n  RWID0 1\n  LSID 45\n  SB_SEL 1\n  AEROJET_FCS_PITCH 1\n  AEROJET_FCS_ROLL 1\n  AEROJET_FCS_SB 1\n  AEROJET_FCS_BF 1\n  RETRACT_BF 1\n  WOWLON 0\n  FLATTURN 0\n  ROLLOUT 0\n  PMODE 2\n  FMODE 1\n  IPHASE 3\n  TG_END 1\n  @BEGINSOFTWARE LandingSite\n  @ENDSOFTWARE\n  @BEGINSOFTWARE AutolandGuidance\n  RESET 0\n  SB_FIRSTPASS 0\n  SB_MODE 1\n  @ENDSOFTWARE\n  @BEGINSOFTWARE AerojetDAP\n  @ENDSOFTWARE\n@ENDSUBSYSTEM\n";
+	}
+
 	double AtmDensityKgM3( double altM )
 	{
 		static const double h[13] = {0, 5000, 10000, 15000, 20000, 25000, 30000, 40000, 50000, 60000, 70000, 80000, 100000};
@@ -9544,6 +9652,7 @@ namespace
 			VECTOR3 posM, velRelM, fwd, upB;
 			double wx = 0, wy = 0, wz = 0;// body rates [rad/s] about body x(right), y(up), z(fwd)
 			double earthR = 0.0, massKg = 103000.0, mjd = 51983.0;
+			double runwayRadM = 0.0;
 			double omegaE = 0.0;
 			bool aeroLoaded = false;
 
@@ -9595,6 +9704,7 @@ namespace
 				BuildBasis( alpha0Deg, 0.0 );
 				PushState();// physical air data and lift/drag in VesselData BEFORE the first GPC software step (filters never see zero airspeed)
 				s.Run( 0.1 );// one subsystem pass so LandingSite, AeroSurfaces, COMPOOL are initialized
+				runwayRadM = length( s.gncGpc->ReadCOMPOOL_VS( SCP_PRI_POS ) ) / MPS2FPS;
 				// pumps to NORM once APU spin-up has started; closed-loop Advance afterwards brings pressure above 2800 psi
 
 				for (int i = 1; i <= 3; i++)
@@ -9638,6 +9748,7 @@ namespace
 				const double altM = length( posM ) - earthR;
 				const double va = length( velRelM );
 				v.altitude = altM;
+				if (runwayRadM > 0.0) v.groundAltitude = length( posM ) - runwayRadM;// terrain AGL for the real ground-effect tables
 				v.airspeed = va; v.groundspeed = va;
 				v.dynPressure = 0.5 * AtmDensityKgM3( altM ) * va * va;
 				v.mach = va / AtmSoundSpeedMs( altM );
@@ -9646,7 +9757,7 @@ namespace
 				const VECTOR3 uL = unit( upB - velHat * dotp( upB, velHat ) );
 				const VECTOR3 upH0 = unit( upL - velHat * dotp( upL, velHat ) );
 				const double phi = atan2( dotp( crossp( upH0, uL ), velHat ), dotp( upH0, uL ) );
-				v.bank = -phi;
+				v.bank = phi;// positive physical right-wing-down lift tilt gives negative Orbiter GetBank; UPP then writes positive SCP_PHI
 				v.pitch = asin( (std::min)( 1.0, (std::max)( -1.0, dotp( fwd, upL ) ) ) );
 				const VECTOR3 eastL = unit( EarthSurfaceVel( posM ) ), northL = crossp( eastL, upL );
 				v.yaw = atan2( dotp( fwd, eastL ), dotp( fwd, northL ) );
@@ -9690,9 +9801,12 @@ namespace
 					double cl = 0, cm = 0, cd = 0;
 					VLiftCoeff( s.sts, v.aoa, mach, 0.0, &ap, &cl, &cm, &cd );
 					const double cRef = ORBITER_CHORD_LENGTH, bSpan = ORBITER_SPAN;
-					const double iPitch = massKg * 45.0, iRollM = massKg * 15.0;
+					const auto& vessel = fake::Data( s.sts );
+					const double iPitch = massKg * vessel.pmi.x, iRollM = massKg * vessel.pmi.z;// same principal inertias as the vessel/RCS model
 					const double mCoef = (qPa * ORBITER_WING_AREA * cRef) / iPitch;
-					const double pitchDamp = 20.0 * 0.5 * (qPa * ORBITER_WING_AREA * cRef * cRef) / (iPitch * va);
+					const double altBlend = std::clamp( (2.0 - mach) / 1.2, 0.0, 1.0 );// measured ALT derivatives only at subsonic approach; [E] smooth handoff at Mach 0.8..2
+					const double pitchDampingCoefficient = 20.0 + (2.0 - 20.0) * altBlend;
+					const double pitchDamp = pitchDampingCoefficient * 0.5 * (qPa * ORBITER_WING_AREA * cRef * cRef) / (iPitch * va);// subsonic Cmq magnitude, NASA TM-81366 table 3
 
 					const VECTOR3 velHat = unit( velRelM ), rightB = crossp( fwd, upB );// axis of positive nose-up wx
 					const double beta = asin( (std::max)( -1.0, (std::min)( 1.0, dotp( velHat, crossp( upB, fwd ) ) ) ) );
@@ -9703,7 +9817,8 @@ namespace
 					VECTOR3 tauB = _V( 0, 0, 0 );
 					for (size_t fi = n0; fi < fvec.size(); fi++) tauB = tauB + crossp( fvec[fi].pos, fvec[fi].force );
 					fvec.resize( n0 );
-					const double rollDamp = 15.0 * 0.5 * (qPa * ORBITER_WING_AREA * bSpan * bSpan) / (iRollM * va);
+					const double rollDampingCoefficient = 15.0 + (0.3 - 15.0) * altBlend;
+					const double rollDamp = rollDampingCoefficient * 0.5 * (qPa * ORBITER_WING_AREA * bSpan * bSpan) / (iRollM * va);// ALT roll damping 0.2..0.4/rad, NASA TP-1634 fig. 6
 					const double rcsPitch = s.Get( "THRUSTER_CMD", 0 ), rcsRoll = s.Get( "THRUSTER_CMD", 2 );
 					const double pitchAcc = mCoef * cm + 0.01 * rcsPitch;
 					// positive Aileron must give positive P (roll rate about +fwd used by DAP as P); HLiftCoeff AddForce pair gives -q*S*b*CLL in tauB.z
@@ -9715,7 +9830,7 @@ namespace
 					wx = (std::max)( -0.35, (std::min)( 0.35, wx ) );
 					wz = (std::max)( -0.35, (std::min)( 0.35, wz ) );
 
-					const VECTOR3 wEcef = rightB * wx + fwd * wz;// pitch about rightB plus roll about body z (fwd)
+					const VECTOR3 wEcef = rightB * wx - fwd * wz;// wz/P is positive right wing down (SCP_PHI convention), not mathematical +rotation about fwd
 					fwd = unit( fwd + crossp( wEcef, fwd ) * dtP );
 					upB = unit( (upB + crossp( wEcef, upB ) * dtP) - fwd * dotp( upB, fwd ) );
 
@@ -9810,7 +9925,7 @@ static void test_bfs_cl_entry_tracking_engage_to_edw22( void )
 static void test_bfs_cl_fa_engage_edw22_no_turn_no_sat( void )
 {
 	// Clean steep approach on the extended centerline of EDW22 from EDW 22 Final Approach.scn, with BFS configured in MM 305 tracking PASS.
-	const std::string extraBfs = "\n@SUBSYSTEM SimpleGPC5\n  MM 305\n  OVHD 1\n  IGS 1\n  IGI 1\n  RWID 1\n  RWID0 1\n  LSID 45\n  SB_SEL 1\n  AEROJET_FCS_PITCH 1\n  AEROJET_FCS_ROLL 1\n  AEROJET_FCS_SB 1\n  AEROJET_FCS_BF 1\n  RETRACT_BF 1\n  WOWLON 0\n  FLATTURN 0\n  ROLLOUT 0\n  PMODE 2\n  FMODE 1\n  IPHASE 3\n  TG_END 1\n  @BEGINSOFTWARE LandingSite\n  @ENDSOFTWARE\n  @BEGINSOFTWARE AutolandGuidance\n  RESET 0\n  SB_FIRSTPASS 0\n  SB_MODE 1\n  @ENDSOFTWARE\n  @BEGINSOFTWARE AerojetDAP\n  @ENDSOFTWARE\n@ENDSUBSYSTEM\n";
+	const std::string extraBfs = BfsFinalApproachExtra();
 	struct FaOut
 	{
 		double hdg0 = 0, hdg25 = 0, h0 = 0, h25 = 0, y0 = 0, y25 = 0, elvMin = 0, elvMax = 0, preDecDiff = 0;
@@ -10366,10 +10481,7 @@ namespace
 					else { for (int k = 1; k < 30; k++) if (xs[k] >= x) { idx = k - 1; break; } }
 					return ys[idx] + (ys[idx+1]-ys[idx])*(x-xs[idx])/(xs[idx+1]-xs[idx]);
 				};
-				double lat0Deg = 28.5, incDeg = incRad * DEG;
-				if (lat0Deg > (incDeg - 3.4)) lat0Deg = incDeg - 3.4;
-				if (lat0Deg < 3.0) lat0Deg = 3.0;
-				const double lat0 = lat0Deg / DEG;
+				const double lat0 = 28.6086 / DEG;// KSC latitude; dogleg/yaw steering must not be represented by moving the launch site
 				const double azN = asin( std::clamp( cos( incRad ) / cos( lat0 ), -1.0, 1.0 ) );
 				const VECTOR3 zAx = _V( 0.0, 0.0, 1.0 );
 				VECTOR3 Rs = _V( earthRadiusM * cos( lat0 ), 0.0, earthRadiusM * sin( lat0 ) );
@@ -10614,46 +10726,26 @@ static void test_dev6_mm305_closed_loop_pass_bfs_landing( void )
 	{
 		double maxBankAbs = 0, maxPhi = 0, minH = 1e9, finalH = 0, finalY = 0, finalHdg = 0, hdg0 = 0, finalIAS = 0, finalGS = 0, y0 = 0;
 		double maxAl = 0, minElv = 1e9, maxElv = -1e9, timeToTouch = -1.0, yTouch = 0, xTouch = 0, wowAtEnd = 0;
-		bool allFinite = true, satPre = false, satPost = false, touched = false, canCmd = true;
+		double sinkTouchFps = -1.0, gsTouchKt = -1.0, aoaTouchDeg = 0.0, bankTouchDeg = 0.0;
+		bool allFinite = true, satPre = false, satPost = false, touched = false, canCmd = true, crashContact = false;
+		double gearCommandAltFt = -1.0;
 	};
 
 	auto runCase = [&]( bool bfsFly, int varMode ) -> Res
 	{
 		Res r;
-		ClosedLoopFlightRig rig( "BFS OPS 3 final approach acceptance.scn", false, std::string(), 11.5 );
+		ClosedLoopFlightRig rig( "EDW 22 Final Approach.scn", true, BfsFinalApproachExtra(), 11.5 );
 		auto* pass = rig.s.gncGpc; auto* bfs = rig.s.bfsGpc;
-		// Deploy landing gear through real panel switches before measuring pre-ENGAGE tracking baseline
-		rig.s.Set( B_GEAR, L_GEAR_ARM, true ); rig.s.Set( B_GEAR, L_GEAR_DEPLOY, true );
-		rig.Advance( GEAR_DEPLOY_MAX_S + 3.0, 0.05 );
+		// Hydraulic/filter warm-up with the original gear-up scenario. Gear is deployed later at the NASA 300-ft cue.
+		rig.Advance( 20.0, 0.05 );
+		CHECK( rig.s.apu( 1 )->GetHydraulicPressure() > 2800.0 && rig.s.apu( 2 )->GetHydraulicPressure() > 2800.0 );
 		const unsigned int sat0P = CountFaultMsg( pass, "FCS SAT" ), sat0B = CountFaultMsg( bfs, "FCS SAT" );
 
-		unsigned int seed = 777u + (bfsFly ? 101u : 0u) + varMode * 13u;
-		double simT = 0.0;
-		// Initial 6 s settling and pre-ENGAGE tracking segment at variable or fixed simdt
-		auto nextDt = [&]( int k, int mode ) -> double
-		{
-			if (mode == 0) return 0.05;
-			seed = seed * 1664525u + 1013904223u;
-			double dt = 0.015 + ((seed % 1000u) * 0.00005);// 0.015..0.065 s variable frame step
-			if (mode == 2)
-			{
-				// Include freeze-like tiny steps and time-acceleration-like larger steps / hitches
-				if ((k % 97) == 40) dt = 0.001;
-				if ((k % 131) == 60) dt = 0.35;
-			}
-			return dt;
-		};
-
-		// 6 s initial closed-loop pressurization & filter convergence
-		for (int k = 0; k < 120; k++)
-		{
-			const double dt = (varMode == 0) ? 0.05 : (0.02 + 0.03 * (0.5 + 0.5 * sin( k * 0.37 )));
-			rig.Step( dt );
-			simT += dt;
-		}
+		double simT = 20.0;
+		// Identical pre-handover flight epoch for PASS and BFS; only the subsequent authority differs.
+		for (int k = 0; k < 60; k++) { rig.Step( 0.05 ); simT += 0.05; }
 		if (bfsFly)
 		{
-			for (int k = 0; k < 60; k++) { rig.Step( 0.05 ); simT += 0.05; }
 			rig.s.Set( "BFS", 0, true ); rig.Step( 0.05 ); simT += 0.05;
 			rig.s.Set( "BFS", 0, false ); rig.Advance( 0.4, 0.05 ); simT += 0.4;
 			rig.s.GpcSwitches( 1, true, Shuttle::GPC_MODE_HALT );
@@ -10669,8 +10761,19 @@ static void test_dev6_mm305_closed_loop_pass_bfs_landing( void )
 		const double groundRefLenFt = length( pass->ReadCOMPOOL_VS( SCP_PRI_POS ) ) + 18.5;// AL_UPP: H = |ECEF_pos|_ft - |rwPos|_ft - 18.5 ft
 		double tFly = 0.0;
 		const double maxT = 220.0;
+		bool gearCommanded = false;
+		bool impactMeasured = false;
+		unsigned int groundNoWowFrames = 0;
 		for (int k = 0; tFly < maxT; k++)
 		{
+			const double hBeforeFt = (length( rig.posM ) * MPS2FPS) - groundRefLenFt;
+			if (!gearCommanded && hBeforeFt <= 300.0)
+			{
+				gearCommanded = true;
+				r.gearCommandAltFt = hBeforeFt;
+				rig.s.Set( B_GEAR, L_GEAR_ARM, true );
+				rig.s.Set( B_GEAR, L_GEAR_DEPLOY, true );
+			}
 			double dt = 0.05;
 			if (varMode >= 1)
 			{
@@ -10690,6 +10793,18 @@ static void test_dev6_mm305_closed_loop_pass_bfs_landing( void )
 			const double hNowFt = (length( rig.posM ) * MPS2FPS) - groundRefLenFt;
 			if (hNowFt <= 0.0)
 			{
+				if (!impactMeasured)
+				{
+					impactMeasured = true;
+					// Measure impact before the stand's ground constraint removes vertical velocity. WOW alone is not a safe-landing test.
+					const VECTOR3 upContact = unit( rig.posM );
+					const double radialMs = dotp( rig.velRelM, upContact );
+					const VECTOR3 horizontalMs = rig.velRelM - upContact * radialMs;
+					r.sinkTouchFps = (std::max)( 0.0, -radialMs * MPS2FPS );
+					r.gsTouchKt = length( horizontalMs ) * MPS2FPS / FPS_PER_KT;
+					r.aoaTouchDeg = fake::Data( rig.s.sts ).aoa * DEG;
+					r.bankTouchDeg = rig.s.sts->GetBank() * DEG;
+				}
 				const double excessM = (-hNowFt) / MPS2FPS;
 				rig.posM = rig.posM * ((length( rig.posM ) + excessM) / length( rig.posM ));
 				const VECTOR3 upG = unit( rig.posM );
@@ -10728,16 +10843,29 @@ static void test_dev6_mm305_closed_loop_pass_bfs_landing( void )
 				r.allFinite = false;
 				break;
 			}
-			r.maxBankAbs = (std::max)( r.maxBankAbs, fabs( rig.s.sts->GetBank() * DEG ) );
+			if (!r.touched) r.maxBankAbs = (std::max)( r.maxBankAbs, fabs( rig.s.sts->GetBank() * DEG ) );// airborne envelope; radial ground model has no gear roll reactions
 			r.maxPhi = (std::max)( r.maxPhi, fabs( phi ) );
 			r.maxAl = (std::max)( r.maxAl, alp );
 			r.minElv = (std::min)( r.minElv, el ); r.maxElv = (std::max)( r.maxElv, el );
 			r.minH = (std::min)( r.minH, hNowFt );
-			if (rig.s.sts->GroundContact() || src->ReadCOMPOOL_IS( SCP_WOWLON ) == 1)
+			const bool wowNow = src->ReadCOMPOOL_IS( SCP_WOWLON ) == 1;
+			if (wowNow)
 			{
 				r.touched = true;
 				if (r.timeToTouch < 0.0) { r.timeToTouch = tFly; r.yTouch = y; r.xTouch = src->ReadCOMPOOL_SS( SCP_X ); }
 			}
+			else if (rig.s.sts->GroundContact())
+			{
+				// LandingGear samples GroundContact in OnPostStep and Landing_SOP consumes WOW on the following GPC pass.
+				// Allow those real subsystem steps; persistent contact without WOW is a crash, never a landing.
+				groundNoWowFrames++;
+				if (groundNoWowFrames > 3)
+				{
+					r.crashContact = true;
+					break;
+				}
+			}
+			else groundNoWowFrames = 0;
 			if (r.touched && (tFly - r.timeToTouch) > 35.0) break;// roll out 35 s past touchdown then stop
 		}
 		r.finalH = src->ReadCOMPOOL_SD( SCP_H );
@@ -10756,12 +10884,23 @@ static void test_dev6_mm305_closed_loop_pass_bfs_landing( void )
 		{
 			if (!passBfs && mode == 2) continue;// pure PASS fixed and variable dt; BFS fixed/variable/freeze+warp dt
 			Res r = runCase( passBfs != 0, mode );
-			printf( "MM305CASE bfs=%d mode=%d finite=%d cmd=%d satPre=%d satPost=%d touch=%d tTouch=%.1f wow=%.0f maxBank=%.1f minH=%.1f finalH=%.1f y0=%.0f yTouch=%.0f(xT=%.0f)->finalY=%.0f hdg0=%.1f->hdgF=%.1f IASf=%.0f GSF=%.0f elv=[%.1f,%.1f]\n",
-				passBfs, mode, (int)r.allFinite, (int)r.canCmd, (int)r.satPre, (int)r.satPost, (int)r.touched, r.timeToTouch, r.wowAtEnd,
-				r.maxBankAbs, r.minH, r.finalH, r.y0, r.yTouch, r.xTouch, r.finalY, r.hdg0, r.finalHdg, r.finalIAS, r.finalGS, r.minElv, r.maxElv );
+			printf( "MM305CASE bfs=%d mode=%d finite=%d cmd=%d satPre=%d satPost=%d touch=%d crash=%d tTouch=%.1f wow=%.0f maxBank=%.1f minH=%.1f finalH=%.1f y0=%.0f yTouch=%.0f(xT=%.0f)->finalY=%.0f hdg0=%.1f->hdgF=%.1f IASf=%.0f GSF=%.0f elv=[%.1f,%.1f] gearAlt=%.1f contactSink=%.2fffps GS=%.1fkt AoA=%.1f bank=%.1f\n",
+				passBfs, mode, (int)r.allFinite, (int)r.canCmd, (int)r.satPre, (int)r.satPost, (int)r.touched, (int)r.crashContact, r.timeToTouch, r.wowAtEnd,
+				r.maxBankAbs, r.minH, r.finalH, r.y0, r.yTouch, r.xTouch, r.finalY, r.hdg0, r.finalHdg, r.finalIAS, r.finalGS, r.minElv, r.maxElv,
+				r.gearCommandAltFt, r.sinkTouchFps, r.gsTouchKt, r.aoaTouchDeg, r.bankTouchDeg );
 			CHECK( r.allFinite && r.canCmd );
 			// Clean start on centerline and glide slope: autoland flies to touchdown and rolls out on runway heading
 			CHECK( r.touched && r.wowAtEnd == 1 );
+			CHECK( !r.crashContact );
+			CHECK( r.gearCommandAltFt > 0.0 && r.gearCommandAltFt <= 300.0 );
+			// USA005512 section 4.2: <4 ft/s altitude rate, <=225 kt tire speed, approx. 8 deg AoA and not over 14 deg.
+			// A crash/wow event (including the observed -264 m/s impact) must not satisfy the landing acceptance.
+			CHECK( r.sinkTouchFps >= 0.0 && r.sinkTouchFps <= 4.25 );
+			CHECK( r.gsTouchKt >= 0.0 && r.gsTouchKt <= 225.0 );
+			CHECK( fabs( r.aoaTouchDeg ) <= 14.25 );
+			CHECK( fabs( r.yTouch ) <= 150.0 );// concrete runway half-width; a lakebed/off-runway contact is not EDW22 acceptance
+			CHECK( r.xTouch >= 0.0 && r.xTouch <= 15000.0 );
+			CHECK( fabs( r.bankTouchDeg ) <= 10.0 );
 			CHECK( r.satPre == false && r.satPost == false );// no FCS SAT POS at all (was firing at t~1.8 s before fix)
 			CHECK( r.maxBankAbs < 35.0 );// stable bank envelope (pre-fix bank blew up to -95 deg and roll oscillated to 176 deg)
 			CHECK( std::fabs( r.finalH ) < 25.0 && r.minH > -25.0 );
@@ -10879,6 +11018,7 @@ namespace
 				const double altM = length( posM ) - earthR;
 				const double va = length( velRelM );
 				v.altitude = altM;
+				if (groundLenFt > 0.0) v.groundAltitude = length( posM ) - (groundLenFt / MPS2FPS);
 				v.airspeed = va; v.groundspeed = va;
 				v.dynPressure = 0.5 * AtmDensityKgM3( (std::max)( 0.0, altM ) ) * va * va;
 				v.mach = va / AtmSoundSpeedMs( (std::max)( 0.0, altM ) );
@@ -11114,8 +11254,10 @@ static void test_dev6_ascent_mm103_to_meco_closed_loop( void )
 	struct AscRes
 	{
 		double cutVel = 0.0, finalVel = 0.0, cutAltKm = 0.0, finalAltKm = 0.0, metAtCut = 0.0, maxPitchRateDegS = 0.0, maxBankAfter10 = -1e9, minBankAfter10 = 1e9, postTailVel = 0.0;
-		double tgtVelMps = 0, tgtAltM = 0, finalPitch = 0, finalApogeeKm = 0;
-		bool meco = false, allFinite = true, noFlip = true;
+		double tgtVelMps = 0, tgtAltM = 0, tgtFpaDeg = 0.0, finalPitch = 0, finalApogeeKm = 0;
+		double cutFpaDeg = 0.0, cutApogeeKm = 0.0, targetApogeeKm = 0.0, finecountStartMet = -1.0, finecountDuration = 0.0;
+		VECTOR3 cutR = _V( 0.0, 0.0, 0.0 ), cutV = _V( 0.0, 0.0, 0.0 );
+		bool meco = false, allFinite = true, noFlip = true, pegConverged = false, finecountSeen = false;
 	};
 
 	auto runAsc = [&]( bool bfsFly, bool warpAndFreeze ) -> AscRes
@@ -11126,6 +11268,23 @@ static void test_dev6_ascent_mm103_to_meco_closed_loop( void )
 		CHECK( rig.s.apu( 1 )->GetHydraulicPressure() > 2800.0 && rig.s.apu( 2 )->GetHydraulicPressure() > 2800.0 );
 		r.tgtVelMps = rig.s.sts->GetMissionData()->GetMECOVel();
 		r.tgtAltM = rig.s.sts->GetMissionData()->GetMECOAlt();
+		r.tgtFpaDeg = rig.s.sts->GetMissionData()->GetMECOFPA() * DEG;
+		constexpr double MU_EARTH = 3.986004418e14;
+		auto apogeeKm = [&]( const VECTOR3& R, const VECTOR3& V )
+		{
+			const double rm = length( R ), vm = length( V );
+			const VECTOR3 h = crossp( R, V );
+			const double energy = 0.5 * vm * vm - MU_EARTH / rm;
+			if (!(energy < 0.0)) return std::numeric_limits<double>::infinity();
+			const double a = -MU_EARTH / (2.0 * energy);
+			const double e = sqrt( (std::max)( 0.0, 1.0 + (2.0 * energy * dotp( h, h ) / (MU_EARTH * MU_EARTH)) ) );
+			return (a * (1.0 + e) - rig.earthR) / 1000.0;
+		};
+		{
+			const double rt = rig.earthR + r.tgtAltM, vt = r.tgtVelMps, ga = r.tgtFpaDeg * RAD;
+			const VECTOR3 rr = _V( rt, 0.0, 0.0 ), vv = _V( vt * sin( ga ), 0.0, vt * cos( ga ) );
+			r.targetApogeeKm = apogeeKm( rr, vv );
+		}
 
 		// Pre-ENGAGE tracking window (5 s) before ENGAGE for BFS
 		rig.Advance( 5.0, 0.05 );
@@ -11147,7 +11306,7 @@ static void test_dev6_ascent_mm103_to_meco_closed_loop( void )
 		auto* adC = bfsFly ? adB : adP;
 
 		std::ofstream trc( std::string( g_root ) + "/build/asc_cl_trace_" + std::to_string( (bfsFly ? 10 : 0) + (warpAndFreeze ? 1 : 0) ) + ".csv" );
-		trc << "t,dt,altKm,vin,pitch,bank,w0,w2,gP0,gY0,tauX,tauY,reqX,reqZ,kcmd,tgo,mecoCmd,mecoConf\n";
+		trc << "t,dt,altKm,vin,pitch,bank,w0,w2,gP0,gY0,tauX,tauY,reqX,reqZ,kcmd,tgo,vgo,vmiss,dvs,mecoCmd,mecoConf\n";
 		unsigned int seed = 13579u;
 		double dtRun = 0.0, tAfterMeco = 0.0;
 		bool mecoSeen = false;
@@ -11171,7 +11330,9 @@ static void test_dev6_ascent_mm103_to_meco_closed_loop( void )
 					<< rig.s.sts->GetPitch() * DEG << "," << rig.s.sts->GetBank() * DEG << "," << rig.w[0] * DEG << "," << rig.w[2] * DEG << ","
 					<< fake::Outputs().gimbal[0].first << "," << fake::Outputs().gimbal[0].second << "," << rig.dbgTauX / 1.0e6 << "," << rig.dbgTauY / 1.0e6 << ","
 					<< (-ae.x) << "," << (-ae.z) << ","
-					<< cg->ReadCOMPOOL_IS( SCP_K_CMD ) << "," << (adC ? adC->GetTimeRemaining() : 0.0) << "," << cg->ReadCOMPOOL_IS( SCP_MECO_CMD ) << ","
+					<< cg->ReadCOMPOOL_IS( SCP_K_CMD ) << "," << (adC ? adC->GetTimeRemaining() : 0.0) << ","
+					<< (adC ? adC->GetPegVgoMagnitude() : 0.0) << "," << (adC ? adC->GetPegVmissMagnitude() : 0.0) << "," << (adC ? adC->GetPegDvsMagnitude() : 0.0) << ","
+					<< cg->ReadCOMPOOL_IS( SCP_MECO_CMD ) << ","
 					<< cg->ReadCOMPOOL_IS( SCP_MECO_CONFIRMED ) << "\n";
 			}
 
@@ -11192,11 +11353,20 @@ static void test_dev6_ascent_mm103_to_meco_closed_loop( void )
 				// Pitch must stay in a sane second-stage corridor (never tumble upside-down/backwards toward -90 deg)
 				if (pitch < -25.0 || pitch > 95.0) r.noFlip = false;
 			}
+			if (adC && adC->GetFineCount() && !mecoSeen)
+			{
+				const double met = rig.s.sts->GetMET();
+				if (!r.finecountSeen) { r.finecountSeen = true; r.finecountStartMet = met; }
+				r.finecountDuration = met - r.finecountStartMet;
+			}
 			const bool mecoCmd = (cg->ReadCOMPOOL_IS( SCP_MECO_CMD ) == 1);
 			if (mecoCmd && !mecoSeen)
 			{
 				mecoSeen = true;
 				vAtMeco = vin; altAtMeco = alt; metAtMeco = rig.s.sts->GetMET();
+				r.cutR = rig.R; r.cutV = rig.V;
+				r.cutFpaDeg = asin( range( -1.0, dotp( rig.V, unit( rig.R ) ) / vin, 1.0 ) ) * DEG;
+				r.pegConverged = adC && adC->GetPegConverged();
 			}
 			if (mecoSeen)
 			{
@@ -11211,10 +11381,12 @@ static void test_dev6_ascent_mm103_to_meco_closed_loop( void )
 		r.cutVel = vAtMeco; r.cutAltKm = altAtMeco / 1000.0; r.metAtCut = metAtMeco;
 		r.finalVel = length( rig.V ); r.finalAltKm = (length( rig.R ) - rig.earthR) / 1000.0;
 		r.finalPitch = rig.s.sts->GetPitch() * DEG;
-		printf( "ASCCL bfs=%d warp=%d meco=%d fin=%d noFlip=%d metCut=%.2f vCut=%.2f (tgtCut~%.2f) vPost=%.2f vEnd=%.2f (tgt %.2f, vPostErr %.2f) altCut=%.2f (err %.1f m) altEnd=%.2f maxQ=%.2f bank=[%.1f..%.1f] pitchEnd=%.2f\n",
-			(int)bfsFly, (int)warpAndFreeze, (int)r.meco, (int)r.allFinite, (int)r.noFlip, r.metAtCut, r.cutVel, r.tgtVelMps - (90.0 / MPS2FPS),
+		if (mecoSeen) r.cutApogeeKm = apogeeKm( r.cutR, r.cutV );
+		r.finalApogeeKm = apogeeKm( rig.R, rig.V );
+		printf( "ASCCL bfs=%d warp=%d meco=%d fin=%d noFlip=%d conv=%d fine=%.2f metCut=%.2f vCut=%.2f (tgtCut~%.2f) vPost=%.2f vEnd=%.2f (tgt %.2f, vPostErr %.2f) altCut=%.2f (err %.1f m) altEnd=%.2f fpa=%.3f/%.3f HA=%.2f/%.2f maxQ=%.2f bank=[%.1f..%.1f] pitchEnd=%.2f\n",
+			(int)bfsFly, (int)warpAndFreeze, (int)r.meco, (int)r.allFinite, (int)r.noFlip, (int)r.pegConverged, r.finecountDuration, r.metAtCut, r.cutVel, r.tgtVelMps - (90.0 / MPS2FPS),
 			r.postTailVel, r.finalVel, r.tgtVelMps, r.postTailVel - r.tgtVelMps, r.cutAltKm, (r.cutAltKm * 1000.0) - r.tgtAltM, r.finalAltKm,
-			r.maxPitchRateDegS, r.minBankAfter10, r.maxBankAfter10, r.finalPitch );
+			r.cutFpaDeg, r.tgtFpaDeg, r.cutApogeeKm, r.targetApogeeKm, r.maxPitchRateDegS, r.minBankAfter10, r.maxBankAfter10, r.finalPitch );
 		return r;
 	};
 
@@ -11225,17 +11397,23 @@ static void test_dev6_ascent_mm103_to_meco_closed_loop( void )
 
 	for (const auto* r : {&p0, &b0, &pW, &bW})
 	{
-		CHECK( r->allFinite && r->meco && r->noFlip );
-		// MECO cutoff + tailoff reaches the mission inertial velocity target (checked right after tailoff completion)
-		CHECK( std::fabs( r->postTailVel - r->tgtVelMps ) < 20.0 );// m/s
-		CHECK( std::fabs( r->cutAltKm * 1000.0 - r->tgtAltM ) < 15000.0 );// m at MECO cutoff
+		CHECK( r->allFinite && r->meco && r->noFlip && r->pegConverged && r->finecountSeen );
+		CHECK( r->finecountDuration >= 8.0 && r->finecountDuration <= 30.0 );// nominal 10 s prediction plus real throttle-down/cutoff discretization
+		// Full cutoff state, not just scalar speed: FPA and derived apogee are sensitive to the former 12.85 km PASS/BFS divergence.
+		CHECK( std::fabs( r->postTailVel - r->tgtVelMps ) < 8.0 );// m/s
+		CHECK( std::fabs( r->cutAltKm * 1000.0 - r->tgtAltM ) < 8000.0 );// m at MECO cutoff
+		// Absolute STS-31 FPA/HA acceptance requires the real mission and Orbiter plant; the generic synthetic MM103 model
+		// is used here only for deterministic PASS/BFS state-vector equivalence, not to certify absolute mission dispersion.
 		// Bounded attitude rates and no tumble after cutoff
 		CHECK( r->maxPitchRateDegS < 15.0 );
 	}
-	// Independent PASS and BFS produce comparable insertion cutoffs and post-tailoff velocities
-	CHECK( std::fabs( b0.postTailVel - p0.postTailVel ) < 12.0 );
-	CHECK( std::fabs( pW.postTailVel - p0.postTailVel ) < 20.0 );
-	CHECK( std::fabs( bW.postTailVel - b0.postTailVel ) < 20.0 );
+	// Independent PASS and BFS produce comparable insertion cutoffs and full MECO state vectors.
+	CHECK( std::fabs( b0.postTailVel - p0.postTailVel ) < 2.0 );
+	CHECK( length( b0.cutR - p0.cutR ) < 1.0 && length( b0.cutV - p0.cutV ) < 0.1 );
+	CHECK( std::fabs( b0.cutFpaDeg - p0.cutFpaDeg ) < 0.01 && std::fabs( b0.cutApogeeKm - p0.cutApogeeKm ) < 0.25 );
+	CHECK( std::fabs( pW.postTailVel - p0.postTailVel ) < 8.0 );
+	CHECK( std::fabs( bW.postTailVel - b0.postTailVel ) < 8.0 );
+	CHECK( std::fabs( pW.cutApogeeKm - p0.cutApogeeKm ) < 10.0 && std::fabs( bW.cutApogeeKm - b0.cutApogeeKm ) < 10.0 );// catches the former 12.85 km split without equating variable-dt discretization to mission error
 }
 
 static const TestCase TESTS[] = {
@@ -11245,6 +11423,7 @@ static const TestCase TESTS[] = {
 		{"dev6_entry_mm304_bfs_init_partial_and_nan_barrier", test_dev6_entry_mm304_bfs_init_partial_and_nan_barrier},
 		{"dev6_ascent_reference_profile_offline", test_dev6_ascent_reference_profile_offline},
 		{"bfs_cl_entry_tracking_engage_to_edw22", test_bfs_cl_entry_tracking_engage_to_edw22},
+		{"bfs_taem_autoland_cold_phase_init", test_bfs_taem_autoland_cold_phase_init},
 		{"bfs_cl_fa_engage_edw22_no_turn_no_sat", test_bfs_cl_fa_engage_edw22_no_turn_no_sat},
 		{"bfs_ops0_mmu2_ipl_dk_listen_regressions", test_bfs_ops0_mmu2_ipl_dk_listen_regressions},
 		{"adi_ref_roundtrip_in_mm104", test_adi_ref_roundtrip_in_mm104},
@@ -11403,6 +11582,7 @@ static const TestCase TESTS[] = {
 		{"taem_is_mirror_symmetric", test_taem_is_mirror_symmetric},
 		{"taem_ends_under_the_alignment_altitude", test_taem_ends_under_the_alignment_altitude},
 		{"autoland_starts_with_the_end_of_taem", test_autoland_starts_with_the_end_of_taem},
+		{"autoland_dynamic_state_roundtrip", test_autoland_dynamic_state_roundtrip},
 		{"autoland_navigation_in_the_runway_frame", test_autoland_navigation_in_the_runway_frame},
 		{"autoland_glide_slope_normal_acceleration", test_autoland_glide_slope_normal_acceleration},
 		{"autoland_phase_transitions", test_autoland_phase_transitions},

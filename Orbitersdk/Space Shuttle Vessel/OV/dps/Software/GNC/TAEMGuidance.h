@@ -235,6 +235,8 @@ namespace dps
 			unsigned short RWID0;// previous selected runway ID flag [1]
 
 			double step;
+			unsigned short bfsSyncPhase;
+			unsigned short bfsSyncEnd;
 
 			void TGEXEC( double dt );// TAEM guidance
 			void TGINIT( void );// TAEM guidance initiation

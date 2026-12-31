@@ -809,12 +809,13 @@ namespace dps
 			if (!std::isfinite( T2 )) T2 = DF;
 			if (!std::isfinite( LODV )) LODV = XLOD;
 
-			// ROLL REF status
+			// ROLL REF status: preentry (ISLECT 1) is only 40-deg alpha / zero-bank attitude hold. The energy reference and its
+			// low-energy annunciation become valid with closed-loop guidance (USA005512 sections 2.12.2 and 2.15.1-2.15.2).
 			double ROLLREFLIM = 0.0;
 			if (VE >= 9500.0) ROLLREFLIM = 37.0;
 			else if (VE >= 4000.0) ROLLREFLIM = 20.0;
 			else  ROLLREFLIM = -5.0;
-			WriteCOMPOOL_IS( SCP_REF_ROL_STAT, (fabs( ROLLC[2] ) < ROLLREFLIM) ? 1 : 0 );
+			WriteCOMPOOL_IS( SCP_REF_ROL_STAT, ((ISLECT > 1) && (fabs( ROLLC[2] ) < ROLLREFLIM)) ? 1 : 0 );
 
 			WriteCOMPOOL_SS( SCP_ALPCMD, static_cast<float>(ALPCMD) );
 			WriteCOMPOOL_SS( SCP_DREFP, static_cast<float>(DREFP) );

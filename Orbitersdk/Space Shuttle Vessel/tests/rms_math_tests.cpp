@@ -6786,24 +6786,68 @@ static void test_dev6_bfs_mm_and_kneeboard_rules( void )
 
 static void test_dev6_ascent_traj_plot_math( void )
 {
-	std::vector<ascentplot::RefSample> ref;
-	for (int i = 0; i <= 40; i++)
+	const ascentplot::Scale t1 = ascentplot::MakeScale( true, 100.0, 500.0, 50.0, 300.0 );
+	CHECK( t1.vMin == 0.0 && t1.vMax == 5000.0 && t1.hMin == 0.0 && t1.hMax == 170000.0 );
+	CHECK( fabs( t1.ToX( 0.0 ) - 100.0 ) < 1e-12 && fabs( t1.ToX( 5000.0 ) - 500.0 ) < 1e-12 );
+	CHECK( fabs( t1.ToY( 0.0 ) - 300.0 ) < 1e-12 && fabs( t1.ToY( 170000.0 ) - 50.0 ) < 1e-12 );
+	CHECK( t1.SymbolX( 6000.0 ) == 500.0 && t1.SymbolY( 180000.0 ) == 50.0 );
+
+	const ascentplot::Scale t2 = ascentplot::MakeScale( false, 100.0, 500.0, 50.0, 300.0 );
+	CHECK( t2.vMin == 5000.0 && t2.vMax == 26000.0 && t2.hMin == 140000.0 && t2.hMax == 525000.0 );
+	CHECK( fabs( t2.ToX( 5000.0 ) - 100.0 ) < 1e-12 && fabs( t2.ToX( 26000.0 ) - 500.0 ) < 1e-12 );
+	CHECK( fabs( t2.ToY( 140000.0 ) - 300.0 ) < 1e-12 && fabs( t2.ToY( 525000.0 ) - 50.0 ) < 1e-12 );
+	CHECK( t2.SymbolX( 4000.0 ) == 100.0 && t2.SymbolY( 100000.0 ) == 300.0 );
+
+	// Liang-Barsky clipping: retain only the in-chart part, reject wholly external and non-finite segments.
+	double ax = t1.ToX( -1000.0 ), ay = t1.ToY( 85000.0 ), bx = t1.ToX( 1000.0 ), by = t1.ToY( 85000.0 );
+	CHECK( t1.ClipSegment( ax, ay, bx, by ) );
+	CHECK( fabs( ax - 100.0 ) < 1e-12 && fabs( bx - t1.ToX( 1000.0 ) ) < 1e-12 );
+	CHECK( fabs( ay - t1.ToY( 85000.0 ) ) < 1e-12 && fabs( by - ay ) < 1e-12 );
+	ax = t1.ToX( 6000.0 ); ay = t1.ToY( 85000.0 ); bx = t1.ToX( 7000.0 ); by = ay;
+	CHECK( !t1.ClipSegment( ax, ay, bx, by ) );
+	ax = std::numeric_limits<double>::quiet_NaN(); ay = 100.0; bx = 200.0; by = 200.0;
+	CHECK( !t1.ClipSegment( ax, ay, bx, by ) );
+
+	// FSSR B.4.160/B.4.206 golden case: dV/dt=100 ft/s² and dHDOT/dt=10 ft/s².
+	ascentplot::PredictorHistory hist;
+	CHECK( !hist.IsInitialized() );
+	CHECK( hist.Update( 102, 0.0, 1000.0, 20000.0, 100.0 ) );
+	CHECK( hist.IsInitialized() );
+	auto initial = hist.Predict( 20.0 );
+	CHECK( initial.velocityFps == 1000.0 && initial.altFt == 20000.0 );
+	CHECK( !hist.Update( 102, 0.5, 5000.0, 50000.0, 500.0 ) );// too early: no history shift
+	for (int n = 1; n <= 3; n++)
 	{
-		const double f = i / 40.0;
-		ref.push_back( {f * 24000.0, f * 23200.0, f * 25500.0, 350000.0 * f * (1.2 - 0.2 * f), 70.0 - 50.0 * f} );
+		const double t = 0.96 * n;
+		CHECK( hist.Update( 102, t, 1000.0 + 100.0 * t, 20000.0 + 100.0 * t + 5.0 * t * t, 100.0 + 10.0 * t ) );
 	}
-	for (int page = 1; page <= 2; page++)
+	for (double seconds : {20.0, 30.0, 60.0})
 	{
-		const ascentplot::Scale sc = ascentplot::MakeScaleFromReference( ref, page == 1, 100.0, 496.0, 56.0, 324.0 );
-		for (const auto& r : ref)
-		{
-			const double v = (page == 1) ? r.airspeedRelFps : r.vhiRelFps;
-			CHECK( sc.ToX( v ) >= 99.99 && sc.ToX( v ) <= 496.01 );
-			CHECK( sc.ToY( r.altFt ) >= 55.99 && sc.ToY( r.altFt ) <= 324.01 );
-			// vehicle symbol and reference polyline share the exact same mapping (nominal state lies on the line)
-			CHECK( sc.SymbolX( v ) == sc.ToX( v ) && sc.SymbolY( r.altFt ) == sc.ToY( r.altFt ) );
-		}
+		const auto p = hist.Predict( seconds );
+		CHECK( fabs( p.velocityFps - (1288.0 + 100.0 * seconds) ) < 1e-9 );
+		CHECK( fabs( p.altFt - (20329.472 + 114.4 * seconds + 5.0 * seconds * seconds) ) < 1e-9 );
 	}
+
+	// A single bad middle sample is rejected by the median of the three deltas.
+	ascentplot::PredictorHistory spike;
+	spike.Update( 103, 0.0, 1000.0, 10000.0, 100.0 );
+	spike.Update( 103, 0.96, 1096.0, 10096.0, 100.0 );
+	spike.Update( 103, 1.92, 50000.0, 50000.0, 500.0 );
+	spike.Update( 103, 2.88, 1192.0, 10192.0, 100.0 );
+	const auto clean = spike.Predict( 20.0 );
+	CHECK( fabs( clean.velocityFps - 3192.0 ) < 1e-12 && fabs( clean.altFt - 12192.0 ) < 1e-12 );
+
+	// Gate changes, clock rollback and a long sampling gap reinitialize all four stack entries.
+	CHECK( spike.Update( 102, 3.84, 2000.0, 20000.0, 200.0 ) );
+	const auto gated = spike.Predict( 60.0 );
+	CHECK( gated.velocityFps == 2000.0 && gated.altFt == 20000.0 );
+	CHECK( spike.Update( 102, 3.0, 3000.0, 30000.0, 300.0 ) );
+	const auto rolledBack = spike.Predict( 30.0 );
+	CHECK( rolledBack.velocityFps == 3000.0 && rolledBack.altFt == 30000.0 );
+	CHECK( spike.Update( 102, 10.0, 4000.0, 40000.0, 400.0 ) );
+	const auto gapReset = spike.Predict( 20.0 );
+	CHECK( gapReset.velocityFps == 4000.0 && gapReset.altFt == 40000.0 );
+
 	// Vr bar: CO cutoff marker and symbol coincide exactly when inertial velocity equals TgtSpd, and labels never overlap
 	for (double tgtSpd = 20000.0; tgtSpd <= 32000.0; tgtSpd += 13.0)
 	{
@@ -6811,20 +6855,11 @@ static void test_dev6_ascent_traj_plot_math( void )
 		CHECK( bs.ToX( 26000.0 ) > bs.ToX( 25000.0 ) );
 		CHECK( bs.ToX( tgtSpd ) > 100.0 && bs.ToX( tgtSpd ) < 498.0 );
 		const ascentplot::BarLabelColumns lc = ascentplot::MakeBarLabelColumns( bs, tgtSpd );
-		// All 2-char fields fit inside columns [1, 48] and have at least one blank column between them (no overlap ever)
 		CHECK( lc.c25 >= 1 && lc.c25 <= 47 && lc.c26 >= 1 && lc.c26 <= 47 && lc.cCO >= 1 && lc.cCO <= 47 );
 		CHECK( std::abs( lc.cCO - lc.c25 ) >= 3 && std::abs( lc.cCO - lc.c26 ) >= 3 && std::abs( lc.c26 - lc.c25 ) >= 3 );
 	}
-	// Non-finite target velocity must not produce invalid label columns
-	{
-		const ascentplot::BarLabelColumns lcNan = ascentplot::MakeBarLabelColumns( ascentplot::MakeBarScale( std::numeric_limits<double>::quiet_NaN(), 100.0, 498.0 ), std::numeric_limits<double>::quiet_NaN() );
-		CHECK( lcNan.c25 >= 1 && lcNan.cCO >= 1 && std::abs( lcNan.cCO - lcNan.c25 ) >= 3 && std::abs( lcNan.cCO - lcNan.c26 ) >= 3 );
-	}
-	// ballistic predictor sanity: positive vertical speed rises first then falls under gravity; forward speed non-negative
-	const auto pUp = ascentplot::Predict( 100000.0, 8000.0, 1500.0, 0.0, 0.0, 10.0, 1.4076e16, 20905586.0 );
-	CHECK( pUp.altFt > 100000.0 && pUp.vHorizFps > 0.0 );
-	const auto pFall = ascentplot::Predict( 100000.0, 8000.0, -100.0, 0.0, 0.0, 10.0, 1.4076e16, 20905586.0 );
-	CHECK( pFall.altFt < 100000.0 );
+	const ascentplot::BarLabelColumns lcNan = ascentplot::MakeBarLabelColumns( ascentplot::MakeBarScale( std::numeric_limits<double>::quiet_NaN(), 100.0, 498.0 ), std::numeric_limits<double>::quiet_NaN() );
+	CHECK( lcNan.c25 >= 1 && lcNan.cCO >= 1 && std::abs( lcNan.cCO - lcNan.c25 ) >= 3 && std::abs( lcNan.cCO - lcNan.c26 ) >= 3 );
 }
 
 static const TestCase TESTS[] = {

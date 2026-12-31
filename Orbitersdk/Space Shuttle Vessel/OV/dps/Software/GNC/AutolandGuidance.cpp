@@ -129,18 +129,31 @@ namespace dps
 	AutolandGuidance::AutolandGuidance( SimpleGPCSystem* _gpc ):SimpleGPCSoftware( _gpc, "AutolandGuidance" )
 	{
 		RESET = 1;
+		phaseInitialized = false;
+		finalFlareInitialized = false;
 
 		PMODE = 0;
 		FMODE = 1;
+		NZ_CMD = 0.0;
+		PHIC_AL = 0.0;
+		RC = 0.0;
+		DSBC_AL = 0.0;
+		H_REF = 0.0;
+		H_DOTREF = 0.0;
+		HERR = 0.0;
+		HDOTER = 0.0;
+		GAMERR = 0.0;
 		TGMER = 0.0;
 		TTD1I = 0.0;
 		GAMMA_C3 = 0.0;
 		NZCP = 0.0;
+		hDotSyn = 0.0;
 		RC = 0.0;
 
 		SB_FIRSTPASS = 1;
 		SB_SEL = 1;
 		SB_MODE = 1;
+		SB2_COUNT = 0;
 		DSBC_SMART = 0.0;
 		TDX_1 = 0.0;
 		TDX_2 = 0.0;
@@ -199,6 +212,13 @@ namespace dps
 			if (tmp <= 1) SB_FIRSTPASS = tmp;
 			return true;
 		}
+		else if (!_strnicmp( keyword, "SB_SEL", 6 ))
+		{
+			unsigned int tmp = 0;
+			if (sscanf_s( value, "%u", &tmp ) != 1) return false;
+			if ((tmp >= 1) && (tmp <= 3)) SB_SEL = static_cast<unsigned short>( tmp );
+			return true;
+		}
 		else if (!_strnicmp( keyword, "SB_MODE", 7 ))
 		{
 			unsigned int tmp = 0;
@@ -211,6 +231,51 @@ namespace dps
 			fltrA13->LoadState( value );
 			return true;
 		}
+		else if (!_strnicmp( keyword, "fltrNZ_C2I_12", 13 )) { fltrNZ_C2I_12->LoadState( value ); return true; }
+		else if (!_strnicmp( keyword, "fltrNZ_C2I_3", 12 )) { fltrNZ_C2I_3->LoadState( value ); return true; }
+		else if (!_strnicmp( keyword, "fltrNZ_C1I", 10 )) { fltrNZ_C1I->LoadState( value ); return true; }
+		else if (!_strnicmp( keyword, "fltrGAMMA_C3", 12 )) { fltrGAMMA_C3->LoadState( value ); return true; }
+		else if (!_strnicmp( keyword, "fltrTTD1I", 9 )) { fltrTTD1I->LoadState( value ); return true; }
+		else if (!_strnicmp( keyword, "fltrA3_ALGNCZ", 13 )) { fltrA3_ALGNCZ->LoadState( value ); return true; }
+		else if (!_strnicmp( keyword, "fltrA14_WINDSPEED", 17 )) { fltrA14_WINDSPEED->LoadState( value ); return true; }
+		else if (!_strnicmp( keyword, "fltrA14", 7 )) { fltrA14->LoadState( value ); return true; }
+		else if (!_strnicmp( keyword, "fltrA40", 7 )) { fltrA40->LoadState( value ); return true; }
+		else if (!_strnicmp( keyword, "intWINDSPEED", 12 )) { intWINDSPEED->LoadState( value ); return true; }
+		else if (!_strnicmp( keyword, "PHASE_INIT", 10 ))
+		{
+			unsigned int tmp = 0;
+			if (sscanf_s( value, "%u", &tmp ) != 1) return false;
+			phaseInitialized = (tmp != 0);
+			return true;
+		}
+		else if (!_strnicmp( keyword, "FF_INIT", 7 ))
+		{
+			unsigned int tmp = 0;
+			if (sscanf_s( value, "%u", &tmp ) != 1) return false;
+			finalFlareInitialized = (tmp != 0);
+			return true;
+		}
+		else if (!_strnicmp( keyword, "SB2_COUNT", 9 ))
+		{
+			unsigned long tmp = 0;
+			if (sscanf_s( value, "%lu", &tmp ) != 1) return false;
+			SB2_COUNT = tmp;
+			return true;
+		}
+		else if (!_strnicmp( keyword, "TGMER", 5 )) { sscanf_s( value, "%lf", &TGMER ); return true; }
+		else if (!_strnicmp( keyword, "TTD1I", 5 )) { sscanf_s( value, "%lf", &TTD1I ); return true; }
+		else if (!_strnicmp( keyword, "GAMMA_C3", 8 )) { sscanf_s( value, "%lf", &GAMMA_C3 ); return true; }
+		else if (!_strnicmp( keyword, "NZCP", 4 )) { sscanf_s( value, "%lf", &NZCP ); return true; }
+		else if (!_strnicmp( keyword, "H_DOT_SYN", 9 )) { sscanf_s( value, "%lf", &hDotSyn ); return true; }
+		else if (!_strnicmp( keyword, "H_DOTREF", 8 )) { sscanf_s( value, "%lf", &H_DOTREF ); return true; }
+		else if (!_strnicmp( keyword, "H_REF", 5 )) { sscanf_s( value, "%lf", &H_REF ); return true; }
+		else if (!_strnicmp( keyword, "HDOTER", 6 )) { sscanf_s( value, "%lf", &HDOTER ); return true; }
+		else if (!_strnicmp( keyword, "HERR", 4 )) { sscanf_s( value, "%lf", &HERR ); return true; }
+		else if (!_strnicmp( keyword, "GAMERR", 6 )) { sscanf_s( value, "%lf", &GAMERR ); return true; }
+		else if (!_strnicmp( keyword, "NZ_CMD", 6 )) { sscanf_s( value, "%lf", &NZ_CMD ); return true; }
+		else if (!_strnicmp( keyword, "PHIC_AL", 7 )) { sscanf_s( value, "%lf", &PHIC_AL ); return true; }
+		else if (!_strnicmp( keyword, "DSBC_AL", 7 )) { sscanf_s( value, "%lf", &DSBC_AL ); return true; }
+		else if (!_strnicmp( keyword, "RC", 2 )) { sscanf_s( value, "%lf", &RC ); return true; }
 		else if (!_strnicmp( keyword, "DSBC_SMART", 10 ))
 		{
 			double tmp = 0.0;
@@ -245,10 +310,39 @@ namespace dps
 		oapiWriteScenario_int( scn, "RESET", RESET );
 
 		oapiWriteScenario_int( scn, "SB_FIRSTPASS", SB_FIRSTPASS );
+		oapiWriteScenario_int( scn, "SB_SEL", SB_SEL );
 		oapiWriteScenario_int( scn, "SB_MODE", SB_MODE );
 
 		fltrA13->SaveState( cbuf );
 		oapiWriteScenario_string( scn, "fltrA13", cbuf );
+		fltrNZ_C2I_12->SaveState( cbuf ); oapiWriteScenario_string( scn, "fltrNZ_C2I_12", cbuf );
+		fltrNZ_C2I_3->SaveState( cbuf ); oapiWriteScenario_string( scn, "fltrNZ_C2I_3", cbuf );
+		fltrNZ_C1I->SaveState( cbuf ); oapiWriteScenario_string( scn, "fltrNZ_C1I", cbuf );
+		fltrGAMMA_C3->SaveState( cbuf ); oapiWriteScenario_string( scn, "fltrGAMMA_C3", cbuf );
+		fltrTTD1I->SaveState( cbuf ); oapiWriteScenario_string( scn, "fltrTTD1I", cbuf );
+		fltrA3_ALGNCZ->SaveState( cbuf ); oapiWriteScenario_string( scn, "fltrA3_ALGNCZ", cbuf );
+		fltrA14->SaveState( cbuf ); oapiWriteScenario_string( scn, "fltrA14", cbuf );
+		fltrA40->SaveState( cbuf ); oapiWriteScenario_string( scn, "fltrA40", cbuf );
+		fltrA14_WINDSPEED->SaveState( cbuf ); oapiWriteScenario_string( scn, "fltrA14_WINDSPEED", cbuf );
+		intWINDSPEED->SaveState( cbuf ); oapiWriteScenario_string( scn, "intWINDSPEED", cbuf );
+
+		oapiWriteScenario_int( scn, "PHASE_INIT", phaseInitialized ? 1 : 0 );
+		oapiWriteScenario_int( scn, "FF_INIT", finalFlareInitialized ? 1 : 0 );
+		oapiWriteScenario_int( scn, "SB2_COUNT", static_cast<int>( SB2_COUNT ) );
+		oapiWriteScenario_float( scn, "TGMER", TGMER );
+		oapiWriteScenario_float( scn, "TTD1I", TTD1I );
+		oapiWriteScenario_float( scn, "GAMMA_C3", GAMMA_C3 );
+		oapiWriteScenario_float( scn, "NZCP", NZCP );
+		oapiWriteScenario_float( scn, "H_DOT_SYN", hDotSyn );
+		oapiWriteScenario_float( scn, "H_REF", H_REF );
+		oapiWriteScenario_float( scn, "H_DOTREF", H_DOTREF );
+		oapiWriteScenario_float( scn, "HERR", HERR );
+		oapiWriteScenario_float( scn, "HDOTER", HDOTER );
+		oapiWriteScenario_float( scn, "GAMERR", GAMERR );
+		oapiWriteScenario_float( scn, "NZ_CMD", NZ_CMD );
+		oapiWriteScenario_float( scn, "PHIC_AL", PHIC_AL );
+		oapiWriteScenario_float( scn, "DSBC_AL", DSBC_AL );
+		oapiWriteScenario_float( scn, "RC", RC );
 
 		oapiWriteScenario_float( scn, "DSBC_SMART", DSBC_SMART );
 
@@ -330,8 +424,32 @@ namespace dps
 		else return false;
 	}
 
+	void AutolandGuidance::AdoptPhaseForBfsSync( void )
+	{
+		const unsigned short syncedPmode = ReadCOMPOOL_IS( SCP_PMODE );
+		if (syncedPmode == 0)
+		{
+			// A/L has no valid PMODE 0 control law. Keep cold initialization armed until BFS itself reaches TG_END.
+			RESET = 1;
+			phaseInitialized = false;
+			return;
+		}
+		if (!phaseInitialized || (RESET == 1))
+		{
+			// Equivalent to the A/L initialization side effects, but preserve the valid sequenced PMODE/FMODE rather than jumping to 1.
+			fltrA13->SetSteadyState( ReadCOMPOOL_SS( SCP_V_T ) );
+			TGMER = 0.0;
+			SB_FIRSTPASS = 1;
+			finalFlareInitialized = false;
+			RESET = 0;
+			phaseInitialized = true;
+			WriteCOMPOOL_IS( SCP_RETRACT_BF, 1 );
+		}
+	}
+
 	void AutolandGuidance::ALGEXEC( double dt )
 	{
+		if (PMODE == 0) RESET = 1;
 		if (RESET == 1) ALGINIT();
 
 		ALGREF( dt );
@@ -363,7 +481,11 @@ namespace dps
 					case 3:
 						// HACK using newer transition test (no solid data), original test commented below
 						//if (((H < H_FF) && (H < ((TAU_TD2 * (H_TD2_DOT - H_DOT)) + H_NO_ACC))) || (H < H_MIN)) PMODE = 4;
-						if (((H < H_FF) && (H < ((-5.952308 * H_DOT) - 15.833333))) || (H < H_MIN)) PMODE = 4;
+						if (((H < H_FF) && (H < ((-5.952308 * H_DOT) - 15.833333))) || (H < H_MIN))
+						{
+							PMODE = 4;
+							finalFlareInitialized = false;
+						}
 						break;
 				}
 				break;
@@ -379,8 +501,10 @@ namespace dps
 	{
 		PMODE = 1;
 		FMODE = 1;
+		finalFlareInitialized = false;
 
 		RESET = 0;
+		phaseInitialized = true;
 
 		TGMER = 0.0;
 
@@ -515,7 +639,6 @@ namespace dps
 				rLimDenom = ( fabs( R ) > 1.0 ) ? R : 1.0;// pull-up radius [ft], guard 0 on unloaded COMPOOL
 				GAMMA_AIRDOT_SYNC = asin( range( -1.0, H_DOT / vLimDenom, 1.0 ) ) * DEG;
 
-				// HACK disabled integrator feedback, as it tracks pull-up circle better without it
 				TGM = (GAMMA_REF_2 - GAMMA_AIRDOT_SYNC/* - GAMMA_C3*/) / TAU_GAMMA;
 				NZMAX = V_T_FILT * V_T_FILT / rLimDenom;
 				GAMMA_DOT_MAX = fabs( (NZMAX * /*57.3*/DEG) / vLimDenom );// magnitude of the limit (>= 0)
@@ -536,7 +659,17 @@ namespace dps
 					GAMMA_REF_2, GAMMA_AIRDOT_SYNC, GAMMA_REF_2 - GAMMA_AIRDOT_SYNC, GAMMA_C3, NZMAX, GAMMA_DOT_MAX, GAMMA_DOT_LM );*/
 				break;
 			case 4:
-				TTD1 = (H_TD1_DOT - TTD1I) / TAU_TD1;
+				if (!finalFlareInitialized)
+				{
+					// FSSR section 4.7.2.1.5 eq. set 1: both altitude-rate filters start at the measured rate.
+					fltrA3_ALGNCZ->SetSteadyState( H_DOT );
+					fltrTTD1I->SetSteadyState( 0.0 );// previous input H_DDOT_C3 is zero, not H_DOT
+					fltrTTD1I->SetInitialValue( H_DOT );// integrator output H_DOT_C3 starts at the measured rate
+					fltrNZ_C1I->SetSteadyState( 0.0 );
+					hDotSyn = NZCP / K_HDOT;// FSSR eq. 1.4: latch once from the final FSGS command
+					finalFlareInitialized = true;
+				}
+				TTD1 = (H_TD1_DOT + hDotSyn - TTD1I) / TAU_TD1;
 
 				fltrTTD1I->SetGains( dt * 0.5, dt * 0.5, -1.0 );
 				TTD1I = fltrTTD1I->GetValue( TTD1 );
@@ -557,8 +690,9 @@ namespace dps
 				break;
 		}
 
-		// TODO NZ predictor
-
+		// Preserve the unlimited command for the final-flare synchronization term (FSSR eq. 3.1). The separate
+		// DT_LAG_NZ transport compensator remains an I-load item and is not invented here.
+		NZCP = NZC;
 		NZ_CMD = range( -NZC_LIM, NZC, NZC_LIM );
 		return;
 	}
@@ -645,6 +779,7 @@ namespace dps
 					DSBC = DSBC_SMART;
 					if (1) SBLIM = SB_LIM2_NOM;// TODO TAL
 
+					SB2_COUNT = 0;
 					SB_MODE = 2;
 				}
 				else
@@ -736,8 +871,17 @@ namespace dps
 
 	double AutolandGuidance::CalcDensityAltitude( double sigma ) const
 	{
-		unsigned int idx = GetLowerIndex( SA1962_Sigma, 7, sigma );
-
+		// SA1962_Sigma is strictly decreasing; GetLowerIndex/std::upper_bound require ascending input. Select the bracket
+		// explicitly so density altitude uses the adjacent standard-atmosphere points (and deterministic endpoint extrapolation).
+		unsigned int idx = 0;
+		if (sigma <= SA1962_Sigma[6]) idx = 5;
+		else if (sigma < SA1962_Sigma[0])
+		{
+			for (unsigned int i = 1; i < 7; i++)
+			{
+				if (sigma >= SA1962_Sigma[i]) { idx = i - 1; break; }
+			}
+		}
 		return linterp( SA1962_Sigma[idx], SA1962_Altitude[idx], SA1962_Sigma[idx + 1], SA1962_Altitude[idx + 1], sigma );
 	}
 }

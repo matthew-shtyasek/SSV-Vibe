@@ -135,6 +135,8 @@ namespace dps
 
 			// internal
 			unsigned short RESET;
+			bool phaseInitialized;
+			bool finalFlareInitialized;
 			double H_REF;// reference altitude [ft]
 			double H_DOTREF;// reference altitude rate [fps]
 			double HERR;// altitude error [ft]
@@ -144,6 +146,7 @@ namespace dps
 			double GAMMA_C3;
 			double TTD1I;
 			double NZCP;// last NZC [g]
+			double hDotSyn;// final-flare synchronization term, initialized once from the last FSGS command [fps]
 			unsigned short SB_FIRSTPASS;// speedbrake first pass flag
 			unsigned short SB_MODE;// speedbrake control phase
 			unsigned short SB_SEL;// speedbrake logic selection (1=NOM, 2=SHORT, 3=ELS)
@@ -193,8 +196,8 @@ namespace dps
 
 			bool OnMajorModeChange( unsigned int newMajorMode ) override;
 
-			/** Pre-ENGAGE BFS tracking sync: adopt the sequenced phase from PASS status transfer without running ALGINIT's cold RESET=1 jump to PMODE 1. */
-			void AdoptPhaseForBfsSync( void ) { RESET = 0; }
+			/** Pre-ENGAGE BFS tracking sync: initialize BFS's own filters/body-flap command while preserving a valid transferred phase. */
+			void AdoptPhaseForBfsSync( void );
 	};
 
 }
