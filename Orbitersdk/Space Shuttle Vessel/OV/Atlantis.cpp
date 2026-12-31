@@ -388,6 +388,7 @@ Date         Developer
 #include "checklist/ChecklistController.h"
 #include "checklist/ChecklistMFD.h"
 #include <MathSSV.h>
+#include <cmath>
 #include <UtilsSSV.h>
 #include <cassert>
 #include <gcCoreAPI.h>
@@ -5027,11 +5028,14 @@ void Atlantis::UpdateRCSJets( double simt, double simdt )
 		}
 	}
 
+	// Guard against non-finite bus voltages: a NaN voltage never fires rotation/translation/SERC jets or enters ET-sep selection
+	auto finV = []( float v ) { return std::isfinite( v ) ? static_cast<double>( v ) : 0.0; };
+
 	// rotation
 	const int rotAxis[3] = {PITCH, YAW, ROLL};
 	for (int i = 0; i < 3; i++)
 	{
-		const double cmd = rcsCommanderActive ? RotThrusterCommands[rotAxis[i]].GetVoltage() : 0.0;
+		const double cmd = rcsCommanderActive ? finV( RotThrusterCommands[rotAxis[i]].GetVoltage() ) : 0.0;
 		if (fabs( cmd ) > 0.0001)
 		{
 			const int sign = (cmd > 0.0) ? 1 : -1;
@@ -5054,7 +5058,7 @@ void Atlantis::UpdateRCSJets( double simt, double simdt )
 	{
 		static const char* const rollLeft[] = {"L1U", "L2U", "L4U", "R2D", "R3D", "R4D", "F2R", "F4R", "R1R", "R2R", "R3R", "R4R"};
 		static const char* const rollRight[] = {"R1U", "R2U", "R4U", "L2D", "L3D", "L4D", "F1L", "F3L", "L1L", "L2L", "L3L", "L4L"};
-		const double serc = rcsCommanderActive ? RotThrusterCommands[3].GetVoltage() : 0.0;
+		const double serc = rcsCommanderActive ? finV( RotThrusterCommands[3].GetVoltage() ) : 0.0;
 		if (fabs( serc ) > 0.0001)
 		{
 			const char* const* names = (serc > 0.0) ? rollLeft : rollRight;
@@ -5065,7 +5069,7 @@ void Atlantis::UpdateRCSJets( double simt, double simdt )
 	// translation: 0 = forward (+), 1 = right (+), 2 = down (+)
 	for (int i = 0; i < 3; i++)
 	{
-		const double cmd = rcsCommanderActive ? TransThrusterCommands[i].GetVoltage() : 0.0;
+		const double cmd = rcsCommanderActive ? finV( TransThrusterCommands[i].GetVoltage() ) : 0.0;
 		if (fabs( cmd ) > 0.0001)
 		{
 			const int sign = (cmd > 0.0) ? 1 : -1;
@@ -5082,7 +5086,7 @@ void Atlantis::UpdateRCSJets( double simt, double simdt )
 	}
 
 	// The ascent ET separation table gives -Z priority. Allocate rotation and translation together.
-	const bool etSep = rcsCommanderActive && (GetGPCMajorMode() == 103) && (TransThrusterCommands[2].GetVoltage() < -0.5);
+	const bool etSep = rcsCommanderActive && (GetGPCMajorMode() == 103) && (finV( TransThrusterCommands[2].GetVoltage() ) < -0.5);
 	if (etSep)
 	{
 		VECTOR3 pmi, desired = _V( 0.0, 0.0, 0.0 );
@@ -5090,7 +5094,7 @@ void Atlantis::UpdateRCSJets( double simt, double simdt )
 		const VECTOR3 inertia = pmi * GetMass();
 		for (int i = 0; i < 3; i++)
 		{
-			const double cmd = RotThrusterCommands[rotAxis[i]].GetVoltage();
+			const double cmd = finV( RotThrusterCommands[rotAxis[i]].GetVoltage() );
 			if (fabs( cmd ) <= 0.0001) continue;
 			const int sign = cmd > 0.0 ? 1 : -1;
 			desired = desired + RotationAxis( i, sign ) * (GetTransitionRCSTorque( i, sign, fabs( cmd ) * red ) / inertia.data[i]);

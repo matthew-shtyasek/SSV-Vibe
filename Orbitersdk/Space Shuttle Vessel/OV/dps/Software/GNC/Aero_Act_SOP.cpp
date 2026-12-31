@@ -12,12 +12,15 @@ Date         Developer
 ********************************************/
 #include "Aero_Act_SOP.h"
 #include <MathSSV.h>
+#include <cmath>
 
 
 namespace dps
 {
 	Aero_Act_SOP::Aero_Act_SOP( SimpleGPCSystem *_gpc ):SimpleGPCSoftware( _gpc, "Aero_Act_SOP" )
 	{
+		lastLOB = lastLIB = lastRIB = lastROB = 0.0;
+		lastRud = lastSB = lastDBF = lastNWS = 0.0;
 		return;
 	}
 
@@ -45,14 +48,15 @@ namespace dps
 
 	void Aero_Act_SOP::OnPostStep( double simt, double simdt, double mjd )
 	{
-		double LOB_ELVN_CMD = ReadCOMPOOL_SS( SCP_ELOC );
-		double LIB_ELVN_CMD = ReadCOMPOOL_SS( SCP_ELIC );
-		double RIB_ELVN_CMD = ReadCOMPOOL_SS( SCP_ERIC );
-		double ROB_ELVN_CMD = ReadCOMPOOL_SS( SCP_EROC );
-		double DBFRC = ReadCOMPOOL_SS( SCP_DBFRC );
-		double RUDDER_CMD = ReadCOMPOOL_SS( SCP_RUDDER_CMD );
-		double SPEED_BRAKE_CMD = ReadCOMPOOL_SS( SCP_SPEED_BRAKE_CMD );
-		double DNWC = ReadCOMPOOL_SS( SCP_DNWC );
+		auto holdFin = []( double v, double& last ) { if ( std::isfinite( v ) ) last = v; return last; };
+		double LOB_ELVN_CMD = holdFin( ReadCOMPOOL_SS( SCP_ELOC ), lastLOB );
+		double LIB_ELVN_CMD = holdFin( ReadCOMPOOL_SS( SCP_ELIC ), lastLIB );
+		double RIB_ELVN_CMD = holdFin( ReadCOMPOOL_SS( SCP_ERIC ), lastRIB );
+		double ROB_ELVN_CMD = holdFin( ReadCOMPOOL_SS( SCP_EROC ), lastROB );
+		double DBFRC = holdFin( ReadCOMPOOL_SS( SCP_DBFRC ), lastDBF );
+		double RUDDER_CMD = holdFin( ReadCOMPOOL_SS( SCP_RUDDER_CMD ), lastRud );
+		double SPEED_BRAKE_CMD = holdFin( ReadCOMPOOL_SS( SCP_SPEED_BRAKE_CMD ), lastSB );
+		double DNWC = holdFin( ReadCOMPOOL_SS( SCP_DNWC ), lastNWS );
 
 		LOB_ELVN_CMD = range( -36.5, LOB_ELVN_CMD, 21.3 );
 		LIB_ELVN_CMD = range( -36.5, LIB_ELVN_CMD, 21.3 );

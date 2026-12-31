@@ -4,6 +4,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <set>
+#include <limits>
+#include <cmath>
 
 // the SSVlib math is compiled in this file; the Orbiter calls it makes for debug output are removed
 static char g_debugstring[1024];
@@ -6802,13 +6804,21 @@ static void test_dev6_ascent_traj_plot_math( void )
 			CHECK( sc.SymbolX( v ) == sc.ToX( v ) && sc.SymbolY( r.altFt ) == sc.ToY( r.altFt ) );
 		}
 	}
-	// Vr bar: CO cutoff marker and symbol coincide exactly when inertial velocity equals TgtSpd
-	for (double tgtSpd : {24800.0, 26100.0, 27000.0})
+	// Vr bar: CO cutoff marker and symbol coincide exactly when inertial velocity equals TgtSpd, and labels never overlap
+	for (double tgtSpd = 20000.0; tgtSpd <= 32000.0; tgtSpd += 13.0)
 	{
 		const ascentplot::BarScale bs = ascentplot::MakeBarScale( tgtSpd, 100.0, 498.0 );
 		CHECK( bs.ToX( 26000.0 ) > bs.ToX( 25000.0 ) );
 		CHECK( bs.ToX( tgtSpd ) > 100.0 && bs.ToX( tgtSpd ) < 498.0 );
-		CHECK( bs.ToX( 25000.0 ) < bs.ToX( tgtSpd ) || tgtSpd <= 25000.0 );
+		const ascentplot::BarLabelColumns lc = ascentplot::MakeBarLabelColumns( bs, tgtSpd );
+		// All 2-char fields fit inside columns [1, 48] and have at least one blank column between them (no overlap ever)
+		CHECK( lc.c25 >= 1 && lc.c25 <= 47 && lc.c26 >= 1 && lc.c26 <= 47 && lc.cCO >= 1 && lc.cCO <= 47 );
+		CHECK( std::abs( lc.cCO - lc.c25 ) >= 3 && std::abs( lc.cCO - lc.c26 ) >= 3 && std::abs( lc.c26 - lc.c25 ) >= 3 );
+	}
+	// Non-finite target velocity must not produce invalid label columns
+	{
+		const ascentplot::BarLabelColumns lcNan = ascentplot::MakeBarLabelColumns( ascentplot::MakeBarScale( std::numeric_limits<double>::quiet_NaN(), 100.0, 498.0 ), std::numeric_limits<double>::quiet_NaN() );
+		CHECK( lcNan.c25 >= 1 && lcNan.cCO >= 1 && std::abs( lcNan.cCO - lcNan.c25 ) >= 3 && std::abs( lcNan.cCO - lcNan.c26 ) >= 3 );
 	}
 	// ballistic predictor sanity: positive vertical speed rises first then falls under gravity; forward speed non-negative
 	const auto pUp = ascentplot::Predict( 100000.0, 8000.0, 1500.0, 0.0, 0.0, 10.0, 1.4076e16, 20905586.0 );

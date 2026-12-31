@@ -1,10 +1,10 @@
 BEGIN_DESC
-BFS landing acceptance, STS-31, MM 305 at EDW runway 22, approximately 70 seconds to touchdown. Pause at startup if needed. Engage powered RHC, verify BFC and OUT EN, HALT PASS GPC 1, use CSS and land manually. See Russian acceptance guide.
+BFS landing acceptance at EDW runway 22 in MM 305 with gear down, starting on the runway centerline and glide slope (clean EDW22 state). BFS RUN/BACKUP, BFC CRT ON. Engage BFS, confirm BFC/OUT EN, HALT PASS GPC 1 if desired, monitor autoland or select CSS for manual landing. See Russian acceptance guide.
 END_DESC
 
 BEGIN_ENVIRONMENT
   System Sol
-  Date MJD 48010.5755439815
+  Date MJD 51983.0452184605
   Context SSV
 END_ENVIRONMENT
 
@@ -73,9 +73,9 @@ END_VC
 BEGIN_SHIPS
 Discovery:SSV_OV
   STATUS Orbiting Earth
-  RPOS 3106526.958 5023259.667 -2397123.437
-  RVEL 193.5887 -154.6872 87.4630
-  AROT -158.178 38.319 154.484
+  RPOS 1711712.360 1387412.590 5981218.546
+  RVEL -226.2291 -130.1676 30.5172
+  AROT -133.273 -53.706 56.513
   VROT -0.0928 -0.1664 1.1582
   AFCMODE 7
   PRPLEVEL 0:0.060000 1:0.060000 3:0.090673 4:0.170000 5:0.192000
@@ -538,11 +538,11 @@ Discovery:SSV_OV
   LATCH_STATE_9 1.000000
 @ENDSUBSYSTEM
 @SUBSYSTEM LandingGear
-  ARM 0
-  DOWN 0
-  NLG 0.000000
-  LMG 0.000000
-  RMG 0.000000
+  ARM 1
+  DOWN 1
+  NLG 108.000000
+  LMG 98.000000
+  RMG 98.000000
   NOWOW_NLG 1
   NOWOW_LMG 1
   NOWOW_RMG 1

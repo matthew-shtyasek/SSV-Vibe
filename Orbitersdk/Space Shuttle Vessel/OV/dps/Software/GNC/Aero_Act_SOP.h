@@ -87,6 +87,9 @@ namespace dps
 			DiscOutPort NWS1_CMPTR_CMD;
 			DiscOutPort NWS2_CMPTR_CMD;
 
+			// Last finite COMPOOL commands: a poisoned NaN command never reaches the AEROSURFACE_CMD/NWS buses or the actuators
+			double lastLOB, lastLIB, lastRIB, lastROB, lastRud, lastSB, lastDBF, lastNWS;
+
 		public:
 			explicit Aero_Act_SOP( SimpleGPCSystem* _gpc );
 			virtual ~Aero_Act_SOP( void );

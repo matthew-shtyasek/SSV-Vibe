@@ -2070,6 +2070,8 @@ void SimpleGPCSystem::BfsAdoptPhaseFlagsForSync( void )
 	if (al != NULL) al->AdoptPhaseForBfsSync();
 	auto* tg = static_cast<TAEMGuidance*>( FindSoftware( "TAEMGuidance" ) );
 	if (tg != NULL) tg->AdoptPhaseForBfsSync();
+	auto* eg = static_cast<EntryGuidance*>( FindSoftware( "EntryGuidance" ) );
+	if (eg != NULL) eg->AdoptPhaseForBfsSync();
 }
 
 void SimpleGPCSystem::BfsPreStep( double simt, double simdt, double mjd )

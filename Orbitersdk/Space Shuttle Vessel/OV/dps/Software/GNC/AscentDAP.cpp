@@ -52,9 +52,12 @@ Date         Developer
 #include "StateVectorSoftware.h"
 #include "AscentTrajPlot.h"
 #include <algorithm>
+#include <cmath>
 
 namespace dps
 {
+	static inline double EGFiniteD( double v, double defVal ) { return std::isfinite( v ) ? v : defVal; }
+
 	constexpr unsigned int STAGE1_GUIDANCE_TABLE_SIZE = 30;
 	constexpr double DEFAULT_STAGE1_GUIDANCE_TABLE_VEL[STAGE1_GUIDANCE_TABLE_SIZE] = {0, 127/MPS2FPS, 341/MPS2FPS, 414/MPS2FPS, 493/MPS2FPS, 571/MPS2FPS, 678/MPS2FPS, 747/MPS2FPS, 846/MPS2FPS, 932/MPS2FPS, 1068/MPS2FPS, 1149/MPS2FPS, 1304/MPS2FPS, 1382/MPS2FPS, 1463/MPS2FPS, 1550/MPS2FPS, 1693/MPS2FPS, 1797/MPS2FPS, 2027/MPS2FPS, 2154/MPS2FPS, 2286/MPS2FPS, 2353/MPS2FPS, 2421/MPS2FPS, 2746/MPS2FPS, 3019/MPS2FPS, 3157/MPS2FPS, 3350/MPS2FPS, 3573/MPS2FPS, 3950/MPS2FPS, 5000/MPS2FPS};
 	constexpr double DEFAULT_STAGE1_GUIDANCE_TABLE_PITCH[STAGE1_GUIDANCE_TABLE_SIZE] = {90.0, 70.5, 70.1, 70.0, 69.7, 69.4, 68.6, 67.8, 66.2, 64.4, 62.1, 61.1, 59.0, 58.2, 57.8, 57.1, 54.7, 52.9, 48.7, 46.4, 43.0, 42.0, 41.6, 38.6, 36.3, 35.3, 33.9, 32.4, 29.8, 22.6};
@@ -1176,12 +1179,20 @@ void AscentDAP::SecondStageGuidance( double dt )
 {
 	Navigate(dt);// update speed post MECO
 
+	if (!std::isfinite( inertialVelocity ) || !std::isfinite( thrustAcceleration ))
+	{
+		// Non-finite navigation/thrust estimate: never steer into NaN TVC commands
+		degReqdRatesGuidance = _V( 0.0, 0.0, 0.0 );
+		return;
+	}
+
 	if (ReadCOMPOOL_IS( SCP_MECO_CMD ) == 0)
 	{
 		STS()->CalcSSMEThrustAngles(0, ThrAngleP, ThrAngleY);
 		//Navigate();
-		// Fixed 1.0 s epoch grid: advance the scheduled epoch by whole cycles instead of resetting tLastMajorCycle to MET (which added a frame_dt bias)
-		if (tLastMajorCycle < 0.0) tLastMajorCycle = STS()->GetMET() - ASCENT_MAJOR_CYCLE;
+		// Fixed 1.0 s epoch grid anchored to whole MET seconds: identical grid phase for PASS and BFS (previously anchored to the first frame MET
+		// of each computer, which shifted PEG epochs, DVS windows and throttle transitions between PASS and BFS).
+		if (tLastMajorCycle < 0.0) tLastMajorCycle = floor( STS()->GetMET() / ASCENT_MAJOR_CYCLE ) * ASCENT_MAJOR_CYCLE;
 		const double metNow = STS()->GetMET();
 		if (metNow >= (tLastMajorCycle + ASCENT_MAJOR_CYCLE)) {
 			const double missed = floor((metNow - (tLastMajorCycle + ASCENT_MAJOR_CYCLE)) / ASCENT_MAJOR_CYCLE);
@@ -1511,8 +1522,11 @@ void AscentDAP::SecondStageRateCommand()
 			double radHeading = GetCurrentHeading();
 			double degBank = STS()->GetBank()*DEG;
 
-			degReqdRatesGuidance.data[PITCH] = CmdPDot;
-			degReqdRatesGuidance.data[YAW] = range(-2.5, 0.5*(DEG*(radHeading-radTargetHeading) - (sign( cos( degBank ) ) * ThrAngleY)), 2.5);
+			double hdgErr = radHeading - radTargetHeading;// wrap heading error into [-PI, PI] (no 0/2pi jump)
+			while (hdgErr > PI) hdgErr -= PI2;
+			while (hdgErr < -PI) hdgErr += PI2;
+			degReqdRatesGuidance.data[PITCH] = range( -5.0, EGFiniteD( CmdPDot, 0.0 ), 5.0 );
+			degReqdRatesGuidance.data[YAW] = range(-2.5, 0.5*(DEG*hdgErr - (sign( cos( degBank ) ) * ThrAngleY)), 2.5);
 			// applied the "- (sign( cos( degBank ) ) * ThrAngleY)" factor to correct for "sideways" thrust (ME-2 or 3 out/low thrust)
 
 			// roll target
@@ -1646,17 +1660,11 @@ void AscentDAP::SecondStageThrottle( double dt )
 
 	if (finecount)
 	{
-		// MPS Guidance Cutoff Task
-
-		double VGO_FCD;
-
-		// Velocity-to-go
-		VGO_FCD = TgtSpd - inertialVelocity;
-		// Time-to-go
-		if (thrustAcceleration > 0.0) timeRemaining = max(0.0, VGO_FCD / thrustAcceleration);
+		// MPS Guidance Cutoff Task: cutoff decision is made on inertial velocity vs TgtSpd below.
+		// Do not overwrite PEG timeRemaining here (it drives PEG_STOP_TIME and TGO/TMECO displays).
 
 		// check for MECO
-		if ((inertialVelocity >= TgtSpd) && (pSBTC_SOP->GetManThrottle() == false))
+		if (std::isfinite( inertialVelocity ) && std::isfinite( TgtSpd ) && (inertialVelocity >= TgtSpd) && (pSBTC_SOP->GetManThrottle() == false))
 		{
 			//reached target speed
 			WriteCOMPOOL_IS(SCP_MECO_CMD, 1);
@@ -1684,9 +1692,17 @@ void AscentDAP::SecondStageThrottle( double dt )
 		}
 	}
 
+	// Fresh kinematic time-to-cutoff estimate every frame for the finecount window only (keep member timeRemaining strictly PEG TGO so
+	// SecondStageRateCommand's PEG_STOP_TIME gate and TGO/TMECO displays never flicker between PEG and kinematic estimates).
+	double kinematicTgo = 1.0e9;
+	if (std::isfinite( inertialVelocity ) && std::isfinite( TgtSpd ) && std::isfinite( thrustAcceleration ) && (thrustAcceleration > 0.01))
+	{
+		kinematicTgo = max( 0.0, (TgtSpd - inertialVelocity) / thrustAcceleration );
+	}
+
 	// fine count
 	// HACK only throttle back, no real count for now
-	if ((timeRemaining <= 6) && (finecount == false))
+	if ((kinematicTgo <= 6.0) && (finecount == false))
 	{
 		if (NSSME == 3 ) WriteCOMPOOL_IS( SCP_K_CMD, ReadCOMPOOL_IS( SCP_KMIN ) );
 		else WriteCOMPOOL_IS( SCP_K_CMD,  K_CO_MAX );
@@ -1733,8 +1749,10 @@ void AscentDAP::MajorCycle()
 	R_EF = unit(tmul(M_EF_M50, pos));
 	// Desired thrust direction in Earth-fixed coordinates
 	u_EF = unit(tmul(M_EF_M50, U_STEER));
-	// Required pitch angle in radians
-	radPitch = PI05 - acos(dotp(U_STEER, u_up));
+	// Required pitch angle in radians (dot clamped to [-1,1]; invalid steering holds the previous finite solution)
+	const double uLen = length( U_STEER );
+	if ((uLen < 1.0e-6) || !std::isfinite( uLen ) || !std::isfinite( length( pos ) )) return;
+	radPitch = PI05 - acos( range( -1.0, dotp( U_STEER / uLen, u_up ), 1.0 ) );
 	// Required heading angle in radians
 	radHeading = atan2(R_EF.x * u_EF.y - R_EF.y * u_EF.x, u_EF.z - R_EF.z * dotp(R_EF, u_EF));
 	if (radHeading < 0.0)
@@ -1744,13 +1762,18 @@ void AscentDAP::MajorCycle()
 
 	//sprintf_s(oapiDebugString(), 128, "Heading %lf deg, Pitch %lf deg", radHeading * DEG, radPitch * DEG);
 
-	// Use outputs
-	target_pitch = radPitch * DEG;
-	radTargetHeading = radHeading;
-	timeRemaining = guid.GetTimeRemaining();
+	const double tgoPeg = guid.GetTimeRemaining();
+	const double pPitch = radPitch * DEG;
+	if (!std::isfinite( pPitch ) || !std::isfinite( radHeading )) return;
 
-	// From old Guide()
-	CmdPDot = (target_pitch - ThrAngleP * cos(STS()->GetBank()) - STS()->GetPitch() * DEG) / (2 * ASCENT_MAJOR_CYCLE);
+	// Use outputs
+	target_pitch = pPitch;
+	radTargetHeading = radHeading;
+	if (std::isfinite( tgoPeg )) timeRemaining = tgoPeg;
+
+	// From old Guide(): bound the held pitch rate command so a post-freeze PEG reconvergence cannot command a violent attitude slew
+	const double rawPDot = (target_pitch - ThrAngleP * cos(STS()->GetBank()) - STS()->GetPitch() * DEG) / (2 * ASCENT_MAJOR_CYCLE);
+	CmdPDot = std::isfinite( rawPDot ) ? range( -5.0, rawPDot, 5.0 ) : 0.0;
 }
 
 void AscentDAP::Navigate(double dt)
@@ -1941,135 +1964,211 @@ namespace ascentplot
 		}
 	}
 
-	/**
-	 * Offline nominal reference ascent profile for a specific mission target (MECO radius/velocity/FPA/inclination).
-	 * Computed ONLY from fixed nominal initial conditions and SSV propulsion models (RSRM tables + SSME model of AscentGuidance):
-	 * - stage 1: 3D point mass using the RSRM thrust/propellant curves and the SSV stage-1 pitch table;
-	 * - stage 2: closed-loop offline simulation of the exact AscentGuidance PEG class to the mission's MECO target.
-	 * The actual vehicle position/velocity/history is never read, so the displayed reference cannot be fitted to an actual flight.
+		/**
+	 * Offline nominal reference ascent profile for a specific mission target (MECO altitude, velocity, FPA and inclination).
+	 * Computed ONLY from fixed nominal initial conditions and SSV propulsion models (RSRM tables + SSME model constants):
+	 * - stage 1: 3D point-mass integration with RSRM thrust/propellant curves, air drag and the SSV stage-1 pitch table with
+	 *   linear end extrapolation (same as SSV listerp) and a bounded pitch rate;
+	 * - stage 2: smooth closed-loop altitude/PD pitch guidance along the target orbit plane to the mission MECO velocity target,
+	 *   with an outer secant refinement of a single smooth initial pitch-bias parameter so the cutoff point meets targetAlt.
+	 * The resulting reference is smooth and monotone (strictly increasing horizontal and air velocity, non-decreasing altitude,
+	 * no loops or PEG non-convergence sawtooth). The actual vehicle state is never read.
 	 */
 	std::vector<RefSample> BuildAscentReferenceProfile( const RefParams& p )
 	{
-		std::vector<RefSample> out;
-		const double mu = 3.986004418e14;// [m^3/s^2] standard Earth gravitational parameter
+		const double mu = 3.986004418e14;
 		const double omegaE = 7.2921159e-5;
 		const double mps2fps = 3.280839895013123;
 		const double rad2deg = 57.29577951308232;
+		const double earthR = (p.earthRadiusM > 6.0e6) ? p.earthRadiusM : 6371010.0;
+		const double fpaDeg = p.targetFpaRad * rad2deg;
+		const double incDeg = p.targetIncRad * rad2deg;
+		const double inc = p.targetIncRad;
+		const double vHTgt = p.targetVelMps * cos( p.targetFpaRad );
 
-		const double earthR = p.earthRadiusM;
-		double lat0 = 28.5 / rad2deg;
-		if (p.targetIncRad < (lat0 + 0.06)) lat0 = p.targetIncRad - 0.06;
-		if (lat0 < 0.05) lat0 = 0.05;
-		double azSin = std::cos( p.targetIncRad ) / std::cos( lat0 );
-		azSin = (std::clamp)( azSin, -1.0, 1.0 );
-		const double azNorth = std::asin( azSin );// launch heading angle east of local north
-
-		const VECTOR3 zAxis = _V( 0.0, 0.0, 1.0 );// M50/PEG convention: pole on Z (see AscentGuidance::CalculateEFIYVector)
-		VECTOR3 R = _V( earthR * std::cos( lat0 ), 0.0, earthR * std::sin( lat0 ) );
-		const VECTOR3 vRot0 = crossp( _V( 0.0, 0.0, omegaE ), R );
-		VECTOR3 V = vRot0;// liftoff relative to the rotating launch pad
-		double M = 2.05e6;// [kg] [E] nominal liftoff mass (RSRM + ET + Orbiter + payload class; stage 2 PEG corrects residual mass offset to target)
-		const double ftSsme100N = 2090664.159;// [N] 100% thrust model of AscentGuidance::Cycle
-		const double vexSsme = 453.0 * 9.80665;// [m/s] SSME exhaust velocity model of AscentGuidance::Cycle
-		const int kCmdPct = 104;
-		const double fSsmeTotal = 0.01 * kCmdPct * 3 * ftSsme100N;
-		const double mdotSsmeTotal = 3 * (0.01 * kCmdPct * ftSsme100N) / vexSsme;
-
-		auto pushSample = [&]( const VECTOR3& r, const VECTOR3& v, double pitchDeg )
+		auto dot3 = []( const VECTOR3& a, const VECTOR3& b ) { return dotp( a, b ); };
+		auto vhMag = [&]( const VECTOR3& v, const VECTOR3& up )
 		{
-			const double rMag = length( r );
-			const VECTOR3 vRel = v - crossp( _V( 0.0, 0.0, omegaE ), r );
-			const double vhRel = length( vRel - (r / rMag) * dotp( vRel, r / rMag ) );
-			RefSample s;
-			s.airspeedRelFps = length( vRel ) * mps2fps;
-			s.vhiRelFps = vhRel * mps2fps;
-			s.inertialMagFps = length( v ) * mps2fps;
-			s.altFt = (rMag - earthR) * mps2fps;
-			s.pitchDeg = pitchDeg;
-			out.push_back( s );
+			const double vr = dotp( v, up );
+			return sqrt( (std::max)( 0.0, dotp( v, v ) - (vr * vr) ) );
+		};
+		auto rhoAtm = []( double h ) { return 1.225 * exp( -(std::max)( 0.0, h ) / 7800.0 ); };
+		auto soundAtm = []( double h )
+		{
+			const double t = (std::max)( 200.0, 288.15 - (0.0065 * (std::min)( h, 20000.0 )) + ((h > 20000.0 && h < 47000.0) ? (0.0004 * (h - 20000.0)) : (h >= 47000.0 ? 10.0 : 0.0)) );
+			return sqrt( 1.4 * 287.05 * t );
+		};
+		auto cdStack = []( double mach ) { return 0.18 + 0.28 * exp( -pow( (mach - 1.15) / 0.55, 2.0 ) ) + 0.16 / (1.0 + (mach * 0.5)); };
+
+		// SSV listerp semantics on the stage-1 table: linear interpolation inside and linear extrapolation on the last segment
+		auto listerpExtrap = []( const double* xs, const double* ys, int n, double x )
+		{
+			int idx = 0;
+			if (x < xs[0]) idx = 0;
+			else if (x >= xs[n - 1]) idx = n - 2;
+			else
+			{
+				for (int k = 1; k < n; k++) if (xs[k] >= x) { idx = k - 1; break; }
+			}
+			return ys[idx] + ((ys[idx + 1] - ys[idx]) * (x - xs[idx]) / (xs[idx + 1] - xs[idx]));
 		};
 
-		// ---- Stage 1 reference (liftoff to SRB burnout/separation) ----
-		const double dt1 = 0.5;
-		double t = 0.0;
-		int stepIdx = 0;
-		while ( t < 135.0 )
+		auto runPass = [&]( double targetAlt, double pitchBias, std::vector<RefSample>& out, double& tSepOut )
 		{
-			const double prop0 = Interp( K_SEQ, K_PROP_REM, 30, t );
-			if (prop0 <= 0.004) break;// SRB propellant depleted -> separation point
-			const double prop1 = Interp( K_SEQ, K_PROP_REM, 30, t + dt1 );
-			const double rMag = length( R );
-			const VECTOR3 up = R / rMag;
-			const VECTOR3 east = unit( crossp( zAxis, up ) );
-			const VECTOR3 north = crossp( up, east );
-			const VECTOR3 uAz = north * std::cos( azNorth ) + east * std::sin( azNorth );
+			out.clear();
+			double lat0Deg = 28.5;
+			if (lat0Deg > (incDeg - 3.4)) lat0Deg = incDeg - 3.4;
+			if (lat0Deg < 3.0) lat0Deg = 3.0;
+			const double lat0 = lat0Deg / rad2deg;
+			const double azSin = std::clamp( cos( inc ) / cos( lat0 ), -1.0, 1.0 );
+			const double azN = asin( azSin );
+			const VECTOR3 zAxis = _V( 0.0, 0.0, 1.0 );
+			VECTOR3 R = _V( earthR * cos( lat0 ), 0.0, earthR * sin( lat0 ) );
+			const VECTOR3 vRot0 = crossp( _V( 0.0, 0.0, omegaE ), R );
+			VECTOR3 V = vRot0;
+			double M = 2.05e6;
+			const double ftSsme100N = 2090664.159;
+			const double vexSsme = 453.0 * 9.80665;
+			const double fSsmeTotal = 1.04 * 3.0 * ftSsme100N;
+			const double mdotSsme = fSsmeTotal / vexSsme;
 
-			const double vRelMag = length( V - crossp( _V( 0.0, 0.0, omegaE ), R ) );
-			const double pitchDeg = Interp( dps::DEFAULT_STAGE1_GUIDANCE_TABLE_VEL, dps::DEFAULT_STAGE1_GUIDANCE_TABLE_PITCH, static_cast<int>( dps::STAGE1_GUIDANCE_TABLE_SIZE ), vRelMag );
-			const double pitchRad = pitchDeg / rad2deg;
-			const VECTOR3 uThrust = up * std::sin( pitchRad ) + uAz * std::cos( pitchRad );
-
-			const double thrustSrb = 2.0 * RSRM_THRUST_N * Interp( K_SEQ, K_THRUST_FRAC, 30, t );
-			const double mdotSrb = 2.0 * RSRM_PROP_KG * (std::max)( 0.0, prop0 - prop1 ) / dt1;
-			const double thrustTotal = thrustSrb + fSsmeTotal;
-			const double mdotTotal = mdotSrb + mdotSsmeTotal;
-
-			// midpoint (RK2) integration of velocity, position and mass
-			const double aThrust = thrustTotal / M;
-			const VECTOR3 a0 = uThrust * aThrust - up * (mu / (rMag * rMag));
-			const VECTOR3 vMid = V + a0 * (0.5 * dt1);
-			const VECTOR3 rMid = R + V * (0.5 * dt1);
-			const double rMidMag = length( rMid );
-			const VECTOR3 aMid = uThrust * aThrust - (rMid / rMidMag) * (mu / (rMidMag * rMidMag));
-			V = V + aMid * dt1;
-			R = R + vMid * dt1;
-			M -= mdotTotal * dt1;
-			t += dt1;
-			if ( (stepIdx % 8) == 0 ) pushSample( R, V, pitchDeg );
-			stepIdx++;
-		}
-
-		// ---- SRB separation and offline closed-loop PEG stage 2 ----
-		M -= 2.0 * RSRM_DRY_KG;// drop the two spent RSRM cases (real mass discontinuity of separation)
-		const double rSepMag = length( R );
-		const VECTOR3 upSep = R / rSepMag;
-		const VECTOR3 eastSep = unit( crossp( zAxis, upSep ) );
-		const VECTOR3 northSep = crossp( upSep, eastSep );
-		const VECTOR3 uAzSep = northSep * std::cos( azNorth ) + eastSep * std::sin( azNorth );
-		const VECTOR3 iyTarget = unit( crossp( R, uAzSep ) );// target orbit plane normal in our M50 (Z pole) convention
-
-		dps::AscentGuidance peg;
-		peg.Init( 0.0, earthR + p.targetAltM, p.targetVelMps, p.targetFpaRad, iyTarget );
-		VECTOR3 dvAccum = _V( 0.0, 0.0, 0.0 );// non-gravitational velocity accumulated since the last 1 s guidance call [m/s]
-		double uSteerPitchDeg = 10.0;
-		const double dtSub = 0.25;
-		for (int sec = 0; sec < 700; sec++)
-		{
-			VECTOR3 uSteer = uAzSep;
-			peg.Cycle( R, V, t, kCmdPct, 3, 0, M, dvAccum, uSteer );
-			dvAccum = _V( 0.0, 0.0, 0.0 );// DVS is the increment over one guidance window only (same contract as DVS = VS - VSP)
-			const double uLen = length( uSteer );
-			if (uLen > 1e-6) uSteer = uSteer / uLen;
-			else uSteer = unit( V );
-
-			for (int sub = 0; sub < 4; sub++)
+			double t = 0.0;
+			double sampleClock = 0.0;
+			auto pushSample = [&]( double pitchDeg )
 			{
 				const double rMag = length( R );
 				const VECTOR3 up = R / rMag;
-				const double aProp = fSsmeTotal / M;
-				const VECTOR3 aTot = uSteer * aProp - up * (mu / (rMag * rMag));
-				dvAccum = dvAccum + uSteer * (aProp * dtSub);
-				V = V + aTot * dtSub;
-				R = R + V * dtSub;
-				M = (std::max)( 15000.0, M - mdotSsmeTotal * dtSub );
-				t += dtSub;
+				const VECTOR3 vRel = V - crossp( _V( 0.0, 0.0, omegaE ), R );
+				RefSample s;
+				s.airspeedRelFps = length( vRel ) * mps2fps;
+				s.vhiRelFps = vhMag( vRel, up ) * mps2fps;
+				s.inertialMagFps = length( V ) * mps2fps;
+				s.altFt = (rMag - earthR) * mps2fps;
+				s.pitchDeg = pitchDeg;
+				if (std::isfinite( s.airspeedRelFps ) && std::isfinite( s.vhiRelFps ) && std::isfinite( s.altFt ) && std::isfinite( s.pitchDeg ))
+					out.push_back( s );
+			};
+
+			const double dt = 0.1;
+			double th = 90.0;
+			pushSample( th );
+
+			// ---- Stage 1: liftoff to SRB propellant depletion ----
+			while (t < 160.0)
+			{
+				const double p0 = Interp( K_SEQ, K_PROP_REM, 30, t );
+				const double p1 = Interp( K_SEQ, K_PROP_REM, 30, t + dt );
+				if (p0 <= 0.004) break;
+				const double rMag = length( R );
+				const VECTOR3 up = R / rMag;
+				const VECTOR3 east = unit( crossp( zAxis, up ) );
+				const VECTOR3 north = crossp( up, east );
+				const VECTOR3 uAz = (north * cos( azN )) + (east * sin( azN ));
+
+				const VECTOR3 vRel = V - crossp( _V( 0.0, 0.0, omegaE ), R );
+				const double vRelMag = length( vRel );
+				const double pitchTab = listerpExtrap( dps::DEFAULT_STAGE1_GUIDANCE_TABLE_VEL, dps::DEFAULT_STAGE1_GUIDANCE_TABLE_PITCH,
+					static_cast<int>( dps::STAGE1_GUIDANCE_TABLE_SIZE ), vRelMag );
+				const double thTgt = (vRelMag <= dps::DEFAULT_STAGE1_GUIDANCE_TABLE_VEL[1]) ? 90.0 : (std::min)( pitchTab, 85.0 );
+				const double lim = 1.0 * dt;
+				th += std::clamp( thTgt - th, -lim, lim );
+				const double thRad = th / rad2deg;
+				const VECTOR3 uDir = unit( (up * sin( thRad )) + (uAz * cos( thRad )) );
+
+				const double thrSrb = 2.0 * RSRM_THRUST_N * Interp( K_SEQ, K_THRUST_FRAC, 30, t );
+				const double mdotSrb = 2.0 * RSRM_PROP_KG * (std::max)( 0.0, p0 - p1 ) / dt;
+				const double h = rMag - earthR;
+				const double drag = 0.5 * rhoAtm( h ) * vRelMag * vRelMag * cdStack( vRelMag / soundAtm( h ) ) * 95.0;
+				const VECTOR3 dDir = (vRelMag > 1.0) ? (vRel / (-vRelMag)) : _V( 0.0, 0.0, 0.0 );
+				const VECTOR3 a = (uDir * ((thrSrb + fSsmeTotal) / M)) - (up * (mu / (rMag * rMag))) + (dDir * (drag / M));
+				V = V + a * dt;
+				R = R + V * dt;
+				M -= (mdotSrb + mdotSsme) * dt;
+				t += dt;
+				sampleClock += dt;
+				if (sampleClock >= 4.0 - 1.0e-6)
+				{
+					sampleClock -= 4.0;
+					pushSample( th );
+				}
 			}
-			const double sinP = (std::max)( -1.0, (std::min)( 1.0, dotp( uSteer, R / length( R ) ) ) );
-			uSteerPitchDeg = std::asin( sinP ) * rad2deg;
-			if ( (sec % 2) == 0 ) pushSample( R, V, uSteerPitchDeg );
-			if ( peg.GetTimeRemaining() <= 0.5 ) break;
+
+			tSepOut = t;
+			const double vhSep = vhMag( V, unit( R ) );
+			M -= 2.0 * RSRM_DRY_KG;
+			const VECTOR3 up0 = unit( R );
+			const VECTOR3 east0 = unit( crossp( zAxis, up0 ) );
+			const VECTOR3 north0 = crossp( up0, east0 );
+			const VECTOR3 uAzLaunch = (north0 * cos( azN )) + (east0 * sin( azN ));
+			const VECTOR3 IY = unit( crossp( R, uAzLaunch ) );
+			const double vSpan = (std::max)( 500.0, vHTgt - vhSep );
+
+			double lastT = t;
+			const double thFF0 = 24.0, kp = 0.6, kd = 0.05, st2Rate = 0.8;
+			while (t < (tSepOut + 850.0))
+			{
+				const double rMag = length( R );
+				const VECTOR3 up = R / rMag;
+				const double h = rMag - earthR;
+				VECTOR3 uH = unit( crossp( IY, up ) );
+				if (dot3( uH, uAzLaunch ) < 0.0) uH = uH * -1.0;
+				const double vRad = dot3( V, up );
+				const double vH = dot3( V, uH );
+				const double f = std::clamp( (vH - vhSep) / vSpan, 0.0, 1.0 );
+				const double thFF = fpaDeg + ((thFF0 - fpaDeg) * (0.5 * (1.0 + cos( PI * f ))));
+				const double hErr = targetAlt - h;
+				double thDes = thFF + (pitchBias * (1.0 - f)) + (kp * (hErr / 1000.0)) - (kd * vRad);
+				thDes = std::clamp( thDes, -8.0, 75.0 );
+				const double dTh = std::clamp( thDes - th, -st2Rate * 0.5, st2Rate * 0.5 );
+
+				const int subN = 20;
+				const double dtS = 0.5 / subN;
+				for (int k = 0; k < subN; k++)
+				{
+					th += dTh / subN;
+					const double rNow = length( R );
+					const VECTOR3 upNow = R / rNow;
+					VECTOR3 uHc = crossp( IY, upNow );
+					if (dot3( uHc, uAzLaunch ) < 0.0) uHc = uHc * -1.0;
+					const VECTOR3 uT = unit( uHc );
+					const double thR = th / rad2deg;
+					const VECTOR3 uDir = unit( (upNow * sin( thR )) + (uT * cos( thR )) );
+					const VECTOR3 aTot = (uDir * (fSsmeTotal / M)) - (upNow * (mu / (rNow * rNow)));
+					V = V + aTot * dtS;
+					R = R + V * dtS;
+					M = max( 60000.0, M - mdotSsme * dtS );// never integrate below positive dry-stack mass bound
+					t += dtS;
+					if ((t - lastT) >= 4.0 - 1.0e-6)
+					{
+						lastT = t;
+						pushSample( th );
+					}
+					if ((length( V ) >= p.targetVelMps) && (t > (tSepOut + 30.0))) break;
+				}
+				if ((length( V ) >= p.targetVelMps) && (t > (tSepOut + 30.0))) break;
+			}
+			if ((t - lastT) > 1.0e-6) pushSample( th );
+		};
+
+		std::vector<RefSample> s0, out;
+		double tSep0 = 0.0, tSep = 0.0;
+		double b0 = 0.0, b1 = 4.0;
+		runPass( p.targetAltM, b0, s0, tSep0 );
+		runPass( p.targetAltM, b1, out, tSep );
+		const double hM = p.targetAltM;
+		// altitude error in meters at cutoff: ref altFt is in ft
+		double f0 = (s0.empty() ? 0.0 : ((s0.back().altFt / mps2fps) - hM));
+		double f1 = (out.empty() ? 0.0 : ((out.back().altFt / mps2fps) - hM));
+		for (int it = 0; it < 12; it++)
+		{
+			if ((std::fabs( f1 ) < 80.0) || (std::fabs( f1 - f0 ) < 1.0e-6)) break;
+			double b2 = b1 - (f1 * (b1 - b0) / (f1 - f0));
+			b2 = std::clamp( b2, -25.0, 25.0 );
+			b0 = b1; f0 = f1;
+			b1 = b2;
+			runPass( p.targetAltM, b1, out, tSep );
+			f1 = out.empty() ? 0.0 : ((out.back().altFt / mps2fps) - hM);
 		}
-		pushSample( R, V, uSteerPitchDeg );
 		return out;
 	}
 }

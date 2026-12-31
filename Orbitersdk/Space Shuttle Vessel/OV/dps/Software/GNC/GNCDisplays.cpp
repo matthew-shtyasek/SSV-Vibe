@@ -4309,12 +4309,13 @@ namespace dps
 		const int x26 = static_cast<int>( range( 100.0, Round( bs.ToX( 26000.0 ) ), 498.0 ) );
 		pMDU->Line( x25, 48, x25, 56 );
 		pMDU->Line( x26, 48, x26, 56 );
-		pMDU->mvprint( static_cast<unsigned short>( (std::max)( 1, (std::min)( 48, Round( x25 * 0.1 ) - 1 ) ) ), 4, "25" );
-		pMDU->mvprint( static_cast<unsigned short>( (std::max)( 1, (std::min)( 48, Round( x26 * 0.1 ) - 1 ) ) ), 4, "26" );
+		const ascentplot::BarLabelColumns lbl = ascentplot::MakeBarLabelColumns( bs, TgtSpd );
+		pMDU->mvprint( static_cast<unsigned short>( lbl.c25 ), 4, "25" );
+		pMDU->mvprint( static_cast<unsigned short>( lbl.c26 ), 4, "26" );
 
 		const int coX = static_cast<int>( range( 100.0, Round( bs.ToX( TgtSpd ) ), 498.0 ) );
 		pMDU->Line( coX, 48, coX, 56 );
-		pMDU->mvprint( static_cast<unsigned short>( (std::max)( 1, (std::min)( 47, Round( coX * 0.1 ) - 1 ) ) ), 4, "CO" );
+		pMDU->mvprint( static_cast<unsigned short>( lbl.cCO ), 4, "CO" );
 
 		// triangle on the same Vr scale
 		tmp = static_cast<int>( range( 100.0, Round( bs.ToX( inertialVelocity ) ), 498.0 ) );

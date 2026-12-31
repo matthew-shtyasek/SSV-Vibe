@@ -200,6 +200,9 @@ namespace fake
 		double rcsRailsUsed = 0.0;// sum of the two arguments of RCSRailsConsume
 		int touchdownUpdates = 0;// calls of DefineTouchdownPoints (the gear and the body flap change the contact points)
 		std::map<int, std::pair<double, double>> gimbal;// engine -> pitch, yaw [deg] (SetSSMEGimbalAngles)
+		// Opt-in closed-loop ascent stand propulsion model [N]: when >= 0, CalcNetSSMEThrust and GetThrustVector report this thrust
+		// so ascent guidance integrates the same thrust that the test's flight dynamics applies. Negative = legacy stand behaviour.
+		double ascentThrustN = -1.0;
 	};
 	VesselOutputs& Outputs( void );
 

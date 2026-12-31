@@ -22,6 +22,7 @@ Date         Developer
 #include "EntryGuidance.h"
 #include <MathSSV.h>
 #include <EngConst.h>
+#include <cmath>
 
 
 namespace dps
@@ -30,6 +31,36 @@ namespace dps
 
 	// convertion factor from feet to nautical miles
 	constexpr double CNMFS = 1.645788e-4;// [NM/ft]
+	constexpr unsigned int FULL_EG_STATE_KEYS = 0xFFFFFFFFu;
+
+	namespace
+	{
+		double EGFiniteOr( double v, double fallback )
+		{
+			return std::isfinite( v ) ? v : fallback;
+		}
+
+		double EGNonZeroDen( double d, double minAbs )
+		{
+			if ( !std::isfinite( d ) ) return minAbs;
+			if ( std::fabs( d ) >= minAbs ) return d;
+			return ( d < 0.0 ) ? -minAbs : minAbs;
+		}
+
+		// Bits of the full saved EntryGuidance state written by OnSaveState (all 32 present = full round-trip, none = partial manual block).
+		// Covers the reference/polynomial arrays CQ1..CQ3, DX, V0, VX, VF, A so partial blocks missing CQ2/CQ3 cannot be mistaken for full state.
+		unsigned int EGStateKeyBit( const char* kw )
+		{
+			static const char* const keys[32] = {
+				"RPT", "IALP", "T2", "VQ2", "VSAT2", "VSIT2", "VCG", "D23",
+				"DX_0", "V0_0", "V0_1", "VX_0", "VX_1", "VF_0", "A_0", "CQ1_0",
+				"ITRAN", "ICT", "DREFP", "RK2ROL", "RK2RLP", "LMFLG", "DX_1", "A_1",
+				"CQ1_1", "CQ2_0", "CQ2_1", "CQ3_0", "CQ3_1", "VB2", "RCG1", "ACMD1"
+			};
+			for (int i = 0; i < 32; i++) if ( _stricmp( kw, keys[i] ) == 0 ) return ( 1u << i );
+			return 0u;
+		}
+	}
 
 
 	EntryGuidance::EntryGuidance( SimpleGPCSystem* _gpc ):SimpleGPCSoftware( _gpc, "EntryGuidance" )
@@ -189,6 +220,104 @@ namespace dps
 		VEROLC = 8000.0;
 		V_TAEM = 2500.0;
 		PREBNK = 0;
+
+		// Initialize every working variable to finite, physically consistent values. A scenario block may carry START=1 without
+		// the saved polynomial arrays; without this initialization IALP, V0/VX/DX and D23 were heap garbage and produced 92.25 deg AoA and NaN.
+		stateReady = false;
+		stateKeys = 0;
+		IALP = NALP;
+		ISLECT = 1;
+		N = 1;
+		ITRAN = false;
+		ICT = 0;
+		IDBCHG = 0;
+		LMFLG = 0;
+		T1 = 0.0;
+		T2 = 0.0;
+		T2DOT = 0.0;
+		T2OLD = 0.0;
+		DREFP3 = 0.0;
+		DREFP4 = 0.0;
+		DREFP5 = 0.0;
+		C20 = 0.0;
+		ACLAM = 40.0;
+		ACLIM = 20.0;
+		DELALF = 0.0;
+		DELALP = 0.0;
+		ALPCMD = 40.0;
+		DREFP = ALFM;
+		VCG = VQ;
+		EOWD = 0.0;
+		XLOD = LODMIN;
+		VE2 = 0.0;
+		EEF = 0.0;
+		CAG = 1.0;
+		HS = HS02;
+		VQ2 = VQ * VQ;
+		C1 = 0.0;
+		RPT = RPT1;
+		VSAT2 = VSAT * VSAT;
+		VSIT2 = VS1 * VS1;
+		VB2 = VB1 * VB1;
+		D23 = D230;
+		RCG1 = CNMFS * (VSIT2 - VQ2) / (2.0 * ALFM);
+		VTRB = 60000.0;
+		DDP = 0.0;
+		DLRDOT = 0.0;
+		RK2ROL = -1.0;
+		RK2RLP = -1.0;
+		RDTREF = 0.0;
+		LODX = 0.0;
+		LODV = 1.0;
+		DRDD = -1.5;
+		YL = 0.0;
+		ACMD1 = 40.0;
+		ALPDOT = 0.0;
+		C16 = CT16MN;
+		C17 = CT17MN;
+		C4 = 0.0;
+		ALDREF = 1.0;
+		DD = 0.0;
+		DDS = 0.0;
+		ZK = 0.0;
+		DZSGN = 0.0;
+		DLZRL = 0.0;
+		LMN = 0.5;
+		DREFPT = 0.0;
+		RER1 = 0.0;
+		DLIM = ALIM;
+		RFF1 = 0.0;
+		A2 = 0.0;
+		REQ1 = 0.0;
+		RCG = 0.0;
+		R231 = 0.0;
+		D231 = D230;
+		DRF = 0.0;
+		C2 = 0.0;
+		ALDCO = 0.03;
+		DREFP1 = 10.0;
+		RDTRF1 = 0.0;
+		for (int i = 0; i < 2; i++)
+		{
+			V0[i] = (i == 0) ? VB1 : VA1;
+			VX[i] = (i == 0) ? VA : VA2;
+			VF[i] = (i == 0) ? VA : VA1;
+			A[i] = (i == 0) ? AK : AK1;
+			DX[i] = 1.0;
+			RF[i] = 0.0;
+			CQ1[i] = 0.0;
+			CQ2[i] = 0.0;
+			CQ3[i] = 0.0;
+			DREF[i] = 10.0;
+			HDTRF[i] = 0.0;
+		}
+		for (int i = 0; i < 3; i++)
+		{
+			V[i] = VB1;
+			Q[i] = 1.0;
+			ARG[i] = 1.0;
+			ROLLC[i] = 0.0;
+		}
 		return;
 	}
 
@@ -199,6 +328,8 @@ namespace dps
 
 	bool EntryGuidance::OnParseLine( const char* keyword, const char* value )
 	{
+		stateKeys |= EGStateKeyBit( keyword );
+		if (stateKeys == FULL_EG_STATE_KEYS) stateReady = true;
 		if (!_strnicmp( keyword, "START", 5 ))
 		{
 			unsigned int tmp = 0;
@@ -224,7 +355,7 @@ namespace dps
 		{
 			unsigned int tmp = 0;
 			sscanf_s( value, "%u", &tmp );
-			IALP = tmp;
+			if (tmp <= NALP) IALP = static_cast<unsigned short>(tmp);
 			return true;
 		}
 		else if (!_strnicmp( keyword, "ITRAN", 5 ))
@@ -651,7 +782,32 @@ namespace dps
 			DLRDOT = ReadCOMPOOL_SS( SCP_DLRDOT );
 			ISLECT = ReadCOMPOOL_IS( SCP_ISLECT );
 
+			// Guard against a partial manual START block (START != 0 saved without V0/VX/DX/CQ arrays): run EGINIT to build
+			// the temperature-control polynomials and schedule, while keeping the current COMPOOL entry phase (and START=1 so CQ* are computed on first EGRP).
+			if ((START != 0) && !stateReady)
+			{
+				const unsigned short savedPhase = ISLECT;
+				EGINIT();
+				if ((savedPhase >= 1) && (savedPhase <= 5)) ISLECT = savedPhase;
+			}
+			if (EG_END > 1) EG_END = 0;
+
 			EGEXEC( CYCLE );
+
+			// Never write non-finite guidance outputs to COMPOOL: hold the last finite COMPOOL value (or a safe nominal default).
+			// Also heal the internal state so an isolated non-finite input cannot latch an integrator into permanent NaN.
+			ALPCMD = EGFiniteOr( ALPCMD, EGFiniteOr( ReadCOMPOOL_SS( SCP_ALPCMD ), 40.0 ) );
+			DREFP = EGFiniteOr( DREFP, EGFiniteOr( ReadCOMPOOL_SS( SCP_DREFP ), 20.0 ) );
+			ROLLC[0] = EGFiniteOr( ROLLC[0], EGFiniteOr( ReadCOMPOOL_SS( SCP_ROLLCMD ), 0.0 ) );
+			ROLLC[2] = EGFiniteOr( ROLLC[2], EGFiniteOr( ReadCOMPOOL_SS( SCP_ROLLREF ), 0.0 ) );
+			RDTREF = EGFiniteOr( RDTREF, EGFiniteOr( ReadCOMPOOL_SS( SCP_RDTREF ), 0.0 ) );
+			DRDD = EGFiniteOr( DRDD, -1.5 );
+			DLRDOT = EGFiniteOr( DLRDOT, 0.0 );
+			YL = EGFiniteOr( YL, 0.0 );
+			ACMD1 = std::isfinite( ACMD1 ) ? ACMD1 : ALPCMD;
+			if (!std::isfinite( D23 ) || (D23 < E1)) D23 = D230;
+			if (!std::isfinite( T2 )) T2 = DF;
+			if (!std::isfinite( LODV )) LODV = XLOD;
 
 			// ROLL REF status
 			double ROLLREFLIM = 0.0;
@@ -679,6 +835,19 @@ namespace dps
 	{
 		if (newMajorMode == 304) return true;
 		else return false;
+	}
+
+	void EntryGuidance::AdoptPhaseForBfsSync( void )
+	{
+		// Called on full BFS status sync (track acquisition / MM entry). COMPOOL ISLECT was already copied from PASS by
+		// SyncBfsStatusInputsFromPass; initialize uninitialized internal polynomials while preserving that synced phase.
+		if (!stateReady || (START == 0))
+		{
+			const unsigned short phase = ReadCOMPOOL_IS( SCP_ISLECT );
+			EGINIT();
+			if ((phase >= 1) && (phase <= 5)) ISLECT = phase;
+			WriteCOMPOOL_IS( SCP_ISLECT, ISLECT );
+		}
 	}
 
 	void EntryGuidance::EGEXEC( double dt )
@@ -820,6 +989,7 @@ namespace dps
 
 		IALP = NALP;
 		START = 1;
+		stateReady = true;
 		return;
 	}
 
@@ -828,17 +998,17 @@ namespace dps
 		double RDTRFT = 0.0;// [fps]
 
 		// compute common variables
-		XLOD = max(LOD, LODMIN);
+		XLOD = (std::isfinite( LOD ) && (LOD > LODMIN)) ? LOD : LODMIN;
 		T1 = (G * MPS2FPS) * (1.0 - ((VI * VI) / VSAT2));
 		T2OLD = T2;
 		VE2 = VE * VE;
 		EEF = ((G * MPS2FPS) * HLS) + (VE2 / 2.0);
 		EOWD = EEF / (G * MPS2FPS);
-		CAG = (2.0 * (G * MPS2FPS) * HS) + VE2;
+		CAG = max(1.0e5, (2.0 * (G * MPS2FPS) * HS) + VE2);
 
 		if (ISLECT < 5)
 		{
-			T2 = CNMFS * (VE2 - VQ2) / (2.0 * (TRANGE - RPT));
+			T2 = CNMFS * (VE2 - VQ2) / EGNonZeroDen( 2.0 * (TRANGE - RPT), 2.0 );
 			T2DOT = (T2 - T2OLD) / dt/*DTEGD*/;// HACK replaced fixed cycle length for dt
 
 			if (VE < (VTRAN + DELV))
@@ -906,7 +1076,8 @@ namespace dps
 
 				for (unsigned short j = 0; j <= 2; j++) Q[j] = (CQ1[i - 1] / V[j]) + CQ2[i - 1] + (CQ3[i - 1] * V[j]);
 
-				RF[i - 1] = ((27.0 / Q[0]) + (44.0 / Q[1]) + (27.0 / Q[2])) * (VF[i - 1] - V0[i - 1]) / 98.0;
+				RF[i - 1] = ((27.0 / EGNonZeroDen( Q[0], 1.0e-3 )) + (44.0 / EGNonZeroDen( Q[1], 1.0e-3 )) + (27.0 / EGNonZeroDen( Q[2], 1.0e-3 ))) * (VF[i - 1] - V0[i - 1]) / 98.0;
+				if (!std::isfinite( RF[i - 1] )) RF[i - 1] = 0.0;
 			}
 		}
 
@@ -918,21 +1089,33 @@ namespace dps
 			if (VE < VB1) VB2 = VE2;
 
 			VCG = VQ;
-			D23L = ALFM * (VSIT2 - VB2) / (VSIT2 - VQ2);
+			D23L = max( E1, ALFM * (VSIT2 - VB2) / EGNonZeroDen( VSIT2 - VQ2, 1.0e3 ) );
 
-			if (D23 > D23L) VCG = sqrt( VSIT2 - (D23L * (VSIT2 - VQ2) / D23) );
+			double d23Cur = (std::isfinite( D23 ) && (D23 >= E1)) ? D23 : D23L;
+			if (d23Cur > D23L)
+			{
+				const double radicand = VSIT2 - (D23L * (VSIT2 - VQ2) / EGNonZeroDen( d23Cur, E1 ));
+				VCG = sqrt( max( 1.0, radicand ) );
+			}
 			else D23 = D23L;
 
+			d23Cur = (std::isfinite( D23 ) && (D23 >= E1)) ? D23 : D23L;
 			A2 = CNMFS * (VSIT2 - VB2) / 2.0;
-			REQ1 = A2 * log( ALFM / D23 );
-			RCG = RCG1 - (A2 / D23);
+			REQ1 = A2 * log( ALFM / max( E1, d23Cur ) );
+			RCG = RCG1 - (A2 / max( E1, d23Cur ));
 			R231 = RFF1 + REQ1;
-			R23 = TRANGE - RCG - RPT;
+			R23 = EGNonZeroDen( TRANGE - RCG - RPT, 1.0 );
 			D231 = R231 / R23;
-			DRDD = -R23 / D231;
+			const double d231Safe = (std::isfinite( D231 ) && (D231 >= E1)) ? D231 : D23L;
+			DRDD = -R23 / d231Safe;
 
-			if (D231 >= D23L) D23 = D231 + (A2 * pow( 1.0 - (D23 / D231), 2.0 ) / (2.0 * R23));
-			else D23 = max(D231, E1);
+			if (d231Safe >= D23L)
+			{
+				const double ratio = 1.0 - (d23Cur / d231Safe);
+				D23 = d231Safe + (A2 * ratio * ratio / (2.0 * R23));
+			}
+			else D23 = max(d231Safe, E1);
+			if (!std::isfinite( D23 ) || (D23 < E1)) D23 = D23L;
 		}
 		return;
 	}
@@ -966,9 +1149,9 @@ namespace dps
 		// during equilibrium glide phase
 		if (VE < VA)
 		{
-			ALDCO = (1.0 - (VB2 / VSIT2)) / D23;
-			DREFP1 = (1.0 - (VE2 / VSIT2)) / ALDCO;
-			RDTRF1 = (-2.0 * HS) / (VE * ALDCO);
+			ALDCO = (1.0 - (VB2 / VSIT2)) / max( E1, EGFiniteOr( D23, D230 ) );
+			DREFP1 = (1.0 - (VE2 / VSIT2)) / EGNonZeroDen( ALDCO, 1.0e-3 );
+			RDTRF1 = (-2.0 * HS) / EGNonZeroDen( VE * ALDCO, 1.0 );
 			DREFP3 = DREFP1 + (GS2 * (RDTREF - RDTRF1));
 
 			if ((DREFP3 > DREFP) || (VE < VB1))
@@ -980,7 +1163,7 @@ namespace dps
 		}
 
 		// compute test value for DREFP for transition to constant drag phase (ISLECT = 4)
-		DREFP4 = (GS3 * (RDTREF + (2.0 * HS * T2 / VE))) + T2;
+		DREFP4 = (GS3 * (RDTREF + (2.0 * HS * T2 / EGNonZeroDen( VE, 100.0 )))) + T2;
 		ITRAN = true;
 		return;
 	}
@@ -989,8 +1172,8 @@ namespace dps
 	{
 		// compute reference parameters during constant drag phase
 		DREFP = T2;
-		RDTREF = -2.0 * HS * T2 / VE;
-		DRDD = -(TRANGE - RPT) / T2;
+		RDTREF = -2.0 * HS * T2 / EGNonZeroDen( VE, 100.0 );
+		DRDD = -(TRANGE - RPT) / EGNonZeroDen( T2, 1.0e-3 );
 		C2 = 0.0;
 		ITRAN = true;
 		return;
@@ -1012,11 +1195,14 @@ namespace dps
 		if (DREFP < E1) DREFP = E1;
 
 		DREFPT = DREFP - DF;
-		C1 = DREFPT / (EEF - EEF4);
-		RER1 = CNMFS * log( DREFP / DF ) / C1;
-		DRDD = min((CNMFS / (C1 * DREFP)) - (RER1 / DREFPT), DRDDL);
+		if (fabs( DREFPT ) < 1.0e-3) DREFPT = (DREFPT < 0.0) ? -1.0e-3 : 1.0e-3;
+		C1 = EGNonZeroDen( DREFPT / EGNonZeroDen( EEF - EEF4, 1.0e3 ), 1.0e-9 );
+		RER1 = CNMFS * log( max( E1, DREFP ) / DF ) / C1;
+		DRDD = min((CNMFS / (C1 * max( E1, DREFP ))) - (RER1 / DREFPT), min( DRDDL, -1.0e-2 ));
+		if (!std::isfinite( DRDD ) || (fabs( DRDD ) < 1.0e-3)) DRDD = -1.0;
 		DREFP = DREFP + ((TRANGE - RER1 - RPT1) / DRDD);
-		DLIM = ALIM * DRAG / XLFAC;
+		if (!std::isfinite( DREFP )) DREFP = ALFM;
+		DLIM = ALIM * max( 0.0, DRAG ) / EGNonZeroDen( XLFAC, 0.1 );
 
 		if (DREFP > DLIM)
 		{
@@ -1052,15 +1238,16 @@ namespace dps
 	void EntryGuidance::EGGNSLCT( void )
 	{
 		// compute controller gains
-		C16 = CT16[0] * pow( DRAG, CT16[1] );
+		const double dragPos = max( 0.05, EGFiniteOr( DRAG, 1.0 ) );// pow base must stay positive
+		C16 = CT16[0] * pow( dragPos, CT16[1] );
 
-		if (VE < VC16) C16 = C16 + (CT16[2] * (DRAG - DREFP));
+		if (VE < VC16) C16 = C16 + (CT16[2] * (dragPos - DREFP));
 
 		C16 = midval( C16, CT16MN, CT16MX );
 
 		if (ICT == 1) CT17MN = CT17M2;
 
-		C17 = midval( CT17[0] * pow( DRAG, CT17[1] ), CT17MN, CT17MX );
+		C17 = midval( CT17[0] * pow( dragPos, CT17[1] ), CT17MN, CT17MX );
 
 		if (ICT == 1) C17 = C17MP * C17;
 		return;
@@ -1074,9 +1261,12 @@ namespace dps
 		double RDTRF = 0.0;// [fps]
 
 		// compute vertical L/D command (LODV)
+		const double veSafe = EGNonZeroDen( VE, 100.0 );
+		const double dRefSafe = EGNonZeroDen( DREFP, 0.5 );
+		const double dragSafe = max( 0.05, EGFiniteOr( DRAG, 1.0 ) );
 		A44 = exp( -(VE - CDDOT1) / CDDOT2 );
-		CDCAL = CDDOT4 + (ALPCMD * (CDDOT5 + (CDDOT6 * ALPCMD))) + (CDDOT3 * A44);
-		CDDOTC = (CDDOT7 * (DRAG + (G * MPS2FPS * RDOT / VE)) * A44) + (ALPDOT * ((CDDOT8 * ALPCMD) + CDDOT9));
+		CDCAL = EGNonZeroDen( CDDOT4 + (ALPCMD * (CDDOT5 + (CDDOT6 * ALPCMD))) + (CDDOT3 * A44), 0.05 );
+		CDDOTC = (CDDOT7 * (dragSafe + (G * MPS2FPS * RDOT / veSafe)) * A44) + (ALPDOT * ((CDDOT8 * ALPCMD) + CDDOT9));
 		C4 = HS * CDDOTC / CDCAL;
 
 		if (VE < VNOALP)
@@ -1088,7 +1278,7 @@ namespace dps
 
 				if (VE < VC20) C20 = max(C25 + (C20 * VE), C27);
 
-				DELALP = midval( CDCAL * ((DREFP / DRAG) - 1.0) / C20, DLAPLM, -DLAPLM );
+				DELALP = midval( CDCAL * ((DREFP / dragSafe) - 1.0) / C20, DLAPLM, -DLAPLM );
 
 				if (fabs( DRAG - DREFP ) < DDMIN) DELALP = 0.0;
 			}
@@ -1096,7 +1286,7 @@ namespace dps
 
 		if (ISLECT == 5) T1 = G * MPS2FPS * (1.0 - (VE2 / VSAT2));
 
-		ALDREF = (T1 / DREFP) + (((2.0 * RDTREF) + (C2 * HS)) / VE);
+		ALDREF = (T1 / dRefSafe) + (((2.0 * RDTREF) + (C2 * HS)) / veSafe);
 		RDTRF = RDTREF + C4;
 		DD = DRAG - DREFP;
 
@@ -1186,7 +1376,7 @@ namespace dps
 		{
 			DELALF = ALPHA - ACMD1;
 			RDEALF = midval( CRDEAF * DELALF, RDMAX, -RDMAX );
-			ALMNXD = acos( LMN / XLOD ) / /*DTR*/RAD;
+			ALMNXD = acos( range( -1.0, LMN / XLOD, 1.0 ) ) / /*DTR*/RAD;
 			ROLLC[0] = midval( fabs( ROLLC[1] ) + RDEALF, ALMNXD, 180.0 - ALMNXD ) * RK2ROL;
 			ACLAM = min(DLALLM, ACLAM1 + (ACLAM2 * VE));
 			ACLIM = min(ACLIM1 + (ACLIM2 * VE), ACLIM3 + (ACLIM4 * VE));

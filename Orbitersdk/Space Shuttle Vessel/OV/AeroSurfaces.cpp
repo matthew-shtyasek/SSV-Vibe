@@ -26,6 +26,7 @@ Date         Developer
 #include "meshres.h"
 #include <MathSSV.h>
 #include <cassert>
+#include <cmath>
 
 
 // ============================================================
@@ -464,12 +465,24 @@ void AeroSurfaces::OnPostStep( double simt, double simdt, double mjd )
 	{
 		const double q = STS()->GetDynPressure();
 		const double floatAngle = hydact::ElevonFloatAngle( STS()->GetAOA() * DEG );
+		// Defense in depth: non-finite bus voltages or already corrupted surface states must never reach physical positions
+		if (!std::isfinite( Elevon_LOB )) Elevon_LOB = 0.0;
+		if (!std::isfinite( Elevon_LIB )) Elevon_LIB = 0.0;
+		if (!std::isfinite( Elevon_RIB )) Elevon_RIB = 0.0;
+		if (!std::isfinite( Elevon_ROB )) Elevon_ROB = 0.0;
+		if (!std::isfinite( Rudder )) Rudder = 0.0;
+		if (!std::isfinite( SpeedBrake )) SpeedBrake = 0.0;
+		if (!std::isfinite( BodyFlap )) BodyFlap = 0.0;
 		double* elevon[hydact::ELEVONS] = {&Elevon_LOB, &Elevon_LIB, &Elevon_RIB, &Elevon_ROB};
+		auto cmdDeg = []( float volt, double scale, double offset, double lo, double hi, double fallback ) {
+			if (!std::isfinite( volt )) return fallback;
+			return range( lo, ((volt * scale) / 5.0) + offset, hi );
+		};
 		const double elevonCmd[hydact::ELEVONS] = {
-			range( ELEVON_CMD_MIN, ((dipElevon_LOB.GetVoltage() * ELEVON_CMD_RANGE) / 5.0) + ELEVON_CMD_MIN, ELEVON_CMD_MAX ),
-			range( ELEVON_CMD_MIN, ((dipElevon_LIB.GetVoltage() * ELEVON_CMD_RANGE) / 5.0) + ELEVON_CMD_MIN, ELEVON_CMD_MAX ),
-			range( ELEVON_CMD_MIN, ((dipElevon_RIB.GetVoltage() * ELEVON_CMD_RANGE) / 5.0) + ELEVON_CMD_MIN, ELEVON_CMD_MAX ),
-			range( ELEVON_CMD_MIN, ((dipElevon_ROB.GetVoltage() * ELEVON_CMD_RANGE) / 5.0) + ELEVON_CMD_MIN, ELEVON_CMD_MAX )};
+			cmdDeg( dipElevon_LOB.GetVoltage(), ELEVON_CMD_RANGE, ELEVON_CMD_MIN, ELEVON_CMD_MIN, ELEVON_CMD_MAX, *elevon[0] ),
+			cmdDeg( dipElevon_LIB.GetVoltage(), ELEVON_CMD_RANGE, ELEVON_CMD_MIN, ELEVON_CMD_MIN, ELEVON_CMD_MAX, *elevon[1] ),
+			cmdDeg( dipElevon_RIB.GetVoltage(), ELEVON_CMD_RANGE, ELEVON_CMD_MIN, ELEVON_CMD_MIN, ELEVON_CMD_MAX, *elevon[2] ),
+			cmdDeg( dipElevon_ROB.GetVoltage(), ELEVON_CMD_RANGE, ELEVON_CMD_MIN, ELEVON_CMD_MIN, ELEVON_CMD_MAX, *elevon[3] )};
 		int sharing[hydact::ELEVONS];
 		double elevonRate[hydact::ELEVONS] = {0.0, 0.0, 0.0, 0.0};// [deg/s] limit of each actuator in this step (for the log of the response)
 		hydact::ElevonSharing( pressure, switchOffset, sharing );
@@ -499,9 +512,10 @@ void AeroSurfaces::OnPostStep( double simt, double simdt, double mjd )
 		const double motorPower[3] = {hydact::Power( pressure[0] ), hydact::Power( pressure[1] ), hydact::Power( pressure[2] )};
 		const double drive = hydact::MotorDriveOutput( motorPower );
 		const double rsbRate = (hydact::RSB_RATE_ONE_MOTOR / 0.5) * drive * rateGain[hydact::ELEVONS];
-		Rudder = hydact::Slew( Rudder, range( -27.6, ((dipRudder.GetVoltage() * (27.6 + 27.6)) / 5.0) - 27.6, 27.6 ), rsbRate * simdt );
-		SpeedBrake = hydact::Slew( SpeedBrake, range( -9.9, ((dipSpeedBrake.GetVoltage() * (98.6 + 9.9)) / 5.0) - 9.9, 98.6 ), rsbRate * simdt );
-		BodyFlap = range( -11.7, BodyFlap + (dipBodyFlap.GetVoltage() * hydact::BODYFLAP_RATE * drive * rateGain[hydact::ELEVONS + 1] * simdt), 22.55 );// 1-3 deg/s, 2.25 deg/s without hinge moment
+		Rudder = hydact::Slew( Rudder, cmdDeg( dipRudder.GetVoltage(), (27.6 + 27.6), -27.6, -27.6, 27.6, Rudder ), rsbRate * simdt );
+		SpeedBrake = hydact::Slew( SpeedBrake, cmdDeg( dipSpeedBrake.GetVoltage(), (98.6 + 9.9), -9.9, -9.9, 98.6, SpeedBrake ), rsbRate * simdt );
+		const float bfVolt = dipBodyFlap.GetVoltage();
+		BodyFlap = range( -11.7, BodyFlap + ((std::isfinite( bfVolt ) ? bfVolt : 0.0f) * hydact::BODYFLAP_RATE * drive * rateGain[hydact::ELEVONS + 1] * simdt), 22.55 );// 1-3 deg/s, 2.25 deg/s without hinge moment
 
 		SpeedBrake = max(0.0,SpeedBrake);// physically limit SB to 0 deg
 
@@ -580,6 +594,21 @@ void AeroSurfaces::SetDigitals( void )
 
 void AeroSurfaces::SetAerosurfacePosition( double Elevon_LOB, double Elevon_LIB, double Elevon_RIB, double Elevon_ROB, double Rudder, double SpeedBrake, double BodyFlap )
 {
+	// Last gate before physics, animations and touchdown points: non-finite positions never enter Orbiter's aerosurface model
+	if (!std::isfinite( Elevon_LOB )) Elevon_LOB = this->Elevon_LOB;
+	if (!std::isfinite( Elevon_LIB )) Elevon_LIB = this->Elevon_LIB;
+	if (!std::isfinite( Elevon_RIB )) Elevon_RIB = this->Elevon_RIB;
+	if (!std::isfinite( Elevon_ROB )) Elevon_ROB = this->Elevon_ROB;
+	if (!std::isfinite( Rudder )) Rudder = this->Rudder;
+	if (!std::isfinite( SpeedBrake )) SpeedBrake = this->SpeedBrake;
+	if (!std::isfinite( BodyFlap )) BodyFlap = this->BodyFlap;
+	if (!std::isfinite( Elevon_LOB )) Elevon_LOB = 0.0;
+	if (!std::isfinite( Elevon_LIB )) Elevon_LIB = 0.0;
+	if (!std::isfinite( Elevon_RIB )) Elevon_RIB = 0.0;
+	if (!std::isfinite( Elevon_ROB )) Elevon_ROB = 0.0;
+	if (!std::isfinite( Rudder )) Rudder = 0.0;
+	if (!std::isfinite( SpeedBrake )) SpeedBrake = 0.0;
+	if (!std::isfinite( BodyFlap )) BodyFlap = 0.0;
 	// set physical effects
 	STS()->aerosurfaces.Elevator = (Elevon_LOB + Elevon_LIB + Elevon_RIB + Elevon_ROB) * 0.25;
 	STS()->aerosurfaces.Aileron = (Elevon_LOB + Elevon_LIB - Elevon_RIB - Elevon_ROB) * 0.25;

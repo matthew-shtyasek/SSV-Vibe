@@ -77,10 +77,49 @@ namespace ascentplot
 		BarScale b;
 		b.x0 = x0; b.x1 = x1;
 		// show the cutoff target and at least the 25k/26k fps region around it
+		if (!std::isfinite( tgtSpdFps )) tgtSpdFps = 26000.0;
 		b.vMin = (std::min)( 24500.0, tgtSpdFps - 1800.0 );
 		b.vMax = (std::max)( 26500.0, tgtSpdFps + 600.0 );
 		if (b.vMax - b.vMin < 1500.0) b.vMax = b.vMin + 1500.0;
 		return b;
+	}
+
+	/** Left MDU character columns (1..47) of the three 2-character Vr bar labels "25", "26" and "CO".
+	 *  Tick positions stay on BarScale; labels are placed near their ticks with at least one blank column between any two labels
+	 *  (two 2-char fields never overlap when their start columns differ by >= 3). */
+	struct BarLabelColumns
+	{
+		int c25 = 24, c26 = 35, cCO = 30;
+	};
+	inline BarLabelColumns MakeBarLabelColumns( const BarScale& bs, double tgtSpdFps )
+	{
+		if (!std::isfinite( tgtSpdFps )) tgtSpdFps = 26000.0;
+		auto colAt = []( double x ) { return (std::clamp)( static_cast<int>( std::floor( (x * 0.1) + 0.5 ) ) - 1, 1, 47 ); };
+		BarLabelColumns r;
+		r.c25 = colAt( bs.ToX( 25000.0 ) );
+		r.c26 = colAt( bs.ToX( 26000.0 ) );
+		if (r.c26 < (r.c25 + 3))
+		{
+			r.c26 = (std::min)( 47, r.c25 + 3 );
+			if (r.c26 < (r.c25 + 3)) r.c25 = (std::max)( 1, r.c26 - 3 );
+		}
+		const int wantCO = colAt( bs.ToX( tgtSpdFps ) );
+		const int want = (std::clamp)( wantCO, 1, 47 );
+		// Search integer columns in increasing distance from the desired position of CO
+		for (int d = 0; d <= 46; d++)
+		{
+			const int cand[2] = {want - d, want + d};
+			for (int k = 0; k < 2; k++)
+			{
+				const int c = cand[k];
+				if ((c < 1) || (c > 47)) continue;
+				if (((c - r.c25) >= -2) && ((c - r.c25) <= 2)) continue;
+				if (((c - r.c26) >= -2) && ((c - r.c26) <= 2)) continue;
+				r.cCO = c;
+				return r;
+			}
+		}
+		return r;
 	}
 
 	/** Result of a 2D local polar predictor integration. */

@@ -714,6 +714,7 @@ bool VESSEL::GetThrustVector( VECTOR3& v ) const
 	double thrust = 0.0;
 	for (const auto& e : fake::Outputs().omsThrust) thrust += e.second * OMS_THRUST_N;
 	const auto& d = fake::Data( this );
+	if (fake::Outputs().ascentThrustN >= 0.0) thrust += fake::Outputs().ascentThrustN;
 	v = _V( 0.0, 0.0, thrust );
 	if (d.etSepPostMass > 0.0) v = v + d.rcsThrust;
 	return true;
@@ -734,8 +735,15 @@ double VESSEL::GetMachNumber( void ) const { return fake::Data( this ).mach; }
 
 OBJHANDLE VESSEL::GetEquPos( double& lng, double& lat, double& rad ) const
 {
-	lng = lat = rad = 0.0;
-	return NULL;
+	const VECTOR3 p = fake::Data( this ).gpos;
+	rad = length( p );
+	if (rad > 1.0e5)
+	{
+		lat = asin( (std::min)( 1.0, (std::max)( -1.0, p.y / rad ) ) );// global Y is the polar axis
+		lng = atan2( p.z, p.x );
+	}
+	else lng = lat = rad = 0.0;
+	return GetSurfaceRef();
 }
 
 const OBJHANDLE VESSEL::GetGravityRef( void ) const
@@ -787,9 +795,9 @@ double oapiSurfaceElevation( OBJHANDLE, double, double )
 	return 0.0;
 }
 
-BOOL oapiGetHeading( OBJHANDLE, double* heading )
+BOOL oapiGetHeading( OBJHANDLE h, double* heading )
 {
-	*heading = 0.0;
+	*heading = fake::Vd( h )->yaw;
 	return TRUE;
 }
 

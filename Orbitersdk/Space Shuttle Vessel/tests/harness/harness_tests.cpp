@@ -37,6 +37,9 @@
 #include "../../OV/AerodynamicData.h"
 #include "../../OV/FlightDataDiag.h"
 #include "../../OV/dps/Software/GNC/AscentTrajPlot.h"
+#include "../../OV/dps/Software/GNC/EntryGuidance.h"
+#include "../../OV/dps/Software/GNC/Aero_Act_SOP.h"
+#include "../../OV/AeroSurfaces.h"
 #include "../../OV/VCAI.h"
 #include "../../OV/checklist/BasicExcelVC6.hpp"
 #include "../../OV/checklist/ChecklistState.h"
@@ -9615,7 +9618,7 @@ namespace
 				const double a = alphaDeg * RAD, ph = phiDeg * RAD;
 				// lift normal tilted by bank phi about velocity vector
 				const VECTOR3 right0 = unit( crossp( vh, upL ) );
-				const VECTOR3 liftDir = uL0 * cos( ph ) + right0 * sin( ph );
+				const VECTOR3 liftDir = uL0 * cos( ph ) + right0 * sin( ph );// basis visual orientation
 				fwd = unit( vh * cos( a ) + liftDir * sin( a ) );
 				upB = unit( liftDir - fwd * dotp( liftDir, fwd ) );
 				wx = wy = wz = 0.0;
@@ -9643,7 +9646,7 @@ namespace
 				const VECTOR3 uL = unit( upB - velHat * dotp( upB, velHat ) );
 				const VECTOR3 upH0 = unit( upL - velHat * dotp( upL, velHat ) );
 				const double phi = atan2( dotp( crossp( upH0, uL ), velHat ), dotp( upH0, uL ) );
-				v.bank = -phi;// Entry_UPP PHI = -GetBank()
+				v.bank = -phi;
 				v.pitch = asin( (std::min)( 1.0, (std::max)( -1.0, dotp( fwd, upL ) ) ) );
 				const VECTOR3 eastL = unit( EarthSurfaceVel( posM ) ), northL = crossp( eastL, upL );
 				v.yaw = atan2( dotp( fwd, eastL ), dotp( fwd, northL ) );
@@ -10014,23 +10017,58 @@ static void test_bfs_ops0_mmu2_ipl_dk_listen_regressions( void )
 
 static void test_dev6_ascent_reference_profile_offline( void )
 {
-	// Two distinct mission targets (inclination, altitude, velocity) -> reference profile must follow PEG and reach each target
+	// Real mission MECO targets (STS-31 and STS-101 mission data): reference must converge to each mission's target
+	// and be loop-free and non-oscillating (no PEG sawtooth, no duplicate end point, no backward motion on the plot axes).
 	const double mps2fps = 3.280839895013123, rEarth = 6371010.0, deg2rad = PI / 180.0;
-	ascentplot::RefParams a = {rEarth, 112000.0, 7800.0, 0.0, 28.5 * deg2rad};
-	ascentplot::RefParams b = {rEarth, 103460.0, 7730.0, 0.0, 41.5 * deg2rad};
+	ascentplot::RefParams a = {rEarth, 117498.2, 7966.002, 1.45408 * deg2rad, 28.45 * deg2rad};   // STS-31
+	ascentplot::RefParams b = {rEarth, 103460.0, 7910.075, 0.60 * deg2rad, 51.5785 * deg2rad};    // STS-101
 	const std::vector<ascentplot::RefSample> ra = ascentplot::BuildAscentReferenceProfile( a );
 	const std::vector<ascentplot::RefSample> rb = ascentplot::BuildAscentReferenceProfile( b );
 
 	CHECK( ra.size() > 40 && rb.size() > 40 );
-	for (const auto& r : ra)
+	auto checkCleanProfile = []( const std::vector<ascentplot::RefSample>& r, const ascentplot::RefParams& p, double mps2fps )
 	{
-		CHECK( std::isfinite( r.altFt ) && std::isfinite( r.airspeedRelFps ) && std::isfinite( r.vhiRelFps ) );
-		if (r.altFt < 0.0) break;
-	}
-	const double finalAltA = ra.back().altFt / mps2fps, finalAltB = rb.back().altFt / mps2fps;
-	const double targetAltAFt = a.targetAltM * mps2fps, targetAltBFt = b.targetAltM * mps2fps;
+		for (size_t i = 0; i < r.size(); i++)
+		{
+			CHECK( std::isfinite( r[i].altFt ) && std::isfinite( r[i].airspeedRelFps ) && std::isfinite( r[i].vhiRelFps )
+				&& std::isfinite( r[i].inertialMagFps ) && std::isfinite( r[i].pitchDeg ) );
+			if (i == 0) continue;
+			// Strictly monotone forward progress on both chart X axes and on altitude (no loops or reversals possible on either page)
+			CHECK( r[i].vhiRelFps >= r[i - 1].vhiRelFps - 0.5 );       // [ft/s]
+			CHECK( r[i].airspeedRelFps >= r[i - 1].airspeedRelFps - 0.5 );
+			CHECK( r[i].altFt >= r[i - 1].altFt - 25.0 );              // [ft]
+			// Bounded smooth pitch steps on 4 s samples (<= 4.2 deg, i.e. <= 1.05 deg/s)
+			CHECK( std::fabs( r[i].pitchDeg - r[i - 1].pitchDeg ) < 4.2 );
+		}
+		// Count pitch-rate sign reversals (ignore tiny <0.03 deg/sample numerical jitter): no sawtooth oscillation
+		int reversals = 0;
+		for (size_t i = 2; i < r.size(); i++)
+		{
+			const double d0 = r[i - 1].pitchDeg - r[i - 2].pitchDeg, d1 = r[i].pitchDeg - r[i - 1].pitchDeg;
+			if (((d0 > 0.03 && d1 < -0.03) || (d0 < -0.03 && d1 > 0.03))) reversals++;
+		}
+		CHECK( reversals <= 3 );
+		// Accuracy at cutoff to mission altitude and inertial velocity targets
+		const double finalAltM = r.back().altFt / mps2fps;
+		const double finalInertialVelMps = r.back().inertialMagFps / mps2fps;
+		printf( "ASCREF target=(%.1f m, %.3f m/s, inc %.2f) -> n=%zu alt=%.1f m (err %.1f m) vin=%.2f m/s (err %.2f m/s) pitchEnd=%.2f\n",
+			p.targetAltM, p.targetVelMps, p.targetIncRad * 180.0 / PI, r.size(), finalAltM, finalAltM - p.targetAltM,
+			finalInertialVelMps, finalInertialVelMps - p.targetVelMps, r.back().pitchDeg );
+		CHECK( std::fabs( finalAltM - p.targetAltM ) < 1000.0 );
+		CHECK( std::fabs( finalInertialVelMps - p.targetVelMps ) < 5.0 );
+	};
+	checkCleanProfile( ra, a, mps2fps );
+	checkCleanProfile( rb, b, mps2fps );
 
-	// OMS Assist changes the PEG burn duration at a fixed stage-2 state
+	const double finalAltA = ra.back().altFt / mps2fps, finalAltB = rb.back().altFt / mps2fps;
+	// Profiles of different missions are distinct (altitude and inclination both differ strongly)
+	CHECK( std::fabs( finalAltA - finalAltB ) > 5000.0 );
+	int pitchDiffCount = 0;
+	const size_t commonN = (std::min)( ra.size(), rb.size() );
+	for (size_t i = commonN / 2; i < commonN; i++) if (std::fabs( ra[i].pitchDeg - rb[i].pitchDeg ) > 1.0) pitchDiffCount++;
+	CHECK( pitchDiffCount > 3 );
+
+	// OMS Assist changes the PEG burn duration at a fixed stage-2 state (live PEG class check unchanged)
 	const VECTOR3 rSep = _V( 6500000.0, 1000000.0, 2500000.0 ), vSep = _V( 2500.0, 1000.0, 6000.0 );
 	const VECTOR3 iyT = unit( crossp( rSep, _V( 1.0, 0.2, 0.0 ) ) );
 	dps::AscentGuidance g0, g2;
@@ -10044,27 +10082,1167 @@ static void test_dev6_ascent_reference_profile_offline( void )
 		g2.Cycle( rSep, vSep, 130.0 + k, 104, 3, 2, 150000.0, dv, u2 );
 	}
 	const double tgo0 = g0.GetTimeRemaining(), tgo2 = g2.GetTimeRemaining();
-
-	std::ofstream csv( std::string( g_root ) + "/build/dev6_ascent_ref_metrics.csv" );
-	csv << "metric,value\n";
-	csv << "samplesA," << ra.size() << "\nsamplesB," << rb.size() << "\n";
-	csv << "finalAltA_m," << finalAltA << "\ntargetAltA_m," << a.targetAltM << "\n";
-	csv << "finalAltB_m," << finalAltB << "\ntargetAltB_m," << b.targetAltM << "\n";
-	csv << "targetAltAFt," << targetAltAFt << "\ntargetAltBFt," << targetAltBFt << "\n";
-	csv << "tgo_no_oms," << tgo0 << "\ntgo_2oms," << tgo2 << "\n";
-	csv.close();
-
-	// Closed-loop PEG reaches the commanded mission altitude target (not a hardcoded 57 nmi pixel line)
-	CHECK( std::fabs( finalAltA - a.targetAltM ) < 8000.0 );
-	CHECK( std::fabs( finalAltB - b.targetAltM ) < 8000.0 );
-	// Profiles of different missions are distinct
-	CHECK( std::fabs( finalAltA - finalAltB ) > 3000.0 || std::fabs( ra[ra.size() / 2].pitchDeg - rb[rb.size() / 2].pitchDeg ) > 0.5 );
-	// PEG cycles with OMS Assist active (N_OMS = 2) produce finite, non-negative burn predictions and unit steering commands
 	CHECK( std::isfinite( tgo0 ) && tgo0 > 0.0 && std::isfinite( tgo2 ) && tgo2 >= 0.0 );
 	CHECK( std::isfinite( length( u2 ) ) && fabs( length( u2 ) - 1.0 ) < 1e-4 );
 }
 
+static void test_dev6_entry_mm304_bfs_init_partial_and_nan_barrier( void )
+{
+	// 1) Repeated scenario loads in one process with NaN-filled heap allocations before each load:
+	//    BFS and PASS must both initialize EntryGuidance cleanly (ALPCMD = 40 deg schedule, never 92.25 deg).
+	for (int it = 0; it < 6; it++)
+	{
+		// Heap poison with quiet-NaN bit patterns so any forgotten double member turns into an immediate NaN output
+		std::vector<double> heapPoison( 250000, std::numeric_limits<double>::quiet_NaN() );
+		const std::string partialOverride = (it % 2 == 1)
+			? std::string( "\n@SUBSYSTEM SimpleGPC5\n  MM 304\n  @BEGINSOFTWARE EntryGuidance\n  START 1\n  EG_END 0\n  @ENDSOFTWARE\n@ENDSUBSYSTEM\n" )
+			: std::string();
+		ClosedLoopFlightRig rig( "BFS OPS 3 entry takeover acceptance.scn", false, partialOverride, 38.0 );
+		rig.Advance( 4.0, 0.05 );
+		const double alpP = rig.s.gncGpc->ReadCOMPOOL_SS( SCP_ALPCMD ), alpB = rig.s.bfsGpc->ReadCOMPOOL_SS( SCP_ALPCMD );
+		printf( "MM304RELOAD it=%d alpP=%.3f alpB=%.3f\n", it, alpP, alpB );
+		CHECK( std::isfinite( alpP ) && std::isfinite( alpB ) );
+		CHECK( std::fabs( alpP - 40.0 ) < 2.0 );
+		CHECK( std::fabs( alpB - 40.0 ) < 2.0 );// holds even with an old partial START 1 manual block on GPC 5
+		heapPoison.clear();
+	}
+
+	// 2) Direct EntryGuidance drive on independent PASS and BFS software instances (own COMPOOL, no shared decisions):
+	//    partial START 1 block without arrays, forced ISLECT 1->2 at log-like parameters, sweep through phases 2/3/4/5 to TAEM.
+	{
+		Shuttle s;
+		s.AddVessel();
+		// Load the partial START 1 override onto GPC 5 via scenario text replacement on the acceptance scenario
+		std::filesystem::path f = std::filesystem::path( g_root ) / "Scenarios" / "Space Shuttle Vessel" / "Training scenarios" / "BFS OPS 3 entry takeover acceptance.scn";
+		std::string text = ReadScenarioText( f ) + "\n@SUBSYSTEM SimpleGPC5\n  MM 304\n  @BEGINSOFTWARE EntryGuidance\n  START 1\n  EG_END 0\n  @ENDSOFTWARE\n@ENDSUBSYSTEM\n";
+		LoadScenario( s, text );
+		s.Realize();
+		auto* pass = s.gncGpc; auto* bfs = s.bfsGpc;
+		auto* egP = dynamic_cast<dps::EntryGuidance*>( pass->FindSoftware( "EntryGuidance" ) );
+		auto* egB = dynamic_cast<dps::EntryGuidance*>( bfs->FindSoftware( "EntryGuidance" ) );
+		CHECK( egP != NULL && egB != NULL );
+		pass->WriteCOMPOOL_IS( SCP_ISLECT, 1 ); bfs->WriteCOMPOOL_IS( SCP_ISLECT, 1 );
+
+		bool phaseSeen[6] = {false, false, false, false, false, false};
+		double t = 0.0;
+		const double dt = 0.24;// 8 calls per 1.92 s guidance cycle
+		for (int k = 0; k < 4500; k++)// 1080 s of entry guidance cycles (well past 378 s transition and through late phases)
+		{
+			// Log-derived entry transition conditions at the start (VE ~ 24510 fps, TRANGE ~ 3316.5 nmi, XLFAC -> 4.3)
+			const double prog = (std::min)( 1.0, t / 1000.0 );
+			const double ve = 24510.0 - (22500.0 * prog);
+			const double tr = (std::max)( 15.0, 3316.5 - (3290.0 * std::pow( prog, 0.8 )) );
+			const double xlf = (t < 150.0) ? (3.0 + (0.02 * t)) : (std::min)( 4.6, 6.0 - (0.001 * (t - 150.0)) );
+			const double lod = (std::max)( 0.8, 1.55 + (0.2 * sin( t * 0.01 )) );
+			const double drag = (std::max)( 4.0, 6.0 + (28.0 * prog) );
+			const double hls = (std::max)( 35000.0, 180000.0 * (1.0 - 0.75 * prog) );
+			const double delaz = 0.06 * sin( t * 0.025 );
+			const double hdot = -1400.0 * (1.0 - 0.8 * prog);
+			const double alpIn = (k == 0) ? 40.0 : pass->ReadCOMPOOL_SS( SCP_ALPCMD );
+
+			for (auto* g : {pass, bfs})
+			{
+				g->WriteCOMPOOL_SS( SCP_VE, static_cast<float>( ve ) );
+				g->WriteCOMPOOL_SS( SCP_VI, static_cast<float>( ve + 600.0 ) );
+				g->WriteCOMPOOL_SS( SCP_TRANG, static_cast<float>( tr ) );
+				g->WriteCOMPOOL_SS( SCP_XLFAC, static_cast<float>( xlf ) );
+				g->WriteCOMPOOL_SS( SCP_LOD, static_cast<float>( lod ) );
+				g->WriteCOMPOOL_SS( SCP_DRAG, static_cast<float>( drag ) );
+				g->WriteCOMPOOL_SD( SCP_H, hls );
+				g->WriteCOMPOOL_SS( SCP_ALPHA, static_cast<float>( alpIn ) );
+				g->WriteCOMPOOL_SS( SCP_PHI, static_cast<float>( 10.0 * sin( t * 0.03 ) ) );
+				g->WriteCOMPOOL_SS( SCP_DELAZ, static_cast<float>( delaz ) );
+				g->WriteCOMPOOL_SS( SCP_HDOT, static_cast<float>( hdot ) );
+				// Occasional single-cycle NaN sensor/input spikes must NOT latch NaN into any output
+				const bool injectBad = ((k == 900) || (k == 901) || (k == 2500));
+				if (injectBad && k != 2500) g->WriteCOMPOOL_SS( SCP_LOD, std::numeric_limits<float>::quiet_NaN() );
+				if (injectBad && k == 2500) g->WriteCOMPOOL_SS( SCP_DRAG, std::numeric_limits<float>::quiet_NaN() );
+			}
+			egP->OnPreStep( t, dt, 51983.0 + (t / 86400.0) );
+			egB->OnPreStep( t, dt, 51983.0 + (t / 86400.0) );
+			t += dt;
+
+			for (auto* g : {pass, bfs})
+			{
+				const unsigned int ids[] = {SCP_ALPCMD, SCP_DREFP, SCP_ROLLCMD, SCP_ROLLREF, SCP_RDTREF, SCP_DRDD, SCP_DLRDOT, SCP_YL, SCP_ACMD1};
+				for (unsigned int id : ids) CHECK( std::isfinite( g->ReadCOMPOOL_SS( id ) ) );
+				const double alp = g->ReadCOMPOOL_SS( SCP_ALPCMD );
+				CHECK( alp > 0.0 && alp < 70.0 );
+				CHECK( std::fabs( alp - 92.25 ) > 1.0 );
+				const unsigned int isl = g->ReadCOMPOOL_IS( SCP_ISLECT );
+				CHECK( isl >= 1 && isl <= 5 );
+				if (g == pass && isl < 6) phaseSeen[isl] = true;
+			}
+		}
+		printf( "EGGUIDE sweep: phaseSeen 1=%d 2=%d 3=%d 4=%d 5=%d alpEndP=%.2f alpEndB=%.2f\n",
+			(int)phaseSeen[1], (int)phaseSeen[2], (int)phaseSeen[3], (int)phaseSeen[4], (int)phaseSeen[5],
+			pass->ReadCOMPOOL_SS( SCP_ALPCMD ), bfs->ReadCOMPOOL_SS( SCP_ALPCMD ) );
+		CHECK( phaseSeen[2] && phaseSeen[3] );// preentry -> temperature control -> equilibrium glide progression exercised
+	}
+
+	// 3) NaN barriers between guidance/DAP COMPOOL and physical actuators:
+	//    (a) PriorityRateLimiting with NaN demands and NaN feedback never writes NaN ELOC/ELIC/ERIC/EROC/RUDDER/SB;
+	//    (b) Aero_Act_SOP with NaN COMPOOL writes finite AEROSURFACE_CMD and NWS bus voltages;
+	//    (c) AeroSurfaces with NaN bus voltages keeps physical aerosurfaces and s.sts->aerosurfaces finite.
+	{
+		Shuttle s;
+		s.AddVessel();
+		LoadScenario( s, ReadScenarioText( std::filesystem::path( g_root ) / "Scenarios" / "Space Shuttle Vessel" / "Training scenarios" / "BFS OPS 3 final approach acceptance.scn" ) );
+		s.Realize();
+		auto* pass = s.gncGpc;
+		dps::PriorityRateLimiting prl( pass );
+		dps::Aero_Act_SOP actSop( pass );
+		actSop.Realize();
+		auto* bundleAS = s.Bundle( "AEROSURFACE_CMD" );
+		CHECK( bundleAS != NULL );
+
+		const float nanF = std::numeric_limits<float>::quiet_NaN();
+		pass->WriteCOMPOOL_SS( SCP_DECC, nanF );
+		pass->WriteCOMPOOL_SS( SCP_DAC, nanF );
+		pass->WriteCOMPOOL_SS( SCP_DRC, nanF );
+		pass->WriteCOMPOOL_SS( SCP_DSBC, nanF );
+		pass->WriteCOMPOOL_SS( SCP_LOB_ELVN_POS_FDBK, nanF );
+		pass->WriteCOMPOOL_SS( SCP_DRFB, nanF );
+		prl.OnPostStep( 10.0, 0.05, 51983.0 );
+		for (unsigned int id : {SCP_ELOC, SCP_ELIC, SCP_ERIC, SCP_EROC, SCP_RUDDER_CMD, SCP_SPEED_BRAKE_CMD})
+			CHECK( std::isfinite( pass->ReadCOMPOOL_SS( id ) ) );
+		CHECK( std::isfinite( pass->ReadCOMPOOL_SS( SCP_DSBPC ) ) );
+
+		// Poison direct Aero_Act_SOP COMPOOL inputs: SOP holds last finite command on the bus
+		pass->WriteCOMPOOL_SS( SCP_ELOC, nanF );
+		pass->WriteCOMPOOL_SS( SCP_ELIC, nanF );
+		pass->WriteCOMPOOL_SS( SCP_ERIC, nanF );
+		pass->WriteCOMPOOL_SS( SCP_EROC, nanF );
+		pass->WriteCOMPOOL_SS( SCP_DBFRC, nanF );
+		pass->WriteCOMPOOL_SS( SCP_RUDDER_CMD, nanF );
+		pass->WriteCOMPOOL_SS( SCP_SPEED_BRAKE_CMD, nanF );
+		pass->WriteCOMPOOL_SS( SCP_DNWC, nanF );
+		for (int k = 0; k < 5; k++) actSop.OnPostStep( 11.0 + k * 0.05, 0.05, 51983.0 );
+		for (unsigned short ln = 0; ln < 7; ln++) CHECK( std::isfinite( bundleAS->GetVoltage( ln ) ) );
+
+		// Poison bus voltages directly before AeroSurfaces OnPostStep: physical positions stay finite
+		auto* sub = dynamic_cast<AeroSurfaces*>( s.director->GetSubsystemByName( "AeroSurfaces" ) );
+		CHECK( sub != NULL );
+		if (sub != NULL)
+		{
+			for (unsigned short ln = 0; ln < 7; ln++) bundleAS->SetDiscrete( ln, nanF );
+			const double qBefore = pass->ReadCOMPOOL_SS( SCP_QBAR );
+			(void)qBefore;
+			sub->OnPostStep( 12.0, 0.05, 51983.0 );
+			const AerosurfacePositions& ap = s.sts->aerosurfaces;
+			CHECK( std::isfinite( ap.Elevator ) && std::isfinite( ap.Aileron ) && std::isfinite( ap.BodyFlap )
+				&& std::isfinite( ap.Speedbrake ) && std::isfinite( ap.Rudder ) );
+			CHECK( fabs( ap.Elevator ) <= 40.0 && fabs( ap.Aileron ) <= 40.0 );
+		}
+
+		// Recovery after NaN bursts: finite inputs must produce exact new bus voltages (no latched last-finite state).
+		pass->WriteCOMPOOL_SS( SCP_DECC, 4.0f ); pass->WriteCOMPOOL_SS( SCP_DAC, 0.0f );
+		pass->WriteCOMPOOL_SS( SCP_DRC, 0.0f ); pass->WriteCOMPOOL_SS( SCP_DSBC, 0.0f );
+		for (int k = 0; k < 30; k++) prl.OnPostStep( 13.0 + k * 0.05, 0.05, 51983.0 );
+		CHECK( std::isfinite( pass->ReadCOMPOOL_SS( SCP_ELOC ) ) && std::isfinite( pass->ReadCOMPOOL_SS( SCP_SPEED_BRAKE_CMD ) ) );
+
+		pass->WriteCOMPOOL_SS( SCP_ELOC, -8.0f ); pass->WriteCOMPOOL_SS( SCP_ELIC, -5.0f );
+		pass->WriteCOMPOOL_SS( SCP_ERIC, 6.0f ); pass->WriteCOMPOOL_SS( SCP_EROC, 9.0f );
+		pass->WriteCOMPOOL_SS( SCP_DBFRC, 0.0f ); pass->WriteCOMPOOL_SS( SCP_RUDDER_CMD, -3.0f );
+		pass->WriteCOMPOOL_SS( SCP_SPEED_BRAKE_CMD, 12.0f ); pass->WriteCOMPOOL_SS( SCP_DNWC, 0.0f );
+		for (int k = 0; k < 5; k++) actSop.OnPostStep( 15.0 + k * 0.05, 0.05, 51983.0 );
+		const double elvDeg[4] = {-8.0, -5.0, 6.0, 9.0};
+		for (int ln = 0; ln < 4; ln++)
+		{
+			const double vExp = ((elvDeg[ln] + 36.5) * 5.0) / (21.3 + 36.5);
+			CHECK( std::isfinite( bundleAS->GetVoltage( static_cast<unsigned short>( ln ) ) ) );
+			CHECK( fabs( static_cast<double>( bundleAS->GetVoltage( static_cast<unsigned short>( ln ) ) ) - vExp ) < 0.01 );
+		}
+
+		if (sub != NULL)
+		{
+			for (int k = 0; k < 40; k++) sub->OnPostStep( 16.0 + k * 0.05, 0.05, 51983.0 );
+			const AerosurfacePositions& apAfter = s.sts->aerosurfaces;
+			CHECK( std::isfinite( apAfter.Elevator ) && std::isfinite( apAfter.Aileron ) && std::isfinite( apAfter.BodyFlap )
+				&& std::isfinite( apAfter.Speedbrake ) && std::isfinite( apAfter.Rudder ) );
+			CHECK( fabs( apAfter.Elevator ) <= 40.0 && fabs( apAfter.Aileron ) <= 40.0 );
+		}
+	}
+}
+
+namespace
+{
+	/** Closed-loop MM 103 second-stage ascent rig to MECO on real GPC 1 and GPC 5 software (PEG AscentGuidance, throttle, gimbal SOP/ATVC/TVC chain).
+	 *  Stand propulsion model: SSME thrust from active K_CMD with finite throttle slew and physical tailoff impulse (~90 fps at 67% cutoff for 3 engines),
+	 *  fed to AtlantisFake CalcNetSSMEThrust and GetThrustVector so PEG DVS/thrustAcceleration equal the thrust applied to flight dynamics. */
+	class AscentClosedLoopRig
+	{
+		public:
+			Shuttle s;
+			double earthR = 6371010.0, massKg = 695000.0, omegaE = 7.2921159e-5;
+			VECTOR3 R, V;                 // fake global (Y polar axis): position and inertial velocity [m], [m/s]
+			double rateAch[3] = {0.0, 0.0, 0.0};// achieved body rate loop state [rad/s]
+			VECTOR3 b0, b1, b2;           // local basis vectors (columns of grot) in fake global coordinates
+			double w[3] = {0.0, 0.0, 0.0};// body rates in the stand's angularVel convention [rad/s]
+			double simT = 0.0;
+			double dbgTauX = 0.0, dbgTauY = 0.0;
+			double kThrottleAct = 104.0, mecoCutThrottle = 67.0, mecoCutTime = -1.0, tailoffTdur = 3.0, fAtCut = 0.0;
+			bool mecoLatched = false;
+
+			AscentClosedLoopRig( bool bfsTrackInMm103 )
+			{
+				(void)bfsTrackInMm103;
+				std::filesystem::path file = std::filesystem::path( g_root ) / "Scenarios" / "Space Shuttle Vessel" / "Training scenarios" / "BFS OPS 1 ascent tracking and engage training.scn";
+				std::string text = ReadScenarioText( file );
+				// Switch both GPCs to MM 103 and run MTU MET from liftoff (~126 s after liftoff, just after SRB separation)
+				auto replaceAll = []( std::string& s, const std::string& from, const std::string& to )
+				{
+					size_t pos = 0;
+					while ((pos = s.find( from, pos )) != std::string::npos) { s.replace( pos, from.size(), to ); pos += to.size(); }
+				};
+				replaceAll( text, "MM 101", "MM 103" );
+				replaceAll( text, "MET_RUNNING 0", "MET_RUNNING 1" );
+				const double met0 = 126.0;
+				replaceAll( text, "MET0 0.000000", "MET0 126.000000" );
+				replaceAll( text, "MET1 0.000000", "MET1 126.000000" );
+				replaceAll( text, "MET2 0.000000", "MET2 126.000000" );
+				(void)met0;
+
+				s.AddVessel();
+				LoadScenario( s, text );
+				// Mid-ascent MM103 initial condition: APUs already running (scenario State 2), not liftoff pad state 0
+				for (int i = 1; i <= 3; i++) s.apu( i )->OnParseLine( "State 2" );
+				s.Realize();
+				ApplyScenarioPanelLinesForTest( s, text );
+				for (unsigned short l = 0; l < 16; l++) s.Set( "MDM_Power", l, true );
+				s.Set( "ACA", 0, true ); s.Set( "ACA", 2, true );
+				for (int i = 0; i < 4; i++) s.Set( "ATVC_POWER", static_cast<unsigned short>(i), true );// power ATVC boxes so TVC actuator chain is live
+				for (int i = 1; i <= 3; i++)
+				{
+					char wsb[16], r2[16];
+					sprintf_s( wsb, sizeof( wsb ), "WSB%d", i );
+					sprintf_s( r2, sizeof( r2 ), "R2_To_APU%d", i );
+					s.Set( wsb, L_WSB_POWER, true ); s.Set( wsb, L_WSB_CNTLR_A, true ); s.Set( wsb, L_WSB_N2, true );
+					s.Set( r2, L_APU_CNTLR_PWR, true ); s.Set( r2, L_APU_FUEL_VALVES, true ); s.Set( r2, L_APU_RUN, true );
+				}
+				earthR = oapiGetSize( s.sts->GetSurfaceRef() );
+				omegaE = 2.0 * PI / oapiGetPlanetPeriod( s.sts->GetSurfaceRef() );
+				fake::Data( s.sts ).pmi = _V( 300.0, 300.0, 30.0 );// ET-attached stack pitch/yaw/roll radius of gyration squared [m^2]
+				SetNominalInitialState();
+
+				PushState();
+				MaskStandEnginePressureMonitor();
+				s.Run( 0.05 );
+				for (int i = 1; i <= 3; i++)
+				{
+					char r2[16];
+					sprintf_s( r2, sizeof( r2 ), "R2_To_APU%d", i );
+					s.Set( r2, L_APU_PUMP_NORM, true );
+				}
+				// Pressurize hydraulics until all three systems exceed 2800 psi (MPS_TVC actuators unlock at 1500 psi) and let TVC loop settle
+				for (int k = 0; k < 900; k++)
+				{
+					Step( 0.05 );
+					if (k > 200 && s.apu( 1 )->GetHydraulicPressure() > 2800.0 && s.apu( 2 )->GetHydraulicPressure() > 2800.0 && s.apu( 3 )->GetHydraulicPressure() > 2800.0) break;
+				}
+				SetNominalInitialState();// reset vehicle state/mass/rates to clean MM103 entry point with converged filters/actuators
+				Advance( 4.0, 0.05 );
+				fake::Outputs().ascentThrustN = 3.0 * 1.04 * 2090664.159;
+			}
+
+			void IntegrateNominalStage1( double earthRadiusM, double incRad, VECTOR3& Rm50Out, VECTOR3& V50Out, double& massOut, double& thDegOut, double& tSepOut ) const
+			{
+				const double mu = 3.986004418e14, omE = 7.2921159e-5;
+				const double RSRM_PROP = 501673.161, RSRM_THRUST = 14679131.3, RSRM_DRY = 87603.65;
+				const double K_SEQ[30] = {-0.001, 0, 5, 10, 15, 20, 21, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100, 105, 110, 115, 120, 125, 130, 160};
+				const double K_THR[30] = {0, 0.95, 0.97, 0.99, 1, 1, 1, 0.93, 0.87, 0.82, 0.78, 0.74, 0.7, 0.72, 0.73, 0.75, 0.76, 0.77, 0.74, 0.7, 0.65, 0.62, 0.58, 0.53, 0.46, 0.18, 0.05, 0.01, 0.003, 0};
+				const double K_PRP[30] = {1, 1, 0.94525, 0.8905, 0.83575, 0.781, 0.771, 0.731, 0.681, 0.631, 0.581, 0.539, 0.497, 0.455, 0.413, 0.36975, 0.3265, 0.28325, 0.24, 0.202, 0.164, 0.126, 0.088, 0.058, 0.028, 0.012, 0.001, 0.0004, 0.0001, 0};
+				auto interpC = []( const double* xs, const double* ys, double x ) {
+					if (x <= xs[0]) return ys[0];
+					if (x >= xs[29]) return ys[29];
+					for (int i = 1; i < 30; i++) if (x <= xs[i]) return ys[i-1] + (ys[i]-ys[i-1])*(x-xs[i-1])/(xs[i]-xs[i-1]);
+					return ys[29];
+				};
+				const double VEL_T[30] = {0, 38.7096, 103.9368, 126.1872, 150.2664, 174.0408, 206.6544, 227.6856, 257.8608, 284.0736, 325.5264, 350.2152, 397.4592, 421.2336, 445.9224, 472.44, 516.0264, 547.7256, 617.8296, 656.5392, 696.7728, 717.1944, 737.9208, 836.9808, 920.1912, 962.2536, 1021.08, 1089.0504, 1203.96, 1524};
+				const double PITCH_T[30] = {90, 70.5, 70.1, 70, 69.7, 69.4, 68.6, 67.8, 66.2, 64.4, 62.1, 61.1, 59, 58.2, 57.8, 57.1, 54.7, 52.9, 48.7, 46.4, 43, 42, 41.6, 38.6, 36.3, 35.3, 33.9, 32.4, 29.8, 22.6};
+				auto interpE = []( const double* xs, const double* ys, double x ) {
+					int idx = 0;
+					if (x < xs[0]) idx = 0; else if (x >= xs[29]) idx = 28;
+					else { for (int k = 1; k < 30; k++) if (xs[k] >= x) { idx = k - 1; break; } }
+					return ys[idx] + (ys[idx+1]-ys[idx])*(x-xs[idx])/(xs[idx+1]-xs[idx]);
+				};
+				double lat0Deg = 28.5, incDeg = incRad * DEG;
+				if (lat0Deg > (incDeg - 3.4)) lat0Deg = incDeg - 3.4;
+				if (lat0Deg < 3.0) lat0Deg = 3.0;
+				const double lat0 = lat0Deg / DEG;
+				const double azN = asin( std::clamp( cos( incRad ) / cos( lat0 ), -1.0, 1.0 ) );
+				const VECTOR3 zAx = _V( 0.0, 0.0, 1.0 );
+				VECTOR3 Rs = _V( earthRadiusM * cos( lat0 ), 0.0, earthRadiusM * sin( lat0 ) );
+				VECTOR3 Vs = crossp( _V( 0.0, 0.0, omE ), Rs );
+				double M = 2.05e6;
+				const double fSsme = 1.04 * 3.0 * 2090664.159, mdotSsme = fSsme / (453.0 * 9.80665);
+				const double dt = 0.1;
+				double t = 0.0, th = 90.0;
+				while (t < 160.0)
+				{
+					const double p0 = interpC( K_SEQ, K_PRP, t ), p1 = interpC( K_SEQ, K_PRP, t + dt );
+					if (p0 <= 0.004) break;
+					const double rMag = length( Rs );
+					const VECTOR3 uUp = unit( Rs );
+					const VECTOR3 east = unit( crossp( zAx, uUp ) ), north = crossp( uUp, east );
+					const VECTOR3 uAz = (north * cos( azN )) + (east * sin( azN ));
+					const VECTOR3 vRel = Vs - crossp( _V( 0.0, 0.0, omE ), Rs );
+					const double vRelMag = length( vRel );
+					const double pitchTab = interpE( VEL_T, PITCH_T, vRelMag );
+					const double thTgt = (vRelMag <= VEL_T[1]) ? 90.0 : (std::min)( pitchTab, 85.0 );
+					th += std::clamp( thTgt - th, -1.0 * dt, 1.0 * dt );
+					const double thR = th / DEG;
+					const VECTOR3 uDir = unit( (uUp * sin( thR )) + (uAz * cos( thR )) );
+					const double thrSrb = 2.0 * RSRM_THRUST * interpC( K_SEQ, K_THR, t );
+					const double mdotSrb = 2.0 * RSRM_PROP * (std::max)( 0.0, p0 - p1 ) / dt;
+					const double h = rMag - earthRadiusM;
+					const double rho = 1.225 * exp( -(std::max)( 0.0, h ) / 7800.0 );
+					const double dragA = 0.5 * rho * vRelMag * vRelMag * 0.30 * 95.0 / M;
+					const VECTOR3 dDir = (vRelMag > 1.0) ? (vRel / (-vRelMag)) : _V( 0.0, 0.0, 0.0 );
+					const VECTOR3 a = (uDir * ((thrSrb + fSsme) / M)) - (uUp * (mu / (rMag * rMag))) + (dDir * dragA);
+					Vs = Vs + a * dt; Rs = Rs + Vs * dt; M -= (mdotSrb + mdotSsme) * dt;
+					t += dt;
+				}
+				M -= 2.0 * RSRM_DRY;
+				Rm50Out = Rs; V50Out = Vs; massOut = M; thDegOut = th; tSepOut = t;
+			}
+
+			void SetNominalInitialState( void )
+			{
+				mission::Mission* pm = s.sts->GetMissionData();
+				VECTOR3 RM50, V50; double thSep = 30.0, tSep = 118.0;
+				IntegrateNominalStage1( earthR, pm->GetMECOInc(), RM50, V50, massKg, thSep, tSep );
+				auto m50ToFakeGlobal = []( const VECTOR3& v ) -> VECTOR3
+				{
+					const VECTOR3 u = mul( Transpose( M_J2000_to_M50 ), v );
+					return _V( u.x, u.z, u.y );
+				};
+				R = m50ToFakeGlobal( RM50 );
+				V = m50ToFakeGlobal( V50 );
+				const VECTOR3 up50 = unit( RM50 ), east50 = unit( crossp( _V(0,0,1), up50 ) ), north50 = crossp( up50, east50 );
+				// Launch azimuth direction from thrust direction horizontal projection at separation: use horizontal component of V50 relative velocity
+				const VECTOR3 vRelSep50 = V50 - crossp( _V( 0.0, 0.0, 7.2921159e-5 ), RM50 );
+				const VECTOR3 vHor = vRelSep50 - (up50 * dotp( vRelSep50, up50 ));
+				const VECTOR3 uAz50 = (length( vHor ) > 10.0) ? unit( vHor ) : unit( (north50 * cos( 0.6 )) + (east50 * sin( 0.6 )) );
+				const double thRad = thSep / DEG;
+				const VECTOR3 uDir50 = (up50 * sin( thRad )) + (uAz50 * cos( thRad ));
+				b2 = unit( m50ToFakeGlobal( uDir50 ) );
+				const VECTOR3 upL = unit( R );
+				b1 = unit( upL - (b2 * dotp( b2, upL )) );
+				b0 = unit( crossp( b1, b2 ) );
+				w[0] = w[1] = w[2] = 0.0; rateAch[0] = rateAch[1] = rateAch[2] = 0.0;
+				kThrottleAct = 104.0; mecoCutTime = -1.0; mecoLatched = false; mecoLatchedModel = false;
+				fake::Outputs().ascentThrustN = 3.0 * 1.04 * 2090664.159;
+				fake::Data( s.sts ).mass = massKg;
+				s.gncGpc->WriteCOMPOOL_IS( SCP_K_CMD, 104 );
+				if (s.bfsGpc) s.bfsGpc->WriteCOMPOOL_IS( SCP_K_CMD, 104 );
+				PushState();
+			}
+
+			bool mecoLatchedModel = false;
+
+			// The stand does not run mps::SSME chamber-pressure plant simulation, so SSME_Operations would see CH_PRESS=0 and
+			// assert false MECO on the first frame. While pre-MECO we hold MECO_CONFIRMED=1 and MECO_CMD=0 before each step to mask ONLY
+			// that stand-only engine telemetry monitor; real guidance/AscentDAP sets MECO_CMD itself at inertialVelocity >= TgtSpd.
+			void MaskStandEnginePressureMonitor( void )
+			{
+				if (mecoLatchedModel) return;
+				for (auto* g : {s.gncGpc, s.bfsGpc})
+					if (g != NULL) { g->WriteCOMPOOL_IS( SCP_MECO_CONFIRMED, 1 ); g->WriteCOMPOOL_IS( SCP_MECO_CMD, 0 ); }
+			}
+
+			~AscentClosedLoopRig()
+			{
+				fake::Outputs().ascentThrustN = -1.0;
+			}
+
+			void bfsGpcWriteKcmd( void )
+			{
+				s.bfsGpc->WriteCOMPOOL_IS( SCP_K_CMD, 104 );
+			}
+
+			void PushState( void )
+			{
+				fake::VesselData& v = fake::Data( s.sts );
+				v.gpos = R;
+				v.gvel = V;
+				v.mass = massKg;
+				const double altM = length( R ) - earthR;
+				const VECTOR3 vRel = V - _V( -R.z, 0.0, R.x ) * omegaE;// relative to rotating atmosphere (same vsurf convention as MathSSV)
+				const double va = length( vRel );
+				v.altitude = altM;
+				v.airspeed = va; v.groundspeed = va;
+				v.dynPressure = 0.5 * AtmDensityKgM3( altM ) * va * va;
+				v.mach = va / AtmSoundSpeedMs( altM );
+				v.grot = _M( b0.x, b1.x, b2.x, b0.y, b1.y, b2.y, b0.z, b1.z, b2.z );
+				const VECTOR3 upL = unit( R );
+				const VECTOR3 pole = _V( 0.0, 1.0, 0.0 );
+				VECTOR3 east = crossp( pole, upL );
+				if (length( east ) < 1.0e-6) east = _V( 1.0, 0.0, 0.0 );
+				east = unit( east );
+				const VECTOR3 north = crossp( upL, east );
+				v.pitch = asin( std::clamp( dotp( b2, upL ), -1.0, 1.0 ) );
+				double hdg = atan2( dotp( b2, east ), dotp( b2, north ) );
+				if (hdg < 0.0) hdg += PI2;
+				v.yaw = hdg;
+				// Bank angle of dorsal axis b1 about forward axis b2 relative to local horizon; sign chosen so roll rate matches w[2]
+				VECTOR3 b1ref = upL - (b2 * dotp( upL, b2 ));
+				if (length( b1ref ) < 1.0e-4) b1ref = north;
+				b1ref = unit( b1ref );
+				v.bank = atan2( dotp( crossp( b1ref, b1 ), b2 ), dotp( b1ref, b1 ) );
+				v.angularVel = _V( w[0], w[1], w[2] );
+				v.aoa = 0.0;
+				v.lift = _V( 0.0, 0.0, 0.0 ); v.drag = _V( 0.0, 0.0, 0.0 ); v.force = _V( 0.0, 0.0, 0.0 );
+			}
+
+			dps::SimpleGPCSystem* CmdGpc( void )
+			{
+				return (s.bfsGpc != NULL && s.bfsGpc->CanCommandFlight()) ? s.bfsGpc : s.gncGpc;
+			}
+
+			double CurrentSSMEThrustN( double dtSim )
+			{
+				auto* cg = CmdGpc();
+				const double kCmd = std::clamp( static_cast<double>( cg->ReadCOMPOOL_IS( SCP_K_CMD ) ), 67.0, 109.0 );
+				const bool mecoCmd = (cg->ReadCOMPOOL_IS( SCP_MECO_CMD ) == 1);
+				if (!mecoLatched)
+				{
+					// finite throttle actuator slew (max ~40 %/s) toward commanded K_CMD
+					const double maxDk = 40.0 * dtSim;
+					kThrottleAct += std::clamp( kCmd - kThrottleAct, -maxDk, maxDk );
+					if (mecoCmd)
+					{
+						mecoLatched = true;
+						mecoCutTime = simT;
+						mecoCutThrottle = kThrottleAct;
+						fAtCut = 3.0 * (kThrottleAct / 100.0) * 2090664.159;
+						// Physical 3-engine 67% tailoff impulse = 90 fps [27.432 m/s] scaled by cutoff throttle level
+						const double vTail = (90.0 / MPS2FPS) * (kThrottleAct / 67.0);
+						tailoffTdur = std::clamp( 2.0 * vTail * massKg / (std::max)( 1.0e5, fAtCut ), 1.0, 6.0 );
+					}
+				}
+				if (mecoLatched)
+				{
+					const double tau = simT - mecoCutTime;
+					if (tau >= tailoffTdur) return 0.0;
+					const double f = 1.0 - (tau / tailoffTdur);
+					return fAtCut * f;
+				}
+				return (kThrottleAct / 100.0) * 2090664.159 * 3.0;
+			}
+
+			void Step( double dtFrame )
+			{
+				for (int i = 0; i < 4; i++) s.Set( "ATVC_POWER", static_cast<unsigned short>(i), true );
+				MaskStandEnginePressureMonitor();
+				PushState();
+				s.Step( dtFrame );
+				simT += dtFrame;
+				// Propulsion model consumes this frame's K_CMD and real guidance MECO_CMD (velocity cutoff by AscentDAP)
+				const double fSsme = CurrentSSMEThrustN( dtFrame );
+				if (mecoLatched) mecoLatchedModel = true;
+				fake::Outputs().ascentThrustN = fSsme;
+
+				const int nSub = (std::max)( 1, static_cast<int>( ceil( dtFrame / 0.025 ) ) );
+				const double dtP = dtFrame / nSub;
+				const double installPitch[3] = {SSME_INSTALL_PITCH[0], SSME_INSTALL_PITCH[1], SSME_INSTALL_PITCH[2]};
+				const double installYaw[3] = {SSME_INSTALL_YAW[0], SSME_INSTALL_YAW[1], SSME_INSTALL_YAW[2]};
+
+				auto* adStep = dynamic_cast<dps::AscentDAP*>( CmdGpc()->FindSoftware( "AscentDAP" ) );
+				for (int k = 0; k < nSub; k++)
+				{
+					// Inner TVC rate loop on the stand: achieved body rates follow real AscentDAP degReqdRates through a first-order response (~0.35 s).
+					// Outer PEG guidance, MajorCycle, SecondStageRateCommand, throttle, finecount and MECO logic all run real code against this response.
+					const VECTOR3 attErr = adStep ? adStep->GetAttitudeErrors() : _V( 0.0, 0.0, 0.0 );// = -degReqdRatesGuidance
+					const double cmdDeg[3] = { -attErr.x, -attErr.y, -attErr.z };
+					for (int a = 0; a < 3; a++)
+					{
+						const double rTgt = std::clamp( cmdDeg[a], -8.0, 8.0 ) * RAD;
+						rateAch[a] += (rTgt - rateAch[a]) * (std::min)( 1.0, dtP / 0.35 );
+					}
+					// Pitch rate +rateAch[0] rotates nose b2 toward dorsal b1 (pitch-up); yaw about b1; roll about b2 with bank-rate sign below
+					VECTOR3 axisQ = crossp( b2, b1 );
+					axisQ = (length( axisQ ) > 1.0e-6) ? unit( axisQ ) : b0;
+					const VECTOR3 omegaW = (axisQ * rateAch[0]) + (b1 * rateAch[1]) - (b2 * rateAch[2]);
+					const double wMag = length( omegaW );
+					if (wMag > 1.0e-9)
+					{
+						const double ang = wMag * dtP;
+						const VECTOR3 u = omegaW / wMag;
+						auto rotRodrigues = [&]( const VECTOR3& b ) -> VECTOR3
+						{
+							return (b * cos( ang )) + (crossp( u, b ) * sin( ang )) + (u * (dotp( u, b ) * (1.0 - cos( ang ))));
+						};
+						VECTOR3 nb0 = unit( rotRodrigues( b0 ) );
+						VECTOR3 nb1 = rotRodrigues( b1 );
+						nb1 = unit( nb1 - (nb0 * dotp( nb1, nb0 )) );
+						b0 = nb0; b1 = nb1; b2 = unit( crossp( nb0, nb1 ) );
+					}
+					w[0] = rateAch[0]; w[1] = rateAch[1]; w[2] = rateAch[2];
+
+					// Translational 3D dynamics in fake global: thrust along body nose b2 plus gravity; mass flow at PEG exhaust velocity
+					const double rMag = length( R );
+					const VECTOR3 up = R / rMag;
+					const double mdot = fSsme / (453.0 * 9.80665);
+					// OMS assist thrust when LOMS/ROMS command lines are active (FT_OMS = 6087 lbf per engine)
+					double fOms = 0.0;
+					if (s.Get( "LOMS", 2 ) > 2.5) fOms += 6.087e3 * 4.4482216152605;
+					if (s.Get( "ROMS", 2 ) > 2.5) fOms += 6.087e3 * 4.4482216152605;
+					const double fTot = fSsme + fOms;
+					const VECTOR3 acc = (b2 * (fTot / massKg)) - (up * (3.986004418e14 / (rMag * rMag)));
+					V = V + acc * dtP;
+					R = R + V * dtP;
+					massKg -= (mdot + (fOms / (316.0 * 9.80665))) * dtP;
+					fake::Data( s.sts ).mass = massKg;
+				}
+				PushState();
+			}
+
+			void Advance( double seconds, double dtFrame )
+			{
+				const int n = (std::max)( 1, static_cast<int>( std::lround( seconds / dtFrame ) ) );
+				for (int i = 0; i < n; i++) Step( dtFrame );
+			}
+		};
+}
+
+static void test_dev6_mm305_closed_loop_pass_bfs_landing( void )
+{
+	// Full final approach and landing on EDW runway 22 from the fixed BFS OPS 3 MM305 scenario:
+	// PASS alone (fixed and variable simdt) and BFS ENGAGE + PASS HALT (fixed and variable simdt + freeze/hitches).
+	struct Res
+	{
+		double maxBankAbs = 0, maxPhi = 0, minH = 1e9, finalH = 0, finalY = 0, finalHdg = 0, hdg0 = 0, finalIAS = 0, finalGS = 0, y0 = 0;
+		double maxAl = 0, minElv = 1e9, maxElv = -1e9, timeToTouch = -1.0, yTouch = 0, xTouch = 0, wowAtEnd = 0;
+		bool allFinite = true, satPre = false, satPost = false, touched = false, canCmd = true;
+	};
+
+	auto runCase = [&]( bool bfsFly, int varMode ) -> Res
+	{
+		Res r;
+		ClosedLoopFlightRig rig( "BFS OPS 3 final approach acceptance.scn", false, std::string(), 11.5 );
+		auto* pass = rig.s.gncGpc; auto* bfs = rig.s.bfsGpc;
+		// Deploy landing gear through real panel switches before measuring pre-ENGAGE tracking baseline
+		rig.s.Set( B_GEAR, L_GEAR_ARM, true ); rig.s.Set( B_GEAR, L_GEAR_DEPLOY, true );
+		rig.Advance( GEAR_DEPLOY_MAX_S + 3.0, 0.05 );
+		const unsigned int sat0P = CountFaultMsg( pass, "FCS SAT" ), sat0B = CountFaultMsg( bfs, "FCS SAT" );
+
+		unsigned int seed = 777u + (bfsFly ? 101u : 0u) + varMode * 13u;
+		double simT = 0.0;
+		// Initial 6 s settling and pre-ENGAGE tracking segment at variable or fixed simdt
+		auto nextDt = [&]( int k, int mode ) -> double
+		{
+			if (mode == 0) return 0.05;
+			seed = seed * 1664525u + 1013904223u;
+			double dt = 0.015 + ((seed % 1000u) * 0.00005);// 0.015..0.065 s variable frame step
+			if (mode == 2)
+			{
+				// Include freeze-like tiny steps and time-acceleration-like larger steps / hitches
+				if ((k % 97) == 40) dt = 0.001;
+				if ((k % 131) == 60) dt = 0.35;
+			}
+			return dt;
+		};
+
+		// 6 s initial closed-loop pressurization & filter convergence
+		for (int k = 0; k < 120; k++)
+		{
+			const double dt = (varMode == 0) ? 0.05 : (0.02 + 0.03 * (0.5 + 0.5 * sin( k * 0.37 )));
+			rig.Step( dt );
+			simT += dt;
+		}
+		if (bfsFly)
+		{
+			for (int k = 0; k < 60; k++) { rig.Step( 0.05 ); simT += 0.05; }
+			rig.s.Set( "BFS", 0, true ); rig.Step( 0.05 ); simT += 0.05;
+			rig.s.Set( "BFS", 0, false ); rig.Advance( 0.4, 0.05 ); simT += 0.4;
+			rig.s.GpcSwitches( 1, true, Shuttle::GPC_MODE_HALT );
+			rig.Advance( 0.5, 0.05 ); simT += 0.5;
+			r.canCmd = bfs->CanCommandFlight() && rig.s.gpcHardware()->BFSEngaged();
+		}
+		auto* src = bfsFly ? bfs : pass;
+		const unsigned int satPreP = CountFaultMsg( pass, "FCS SAT" ), satPreB = CountFaultMsg( bfs, "FCS SAT" );
+		r.satPre = false;
+		r.hdg0 = src->ReadCOMPOOL_SS( SCP_HDG ); r.y0 = src->ReadCOMPOOL_SS( SCP_Y );
+
+		unsigned int seed2 = 98765u + (varMode * 37u);
+		const double groundRefLenFt = length( pass->ReadCOMPOOL_VS( SCP_PRI_POS ) ) + 18.5;// AL_UPP: H = |ECEF_pos|_ft - |rwPos|_ft - 18.5 ft
+		double tFly = 0.0;
+		const double maxT = 220.0;
+		for (int k = 0; tFly < maxT; k++)
+		{
+			double dt = 0.05;
+			if (varMode >= 1)
+			{
+				seed2 = seed2 * 1664525u + 1013904223u;
+				dt = 0.012 + ((seed2 % 1000u) * 0.00005);
+				if (varMode >= 2)
+				{
+					if ((k % 113) == 30) dt = 0.001;
+					if ((k % 157) == 80) dt = 0.4;
+				}
+			}
+			rig.Step( dt );
+			tFly += dt; simT += dt;
+
+			// Stand ground-contact model (ClosedLoopFlightRig integrates free flight without runway normal force):
+			// at H <= 0 ft push radially back to H = 0, remove sink rate, set groundContact for WOW logic, apply rolling resistance.
+			const double hNowFt = (length( rig.posM ) * MPS2FPS) - groundRefLenFt;
+			if (hNowFt <= 0.0)
+			{
+				const double excessM = (-hNowFt) / MPS2FPS;
+				rig.posM = rig.posM * ((length( rig.posM ) + excessM) / length( rig.posM ));
+				const VECTOR3 upG = unit( rig.posM );
+				const double vr = dotp( rig.velRelM, upG );
+				if (vr < 0.0) rig.velRelM = rig.velRelM - (upG * vr);
+				const double vRadNow = dotp( rig.velRelM, upG );
+				VECTOR3 vH = rig.velRelM - (upG * vRadNow);
+				const double vHs = length( vH );
+				if (vHs > 0.05) vH = unit( vH ) * (std::max)( 0.0, vHs - (0.8 * dt) );
+				else vH = _V( 0.0, 0.0, 0.0 );
+				// Tire lateral friction on ground: eliminate sideways velocity relative to roll heading (no cross-track slide)
+				VECTOR3 hDir = rig.fwd - (upG * dotp( rig.fwd, upG ));
+				if (length( hDir ) > 1.0)
+				{
+					hDir = unit( hDir );
+					const double vLong = dotp( vH, hDir );
+					const double vLongNew = (vLong > 0.0) ? (std::max)( 0.0, vLong - (0.8 * dt) ) : vLong;
+					vH = hDir * vLongNew;
+				}
+				rig.velRelM = vH;
+				fake::Data( rig.s.sts ).groundContact = true;
+				rig.wx *= 0.5;
+			}
+			else fake::Data( rig.s.sts ).groundContact = false;
+
+			const double phi = src->ReadCOMPOOL_SS( SCP_PHI );
+			const double alp = src->ReadCOMPOOL_SS( SCP_ALPCMD );
+			const double dec = src->ReadCOMPOOL_SS( SCP_DECC ), dac = src->ReadCOMPOOL_SS( SCP_DAC );
+			const double nz = src->ReadCOMPOOL_SS( SCP_NZ ), qbar = src->ReadCOMPOOL_SS( SCP_QBAR );
+			const double h = src->ReadCOMPOOL_SD( SCP_H ), y = src->ReadCOMPOOL_SS( SCP_Y );
+			const double el = rig.s.sts->aerosurfaces.Elevator, ail = rig.s.sts->aerosurfaces.Aileron, rud = rig.s.sts->aerosurfaces.Rudder;
+			if (!std::isfinite( phi ) || !std::isfinite( alp ) || !std::isfinite( dec ) || !std::isfinite( dac ) || !std::isfinite( nz )
+				|| !std::isfinite( qbar ) || !std::isfinite( h ) || !std::isfinite( y ) || !std::isfinite( el ) || !std::isfinite( ail ) || !std::isfinite( rud )
+				|| !std::isfinite( length( rig.posM ) ) || !std::isfinite( length( rig.velRelM ) ))
+			{
+				r.allFinite = false;
+				break;
+			}
+			r.maxBankAbs = (std::max)( r.maxBankAbs, fabs( rig.s.sts->GetBank() * DEG ) );
+			r.maxPhi = (std::max)( r.maxPhi, fabs( phi ) );
+			r.maxAl = (std::max)( r.maxAl, alp );
+			r.minElv = (std::min)( r.minElv, el ); r.maxElv = (std::max)( r.maxElv, el );
+			r.minH = (std::min)( r.minH, hNowFt );
+			if (rig.s.sts->GroundContact() || src->ReadCOMPOOL_IS( SCP_WOWLON ) == 1)
+			{
+				r.touched = true;
+				if (r.timeToTouch < 0.0) { r.timeToTouch = tFly; r.yTouch = y; r.xTouch = src->ReadCOMPOOL_SS( SCP_X ); }
+			}
+			if (r.touched && (tFly - r.timeToTouch) > 35.0) break;// roll out 35 s past touchdown then stop
+		}
+		r.finalH = src->ReadCOMPOOL_SD( SCP_H );
+		r.finalY = src->ReadCOMPOOL_SS( SCP_Y );
+		r.finalHdg = src->ReadCOMPOOL_SS( SCP_HDG );
+		r.finalIAS = src->ReadCOMPOOL_SS( SCP_V_T );
+		r.finalGS = src->ReadCOMPOOL_SS( SCP_VG ); r.wowAtEnd = src->ReadCOMPOOL_IS( SCP_WOWLON );
+		r.satPre = (satPreP > sat0P) || (satPreB > sat0B);
+		r.satPost = (CountFaultMsg( pass, "FCS SAT" ) > satPreP) || (CountFaultMsg( bfs, "FCS SAT" ) > satPreB);
+		return r;
+	};
+
+	for (int passBfs = 0; passBfs <= 1; passBfs++)
+	{
+		for (int mode = 0; mode <= 2; mode++)
+		{
+			if (!passBfs && mode == 2) continue;// pure PASS fixed and variable dt; BFS fixed/variable/freeze+warp dt
+			Res r = runCase( passBfs != 0, mode );
+			printf( "MM305CASE bfs=%d mode=%d finite=%d cmd=%d satPre=%d satPost=%d touch=%d tTouch=%.1f wow=%.0f maxBank=%.1f minH=%.1f finalH=%.1f y0=%.0f yTouch=%.0f(xT=%.0f)->finalY=%.0f hdg0=%.1f->hdgF=%.1f IASf=%.0f GSF=%.0f elv=[%.1f,%.1f]\n",
+				passBfs, mode, (int)r.allFinite, (int)r.canCmd, (int)r.satPre, (int)r.satPost, (int)r.touched, r.timeToTouch, r.wowAtEnd,
+				r.maxBankAbs, r.minH, r.finalH, r.y0, r.yTouch, r.xTouch, r.finalY, r.hdg0, r.finalHdg, r.finalIAS, r.finalGS, r.minElv, r.maxElv );
+			CHECK( r.allFinite && r.canCmd );
+			// Clean start on centerline and glide slope: autoland flies to touchdown and rolls out on runway heading
+			CHECK( r.touched && r.wowAtEnd == 1 );
+			CHECK( r.satPre == false && r.satPost == false );// no FCS SAT POS at all (was firing at t~1.8 s before fix)
+			CHECK( r.maxBankAbs < 35.0 );// stable bank envelope (pre-fix bank blew up to -95 deg and roll oscillated to 176 deg)
+			CHECK( std::fabs( r.finalH ) < 25.0 && r.minH > -25.0 );
+			const double hdgCh = std::remainder( r.finalHdg - r.hdg0, 360.0 );
+			CHECK( std::fabs( hdgCh ) < 15.0 );
+			CHECK( std::fabs( r.finalY ) < 2500.0 );// stays in runway zone (0.4 nmi)
+			CHECK( r.finalGS < 220.0 );// decelerating rollout (was flying away at high speed on failure)
+		}
+	}
+	// Independent ENGAGED BFS (after PASS HALT) lands essentially like pure PASS reference for the same frame-dt schedule
+	const Res pf = runCase( false, 0 ), bf = runCase( true, 0 );
+	const Res pv = runCase( false, 1 ), bv = runCase( true, 1 );
+	printf( "MM305PAIR fixed dY=%.1f dHdg=%.2f dTtouch=%.2f | var dY=%.1f dHdg=%.2f dTtouch=%.2f\n",
+		bf.finalY - pf.finalY, std::remainder( bf.finalHdg - pf.finalHdg, 360.0 ), bf.timeToTouch - pf.timeToTouch,
+		bv.finalY - pv.finalY, std::remainder( bv.finalHdg - pv.finalHdg, 360.0 ), bv.timeToTouch - pv.timeToTouch );
+	CHECK( std::fabs( bf.finalY - pf.finalY ) < 300.0 && std::fabs( std::remainder( bf.finalHdg - pf.finalHdg, 360.0 ) ) < 5.0 );
+	CHECK( std::fabs( bv.finalY - pv.finalY ) < 300.0 && std::fabs( std::remainder( bv.finalHdg - pv.finalHdg, 360.0 ) ) < 5.0 );
+}
+
+namespace
+{
+	/**
+	 * 3-DOF entry closed-loop plant on real GPC 1 and GPC 5 software (Entry_UPP, EntryGuidance, AerojetDAP, TAEMGuidance, AeroSurfaces).
+	 * Trajectory integrated with real SSV VLiftCoeff lift/drag tables and gravity; attitude angles track guidance commands ALPCMD and ROLLCMD
+	 * through a rate-limited first-order servo (representing normal DAP attitude tracking) so pre-entry low-q pitch drift of a bare moment
+	 * integrator does not falsify guidance navigation. Includes runway ground contact at H=0 so an end-of-entry touchdown is physical.
+	 */
+	class Entry3DofRig
+	{
+		public:
+			Shuttle s;
+			VECTOR3 posM, velRelM, fwd, upB;
+			double alphaDeg = 38.0, phiDeg = 0.0, prevTheta = 0.0, prevRollW = 0.0;
+			double earthR = 0.0, massKg = 103000.0, mjd = 51983.0, omegaE = 0.0, groundLenFt = 0.0;
+			bool groundNow = false;
+
+			explicit Entry3DofRig( const std::string& extraScn = std::string() )
+			{
+				std::filesystem::path file = std::filesystem::path( g_root ) / "Scenarios" / "Space Shuttle Vessel" / "Training scenarios" / "BFS OPS 3 entry takeover acceptance.scn";
+				const std::string text = ReadScenarioText( file ) + extraScn;
+				mjd = 51983.0224825492;
+				const size_t dp = text.find( "Date MJD" );
+				if (dp != std::string::npos) sscanf_s( text.c_str() + dp + 8, "%lf", &mjd );
+				s.AddVessel();
+				LoadScenario( s, text );
+				s.Realize();
+				ApplyScenarioPanelLinesForTest( s, text );
+				for (unsigned short l = 0; l < 16; l++) s.Set( "MDM_Power", l, true );
+				s.Set( "ACA", 0, true ); s.Set( "ACA", 2, true );
+				fake::Data( s.sts ).mass = massKg;
+				const VECTOR3 rpGlob = ParseScnVector( text, "RPOS" ), rvGlob = ParseScnVector( text, "RVEL" );
+				posM = ScnGlobalToFakeLocal( rpGlob, mjd );
+				const VECTOR3 velInertialLocal = ScnGlobalToFakeLocal( rvGlob, mjd );
+				earthR = oapiGetSize( s.sts->GetSurfaceRef() );
+				omegaE = 2.0 * PI / oapiGetPlanetPeriod( s.sts->GetSurfaceRef() );
+				velRelM = velInertialLocal - EarthSurfaceVel( posM );
+				static bool tablesLoaded = false;
+				if (!tablesLoaded)
+				{
+					const auto cwd = std::filesystem::current_path();
+					std::filesystem::current_path( g_root );
+					LoadAerodynamicData();
+					std::filesystem::current_path( cwd );
+					tablesLoaded = true;
+				}
+				for (int i = 1; i <= 3; i++)
+				{
+					char wsb[16], r2[16];
+					sprintf_s( wsb, sizeof( wsb ), "WSB%d", i );
+					sprintf_s( r2, sizeof( r2 ), "R2_To_APU%d", i );
+					s.Set( wsb, L_WSB_POWER, true ); s.Set( wsb, L_WSB_CNTLR_A, true ); s.Set( wsb, L_WSB_N2, true );
+					s.Set( r2, L_APU_CNTLR_PWR, true ); s.Set( r2, L_APU_FUEL_VALVES, true ); s.Set( r2, L_APU_RUN, true );
+				}
+				UpdateBasisFromAttitude();
+				PushState();
+				s.Run( 0.1 );
+				for (int i = 1; i <= 3; i++)
+				{
+					char r2[16];
+					sprintf_s( r2, sizeof( r2 ), "R2_To_APU%d", i );
+					s.Set( r2, L_APU_PUMP_NORM, true );
+				}
+				// Ground reference length (in ft) from AL_UPP PRI_POS convention: computed after first LandingSite pass
+				groundLenFt = length( s.gncGpc->ReadCOMPOOL_VS( SCP_PRI_POS ) );
+			}
+
+			VECTOR3 EarthSurfaceVel( const VECTOR3& r ) const
+			{
+				const double lon = atan2( r.z, r.x );
+				return _V( -sin( lon ), 0.0, cos( lon ) ) * (omegaE * hypot( r.x, r.z ));
+			}
+
+			double AlphaRad( const VECTOR3& v ) const
+			{
+				const double f = dotp( v, fwd ), u = dotp( v, upB );
+				return atan2( -u, (f > 1.0) ? f : 1.0 );
+			}
+
+			void UpdateBasisFromAttitude( void )
+			{
+				const VECTOR3 vh = unit( velRelM ), upL = unit( posM );
+				const VECTOR3 uL0 = unit( upL - vh * dotp( upL, vh ) );
+				const double a = alphaDeg * RAD, ph = phiDeg * RAD;
+				const VECTOR3 right0 = unit( crossp( upL, vh ) );// SCP_PHI sign convention (PHI = -GetBank()) for negative DELAZ feedback
+				const VECTOR3 liftDir = uL0 * cos( ph ) + right0 * sin( ph );// basis visual orientation
+				fwd = unit( vh * cos( a ) + liftDir * sin( a ) );
+				upB = unit( liftDir - fwd * dotp( liftDir, fwd ) );
+			}
+
+			void PushState( void )
+			{
+				fake::VesselData& v = fake::Data( s.sts );
+				v.gpos = posM;
+				v.gvel = velRelM + EarthSurfaceVel( posM );
+				const double altM = length( posM ) - earthR;
+				const double va = length( velRelM );
+				v.altitude = altM;
+				v.airspeed = va; v.groundspeed = va;
+				v.dynPressure = 0.5 * AtmDensityKgM3( (std::max)( 0.0, altM ) ) * va * va;
+				v.mach = va / AtmSoundSpeedMs( (std::max)( 0.0, altM ) );
+				v.aoa = alphaDeg * RAD;
+				const VECTOR3 velHat = unit( velRelM ), upL = unit( posM );
+				const VECTOR3 uL = unit( upB - velHat * dotp( upB, velHat ) );
+				v.bank = -(phiDeg * RAD);// Entry_UPP PHI = -GetBank() -> SCP_PHI = phiDeg [deg] exactly
+				v.pitch = asin( std::clamp( dotp( fwd, upL ), -1.0, 1.0 ) );
+				const VECTOR3 eastL = unit( EarthSurfaceVel( posM ) ), northL = crossp( eastL, upL );
+				v.yaw = atan2( dotp( fwd, eastL ), dotp( fwd, northL ) );
+				v.groundContact = groundNow;
+				const VECTOR3 bZ = unit( fwd );
+				const VECTOR3 bYc = unit( upB - bZ * dotp( upB, bZ ) ), bX = crossp( bYc, bZ );
+				auto toLocal = [&]( const VECTOR3& w ) { return _V( dotp( w, bX ), dotp( w, bYc ), dotp( w, bZ ) ); };
+				v.angularVel = _V( wxState, wyState, wzState );
+				const double aoa = v.aoa;
+				AerosurfacePositions ap = s.sts->aerosurfaces;
+				double cl = 0, cm = 0, cd = 0;
+				VLiftCoeff( s.sts, aoa, v.mach, 0.0, &ap, &cl, &cm, &cd );
+				const double L = v.dynPressure * ORBITER_WING_AREA * cl;
+				const double D = v.dynPressure * ORBITER_WING_AREA * cd;
+				v.lift = toLocal( uL * L );
+				v.drag = toLocal( velHat * ( -D ) );
+				v.force = v.lift + v.drag;
+				v.slipAngle = asin( std::clamp( dotp( velHat, bX ), -1.0, 1.0 ) );
+			}
+
+			double wxState = 0.0, wyState = 0.0, wzState = 0.0;
+
+			void Advance( double sec, double dt ) { const int n = (std::max)( 1, (int)std::lround( sec / dt ) ); for (int i = 0; i < n; i++) Step( dt ); }
+			void AdvanceSettle( double sec ) { Advance( sec, 0.05 ); }
+
+			void Step( double dtFrame )
+			{
+				PushState();
+				s.Step( dtFrame );
+				const int nSub = (std::max)( 1, (int)ceil( dtFrame / 0.025 ) );
+				const double dtP = dtFrame / nSub;
+
+				for (int k = 0; k < nSub; k++)
+				{
+					auto* cg = (s.bfsGpc != NULL && s.bfsGpc->CanCommandFlight()) ? s.bfsGpc : s.gncGpc;
+					const bool mm305 = (cg->GetMajorMode() == 305) || (cg->ReadCOMPOOL_IS( SCP_EG_END ) == 1);
+					double alpTgt = alphaDeg, phiTgt = phiDeg;
+					if (!mm305)
+					{
+						const double aCmd = cg->ReadCOMPOOL_SS( SCP_ALPCMD );
+						if (std::isfinite( aCmd )) alpTgt = std::clamp( aCmd, 5.0, 55.0 );
+						const double rCmd = cg->ReadCOMPOOL_SS( SCP_ROLLCMD );
+						if (std::isfinite( rCmd )) phiTgt = std::clamp( rCmd, -85.0, 85.0 );
+					}
+					else
+					{
+						// TAEM / approach bank command is PHIC_AT from TAEM guidance; pitch holds entry-end alpha bounded
+						const double pCmd = cg->ReadCOMPOOL_SS( SCP_PHIC_AT );
+						if (std::isfinite( pCmd )) phiTgt = std::clamp( pCmd, -65.0, 65.0 );
+						alpTgt = std::clamp( alphaDeg, 12.0, 28.0 );
+					}
+					// Rate-limited first-order attitude servo (alpha ~3 s lag, bank ~2.5 s lag, realistic DAP rates)
+					const double dAlpha = std::clamp( (alpTgt - alphaDeg) * (dtP / 3.0), -2.5 * dtP, 2.5 * dtP );
+					const double dPhi = std::clamp( (phiTgt - phiDeg) * (dtP / 2.5), -14.0 * dtP, 14.0 * dtP );
+					alphaDeg += dAlpha; phiDeg += dPhi;
+
+					const double thetaPrev = prevTheta, phiPrev = phiDeg - dPhi;
+					UpdateBasisFromAttitude();
+					const VECTOR3 upL = unit( posM );
+					const double thetaNow = asin( std::clamp( dotp( fwd, upL ), -1.0, 1.0 ) );
+					wxState = (thetaNow - thetaPrev) / dtP;
+					prevTheta = thetaNow;
+					wzState = ((phiDeg - phiPrev) * RAD) / dtP;
+					wyState = 0.0;
+
+					const double altM = length( posM ) - earthR;
+					const double va = (std::max)( 20.0, length( velRelM ) );
+					const double qPa = 0.5 * AtmDensityKgM3( (std::max)( 0.0, altM ) ) * va * va;
+					const double mach = va / AtmSoundSpeedMs( (std::max)( 0.0, altM ) );
+					fake::VesselData& v = fake::Data( s.sts );
+					v.altitude = altM; v.aoa = alphaDeg * RAD; v.dynPressure = qPa; v.mach = mach;
+
+					AerosurfacePositions ap = s.sts->aerosurfaces;
+					double cl = 0, cm = 0, cd = 0;
+					VLiftCoeff( s.sts, v.aoa, mach, 0.0, &ap, &cl, &cm, &cd );
+					const VECTOR3 velU = unit( velRelM ), upL2 = unit( posM );
+					// Lift acts along body normal projected perpendicular to airflow (matches v.lift in PushState exactly)
+					const VECTOR3 uL = unit( upB - velU * dotp( upB, velU ) );
+					const double L = qPa * ORBITER_WING_AREA * cl, D = qPa * ORBITER_WING_AREA * cd;
+					const VECTOR3 acc = (uL * (L / massKg)) - (velU * (D / massKg)) - (upL2 * (3.986004418e14 / (length( posM ) * length( posM ))));
+					velRelM = velRelM + acc * dtP;
+					posM = posM + velRelM * dtP;
+
+					// Runway ground contact at H = 0 ft
+					const double hFt = (length( posM ) * MPS2FPS) - groundLenFt;
+					if (hFt <= 0.0)
+					{
+						const double excessM = (-hFt) / MPS2FPS;
+						posM = posM * ((length( posM ) + excessM) / length( posM ));
+						const VECTOR3 upG = unit( posM );
+						const double vr = dotp( velRelM, upG );
+						if (vr < 0.0) velRelM = velRelM - upG * vr;
+						const double vr2 = dotp( velRelM, upG );
+						VECTOR3 vH = velRelM - upG * vr2;
+						const double vHs = length( vH );
+						if (vHs > 0.05) vH = unit( vH ) * (std::max)( 0.0, vHs - (2.0 * dtP) );
+						else vH = _V( 0.0, 0.0, 0.0 );
+						velRelM = vH;
+						groundNow = true;
+					}
+					else groundNow = false;
+				}
+				PushState();
+			}
+	};
+}
+
+static void test_dev6_entry_mm304_long_closed_loop_var_dt( void )
+{
+	// Full MM 304 entry through ISLECT phases, range closure and entry-to-TAEM handoff, with variable simdt, freeze-like micro steps
+	// and x10-like larger steps. Independent PASS and independent ENGAGED BFS (PASS HALTed after ENGAGE), plus mid-entry save/load roundtrip.
+	for (int mode = 0; mode < 3; mode++)// 0 PASS var dt; 1 BFS ENGAGE var dt; 2 BFS ENGAGE var dt + mid-flight state roundtrip
+	{
+		Entry3DofRig rig;
+		auto* pass = rig.s.gncGpc; auto* bfs = rig.s.bfsGpc;
+		rig.AdvanceSettle( 15.0 );
+		if (mode != 0)
+		{
+			rig.s.Set( "BFS", 0, true ); rig.s.Run( 0.2, 0.05 ); rig.s.Set( "BFS", 0, false ); rig.s.Run( 0.4, 0.05 );
+			rig.s.GpcSwitches( 1, true, Shuttle::GPC_MODE_HALT ); rig.s.Run( 0.5, 0.05 );
+			CHECK( bfs->CanCommandFlight() );
+		}
+		auto* src = (mode == 0) ? pass : bfs;
+		const double trStart = src->ReadCOMPOOL_SS( SCP_TRANG );
+		double trEnd = trStart, maxIs = src->ReadCOMPOOL_IS( SCP_ISLECT ), simT = 15.0, minVe = 1e12, maxAlp = 0.0, minAlp = 1e9;
+		double maxAbsRollCmd = 0.0, timeAtMm305 = 0.0, snapBank = 0.0, snapYaw = 0.0;
+		bool allFin = true, sawTgEnd = false, roundtripped = false;
+		std::string midSavedText; VECTOR3 snapPos, snapVel, snapFwd, snapUpB; MATRIX3 snapGrot; double snapAltM = 0, snapAlp = 0, snapRoll = 0; unsigned int snapIsl = 0;
+		unsigned int seed = 24680u + mode * 53u;
+		double tAfterEnd = 0.0;
+
+		for (int k = 0; k < 40000; k++)
+		{
+			seed = seed * 1664525u + 1013904223u;
+			double dt = 0.02 + ((seed % 1000u) * 0.00005);// 0.02..0.07 s variable simdt
+			if ((k % 191) == 61) dt = 0.001;   // freeze-like micro step
+			if ((k % 263) == 90) dt = 0.35;    // hitch / time-acceleration-like step
+			rig.Step( dt );
+			simT += dt;
+
+			const double alp = src->ReadCOMPOOL_SS( SCP_ALPCMD ), rc = src->ReadCOMPOOL_SS( SCP_ROLLCMD );
+			const double ve = src->ReadCOMPOOL_SS( SCP_VE ), dr = src->ReadCOMPOOL_SS( SCP_DRAG ), lod = src->ReadCOMPOOL_SS( SCP_LOD );
+			const double dec = src->ReadCOMPOOL_SS( SCP_DECC ), dac = src->ReadCOMPOOL_SS( SCP_DAC );
+			const double tr = src->ReadCOMPOOL_SS( SCP_TRANG ), aoa = src->ReadCOMPOOL_SS( SCP_ALPHA );
+			const unsigned int isl = src->ReadCOMPOOL_IS( SCP_ISLECT );
+			const unsigned int mm = src->GetMajorMode();
+			// Also check TAEM guidance outputs once in MM305
+			const double phic = src->ReadCOMPOOL_SS( SCP_PHIC_AT ), nzc = src->ReadCOMPOOL_SS( SCP_NZC );
+
+			auto* other = (mode == 0) ? bfs : pass;
+			const double otherAlp = other->ReadCOMPOOL_SS( SCP_ALPCMD ), otherRc = other->ReadCOMPOOL_SS( SCP_ROLLCMD );
+			if (!std::isfinite( alp ) || !std::isfinite( rc ) || !std::isfinite( ve ) || !std::isfinite( dr ) || !std::isfinite( lod )
+				|| !std::isfinite( dec ) || !std::isfinite( dac ) || !std::isfinite( tr ) || !std::isfinite( aoa )
+				|| !std::isfinite( phic ) || !std::isfinite( nzc ) || !std::isfinite( otherAlp ) || !std::isfinite( otherRc )
+				|| !std::isfinite( length( rig.posM ) ) || !std::isfinite( length( rig.velRelM ) )
+				|| (mm == 304 && (alp <= 5.0 || alp >= 58.0 || fabs( alp - 92.25 ) < 2.0)))
+			{
+				printf( "EG3DFAIL mode=%d k=%d t=%.1f mm=%u isl=%u alp=%.2f rc=%.2f ve=%.1f dr=%.2f lod=%.3f dec=%.2f dac=%.2f tr=%.1f aoa=%.2f\n",
+					mode, k, simT, mm, isl, alp, rc, ve, dr, lod, dec, dac, tr, aoa );
+				allFin = false;
+				break;
+			}
+			maxIs = (std::max)( maxIs, static_cast<double>( isl ) );
+			minVe = (std::min)( minVe, ve );
+			maxAlp = (std::max)( maxAlp, alp ); minAlp = (std::min)( minAlp, alp );
+			maxAbsRollCmd = (std::max)( maxAbsRollCmd, fabs( rc ) );
+			trEnd = tr;
+			if (src->ReadCOMPOOL_IS( SCP_TG_END ) == 1 || src->ReadCOMPOOL_IS( SCP_EG_END ) == 1) sawTgEnd = true;
+
+			if (!roundtripped && mode == 2 && isl >= 4)
+			{
+				roundtripped = true;
+				midSavedText = SaveScenario( rig.s );
+				snapPos = rig.posM; snapVel = rig.velRelM; snapFwd = rig.fwd; snapUpB = rig.upB; snapGrot = fake::Data( rig.s.sts ).grot;
+				snapAltM = length( rig.posM ) - rig.earthR; snapAlp = alp; snapRoll = rc; snapIsl = isl;
+				snapBank = fake::Data( rig.s.sts ).bank; snapYaw = fake::Data( rig.s.sts ).yaw;
+			}
+			if (mm == 305 || src->ReadCOMPOOL_IS( SCP_EG_END ) == 1)
+			{
+				tAfterEnd += dt;
+				timeAtMm305 += dt;
+				if (tAfterEnd > 45.0) break;// fly 45 s into TAEM guidance after entry handoff
+			}
+			if (simT > 1200.0) break;
+		}
+		if (roundtripped && !midSavedText.empty())
+		{
+			// Constructing another Shuttle resets fake world state, so this is done AFTER the main rig flight is complete
+			Shuttle rld;
+			rld.AddVessel();
+			LoadScenario( rld, midSavedText );
+			rld.Realize();
+			ApplyScenarioPanelLinesForTest( rld, midSavedText );
+			auto fillSnap = [&]()
+			{
+				fake::VesselData& v = fake::Data( rld.sts );
+				const VECTOR3 upL = unit( snapPos );
+				v.gpos = snapPos; v.gvel = snapVel + rig.EarthSurfaceVel( snapPos ); v.mass = rig.massKg;
+				v.altitude = snapAltM; v.airspeed = length( snapVel ); v.groundspeed = v.airspeed;
+				v.dynPressure = 0.5 * AtmDensityKgM3( (std::max)( 0.0, snapAltM ) ) * v.airspeed * v.airspeed;
+				v.mach = v.airspeed / AtmSoundSpeedMs( (std::max)( 0.0, snapAltM ) );
+				v.aoa = atan2( -dotp( snapVel, snapUpB ), dotp( snapVel, snapFwd ) ); v.pitch = asin( std::clamp( dotp( snapFwd, upL ), -1.0, 1.0 ) );
+				v.bank = snapBank; v.yaw = snapYaw; v.grot = snapGrot; v.groundContact = false;
+			};
+			for (int rr = 0; rr < 5; rr++) { fillSnap(); rld.Step( 0.05 ); }
+			const double rAlp = rld.bfsGpc->ReadCOMPOOL_SS( SCP_ALPCMD ), rRoll = rld.bfsGpc->ReadCOMPOOL_SS( SCP_ROLLCMD );
+			const unsigned int rIsl = rld.bfsGpc->ReadCOMPOOL_IS( SCP_ISLECT );
+			printf( "EG3D roundtrip snapT=%.1f isl=%u rldIsl=%u rldAlp=%.2f origAlp=%.2f rldRoll=%.2f origRoll=%.2f\n", simT, snapIsl, rIsl, rAlp, snapAlp, rRoll, snapRoll );
+			CHECK( std::isfinite( rAlp ) && std::isfinite( rRoll ) );
+			CHECK( rIsl == snapIsl );
+			CHECK( std::fabs( rAlp - snapAlp ) < 5.0 );// full state roundtrip preserves alpha command on matching inputs
+		}
+		printf( "EG3D mode=%d simT=%.1f maxIs=%.0f minVe=%.0f alp=[%.2f..%.2f] maxAbsRC=%.1f trStart=%.0f trEnd=%.0f tgEnd=%d fin=%d H=%.0f X=%.0f Y=%.0f delAz=%.3f phi=%.1f\n",
+			mode, simT, maxIs, minVe, minAlp, maxAlp, maxAbsRollCmd, trStart, trEnd, (int)sawTgEnd, (int)allFin, src->ReadCOMPOOL_SD( SCP_H ), src->ReadCOMPOOL_SS( SCP_X ), src->ReadCOMPOOL_SS( SCP_Y ), src->ReadCOMPOOL_SS( SCP_DELAZ ), src->ReadCOMPOOL_SS( SCP_PHI ) );
+		CHECK( allFin );
+		CHECK( maxIs >= 4 );// entry guidance progressed through ISLECT phases 1..4+
+		CHECK( trEnd < (trStart - 2500.0) );// substantial range closure to runway (typical ~3700 nmi closed from ~4750 nmi)
+		CHECK( minVe < 13000.0 );// significant entry deceleration from initial ~25,600 fps (typical down to ~10,200 fps)
+	}
+}
+
+static void test_dev6_ascent_mm103_to_meco_closed_loop( void )
+{
+	// Second-stage closed-loop ascent from just after SRB separation to MECO and post-MECO attitude hold (MM103 -> MECO).
+	// Independent PASS and independent ENGAGED BFS (PASS HALTed after ENGAGE), at fixed dt and at variable simdt with freezes/×10-like steps.
+	struct AscRes
+	{
+		double cutVel = 0.0, finalVel = 0.0, cutAltKm = 0.0, finalAltKm = 0.0, metAtCut = 0.0, maxPitchRateDegS = 0.0, maxBankAfter10 = -1e9, minBankAfter10 = 1e9, postTailVel = 0.0;
+		double tgtVelMps = 0, tgtAltM = 0, finalPitch = 0, finalApogeeKm = 0;
+		bool meco = false, allFinite = true, noFlip = true;
+	};
+
+	auto runAsc = [&]( bool bfsFly, bool warpAndFreeze ) -> AscRes
+	{
+		AscRes r;
+		AscentClosedLoopRig rig( bfsFly );
+		auto* pass = rig.s.gncGpc; auto* bfs = rig.s.bfsGpc;
+		CHECK( rig.s.apu( 1 )->GetHydraulicPressure() > 2800.0 && rig.s.apu( 2 )->GetHydraulicPressure() > 2800.0 );
+		r.tgtVelMps = rig.s.sts->GetMissionData()->GetMECOVel();
+		r.tgtAltM = rig.s.sts->GetMissionData()->GetMECOAlt();
+
+		// Pre-ENGAGE tracking window (5 s) before ENGAGE for BFS
+		rig.Advance( 5.0, 0.05 );
+		if (bfsFly)
+		{
+			rig.s.Set( "BFS", 0, true ); rig.Advance( 0.2, 0.05 ); rig.s.Set( "BFS", 0, false ); rig.Advance( 0.4, 0.05 );
+			rig.s.GpcSwitches( 1, true, Shuttle::GPC_MODE_HALT );
+			rig.Advance( 1.0, 0.05 );
+			CHECK( bfs->CanCommandFlight() );
+		}
+		else
+		{
+			// Pure PASS reference flight with GPC 5 HALTed so it cannot command anything
+			rig.s.GpcSwitches( 5, true, Shuttle::GPC_MODE_HALT );
+		}
+		auto* cg = bfsFly ? bfs : pass;
+		auto* adP = dynamic_cast<dps::AscentDAP*>( pass->FindSoftware( "AscentDAP" ) );
+		auto* adB = dynamic_cast<dps::AscentDAP*>( bfs->FindSoftware( "AscentDAP" ) );
+		auto* adC = bfsFly ? adB : adP;
+
+		std::ofstream trc( std::string( g_root ) + "/build/asc_cl_trace_" + std::to_string( (bfsFly ? 10 : 0) + (warpAndFreeze ? 1 : 0) ) + ".csv" );
+		trc << "t,dt,altKm,vin,pitch,bank,w0,w2,gP0,gY0,tauX,tauY,reqX,reqZ,kcmd,tgo,mecoCmd,mecoConf\n";
+		unsigned int seed = 13579u;
+		double dtRun = 0.0, tAfterMeco = 0.0;
+		bool mecoSeen = false;
+		double vAtMeco = 0.0, altAtMeco = 0.0, metAtMeco = 0.0;
+		for (int k = 0; k < 60000; k++)
+		{
+			double dt = 0.05;
+			if (warpAndFreeze)
+			{
+				seed = seed * 1664525u + 1013904223u;
+				dt = 0.015 + ((seed % 1000u) * 0.000065);// 0.015..0.08 s
+				if ((k % 173) == 50) dt = 0.002;        // freeze/hang-like tiny step
+				if ((k % 211) == 90) dt = 0.35;         // ×10 time-warp frame equivalent step (0.35 s)
+			}
+			rig.Step( dt );
+			dtRun += dt;
+			if ((k % 20) == 0)
+			{
+				const VECTOR3 ae = adC ? adC->GetAttitudeErrors() : _V( 0.0, 0.0, 0.0 );// = -degReqdRatesGuidance
+				trc << dtRun << "," << dt << "," << ((length( rig.R ) - rig.earthR) / 1000.0) << "," << length( rig.V ) << ","
+					<< rig.s.sts->GetPitch() * DEG << "," << rig.s.sts->GetBank() * DEG << "," << rig.w[0] * DEG << "," << rig.w[2] * DEG << ","
+					<< fake::Outputs().gimbal[0].first << "," << fake::Outputs().gimbal[0].second << "," << rig.dbgTauX / 1.0e6 << "," << rig.dbgTauY / 1.0e6 << ","
+					<< (-ae.x) << "," << (-ae.z) << ","
+					<< cg->ReadCOMPOOL_IS( SCP_K_CMD ) << "," << (adC ? adC->GetTimeRemaining() : 0.0) << "," << cg->ReadCOMPOOL_IS( SCP_MECO_CMD ) << ","
+					<< cg->ReadCOMPOOL_IS( SCP_MECO_CONFIRMED ) << "\n";
+			}
+
+			const double vin = length( rig.V );
+			const double alt = (length( rig.R ) - rig.earthR);
+			const double pitch = rig.s.sts->GetPitch() * DEG, bank = rig.s.sts->GetBank() * DEG;
+			const double wrateP = rig.w[0] * DEG;
+			if (!std::isfinite( vin ) || !std::isfinite( alt ) || !std::isfinite( pitch ) || !std::isfinite( bank ) || !std::isfinite( length( rig.R ) ))
+			{
+				r.allFinite = false;
+				break;
+			}
+			if (dtRun > 8.0)
+			{
+				r.maxPitchRateDegS = (std::max)( r.maxPitchRateDegS, fabs( wrateP ) );
+				r.maxBankAfter10 = (std::max)( r.maxBankAfter10, bank );
+				r.minBankAfter10 = (std::min)( r.minBankAfter10, bank );
+				// Pitch must stay in a sane second-stage corridor (never tumble upside-down/backwards toward -90 deg)
+				if (pitch < -25.0 || pitch > 95.0) r.noFlip = false;
+			}
+			const bool mecoCmd = (cg->ReadCOMPOOL_IS( SCP_MECO_CMD ) == 1);
+			if (mecoCmd && !mecoSeen)
+			{
+				mecoSeen = true;
+				vAtMeco = vin; altAtMeco = alt; metAtMeco = rig.s.sts->GetMET();
+			}
+			if (mecoSeen)
+			{
+				tAfterMeco += dt;
+				if ((r.postTailVel == 0.0) && (tAfterMeco > 6.0)) r.postTailVel = length( rig.V );// tailoff complete (~3 s), shortly after cutoff
+				if (tAfterMeco > 25.0) break;// let tailoff complete and observe 25 s post-MECO attitude hold (no tumble after cutoff)
+			}
+			if (dtRun > 700.0) break;// safety bound on burn duration
+		}
+
+		r.meco = mecoSeen;
+		r.cutVel = vAtMeco; r.cutAltKm = altAtMeco / 1000.0; r.metAtCut = metAtMeco;
+		r.finalVel = length( rig.V ); r.finalAltKm = (length( rig.R ) - rig.earthR) / 1000.0;
+		r.finalPitch = rig.s.sts->GetPitch() * DEG;
+		printf( "ASCCL bfs=%d warp=%d meco=%d fin=%d noFlip=%d metCut=%.2f vCut=%.2f (tgtCut~%.2f) vPost=%.2f vEnd=%.2f (tgt %.2f, vPostErr %.2f) altCut=%.2f (err %.1f m) altEnd=%.2f maxQ=%.2f bank=[%.1f..%.1f] pitchEnd=%.2f\n",
+			(int)bfsFly, (int)warpAndFreeze, (int)r.meco, (int)r.allFinite, (int)r.noFlip, r.metAtCut, r.cutVel, r.tgtVelMps - (90.0 / MPS2FPS),
+			r.postTailVel, r.finalVel, r.tgtVelMps, r.postTailVel - r.tgtVelMps, r.cutAltKm, (r.cutAltKm * 1000.0) - r.tgtAltM, r.finalAltKm,
+			r.maxPitchRateDegS, r.minBankAfter10, r.maxBankAfter10, r.finalPitch );
+		return r;
+	};
+
+	const AscRes p0 = runAsc( false, false );
+	const AscRes b0 = runAsc( true, false );
+	const AscRes pW = runAsc( false, true );
+	const AscRes bW = runAsc( true, true );
+
+	for (const auto* r : {&p0, &b0, &pW, &bW})
+	{
+		CHECK( r->allFinite && r->meco && r->noFlip );
+		// MECO cutoff + tailoff reaches the mission inertial velocity target (checked right after tailoff completion)
+		CHECK( std::fabs( r->postTailVel - r->tgtVelMps ) < 20.0 );// m/s
+		CHECK( std::fabs( r->cutAltKm * 1000.0 - r->tgtAltM ) < 15000.0 );// m at MECO cutoff
+		// Bounded attitude rates and no tumble after cutoff
+		CHECK( r->maxPitchRateDegS < 15.0 );
+	}
+	// Independent PASS and BFS produce comparable insertion cutoffs and post-tailoff velocities
+	CHECK( std::fabs( b0.postTailVel - p0.postTailVel ) < 12.0 );
+	CHECK( std::fabs( pW.postTailVel - p0.postTailVel ) < 20.0 );
+	CHECK( std::fabs( bW.postTailVel - b0.postTailVel ) < 20.0 );
+}
+
 static const TestCase TESTS[] = {
+		{"dev6_mm305_closed_loop_pass_bfs_landing", test_dev6_mm305_closed_loop_pass_bfs_landing},
+		{"dev6_entry_mm304_long_closed_loop_var_dt", test_dev6_entry_mm304_long_closed_loop_var_dt},
+		{"dev6_ascent_mm103_to_meco_closed_loop", test_dev6_ascent_mm103_to_meco_closed_loop},
+		{"dev6_entry_mm304_bfs_init_partial_and_nan_barrier", test_dev6_entry_mm304_bfs_init_partial_and_nan_barrier},
 		{"dev6_ascent_reference_profile_offline", test_dev6_ascent_reference_profile_offline},
 		{"bfs_cl_entry_tracking_engage_to_edw22", test_bfs_cl_entry_tracking_engage_to_edw22},
 		{"bfs_cl_fa_engage_edw22_no_turn_no_sat", test_bfs_cl_fa_engage_edw22_no_turn_no_sat},

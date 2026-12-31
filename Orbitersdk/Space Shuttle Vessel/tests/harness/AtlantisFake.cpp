@@ -380,7 +380,9 @@ void Atlantis::GetSBTCPosition( unsigned short, double& pos, bool& TO ) const
 
 double Atlantis::GetMET() const
 {
-	return 0.0;
+	if (pMTU != NULL)
+		return pMTU->GetMETDay( 0 ) * 86400.0 + pMTU->GetMETHour( 0 ) * 3600.0 + pMTU->GetMETMin( 0 ) * 60.0 + pMTU->GetMETSec( 0 ) + pMTU->GetMETMilli( 0 ) / 1000.0;
+	return met;
 }
 
 unsigned short Atlantis::GetGPCMET( unsigned short, unsigned short& usDay, unsigned short& usHour, unsigned short& usMin, unsigned short& usSec )
@@ -490,7 +492,7 @@ void Atlantis::UpdateMPSManifold( void )
 
 double Atlantis::CalcNetSSMEThrust( void ) const
 {
-	return 0.0;
+	return (fake::Outputs().ascentThrustN >= 0.0) ? fake::Outputs().ascentThrustN : 0.0;
 }
 
 void Atlantis::CalcSSMEThrustAngles( unsigned int, double& pitch, double& yaw ) const

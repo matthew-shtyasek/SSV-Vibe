@@ -37,38 +37,48 @@ namespace dps
 
 	void PriorityRateLimiting::OnPostStep( double simt, double simdt, double mjd )
 	{
-		double DECC = ReadCOMPOOL_SS( SCP_DECC );
-		double DAC = ReadCOMPOOL_SS( SCP_DAC );
-		double DRC = ReadCOMPOOL_SS( SCP_DRC );
-		double DSBC = ReadCOMPOOL_SS( SCP_DSBC );
+		// Never propagate non-finite guidance/DAP demands through RateLimitWindow (NaN comparisons pass NaN straight through).
+		auto finOr = []( double v, double fb ) { return std::isfinite( v ) ? v : fb; };
+		const double dt = (std::isfinite( simdt ) && (simdt > 0.0)) ? simdt : 0.0;
+		double DECC = finOr( ReadCOMPOOL_SS( SCP_DECC ), 0.0 );
+		double DAC = finOr( ReadCOMPOOL_SS( SCP_DAC ), 0.0 );
+		double DRC = finOr( ReadCOMPOOL_SS( SCP_DRC ), 0.0 );
+		double DSBC = finOr( ReadCOMPOOL_SS( SCP_DSBC ), 0.0 );
 
-		double LOB_ELVN_POS_FDBK = ReadCOMPOOL_SS( SCP_LOB_ELVN_POS_FDBK );
-		double LIB_ELVN_POS_FDBK = ReadCOMPOOL_SS( SCP_LIB_ELVN_POS_FDBK );
-		double RIB_ELVN_POS_FDBK = ReadCOMPOOL_SS( SCP_RIB_ELVN_POS_FDBK );
-		double ROB_ELVN_POS_FDBK = ReadCOMPOOL_SS( SCP_ROB_ELVN_POS_FDBK );
-		double DRFB = ReadCOMPOOL_SS( SCP_DRFB );
-		double DSBFB = ReadCOMPOOL_SS( SCP_DSBFB_DEG );
+		const double prevELOC = finOr( ReadCOMPOOL_SS( SCP_ELOC ), 0.0 );
+		const double prevELIC = finOr( ReadCOMPOOL_SS( SCP_ELIC ), 0.0 );
+		const double prevERIC = finOr( ReadCOMPOOL_SS( SCP_ERIC ), 0.0 );
+		const double prevEROC = finOr( ReadCOMPOOL_SS( SCP_EROC ), 0.0 );
+		const double prevRUD  = finOr( ReadCOMPOOL_SS( SCP_RUDDER_CMD ), 0.0 );
+		const double prevSB   = finOr( ReadCOMPOOL_SS( SCP_SPEED_BRAKE_CMD ), -9.9 );
+
+		double LOB_ELVN_POS_FDBK = finOr( ReadCOMPOOL_SS( SCP_LOB_ELVN_POS_FDBK ), prevELOC );
+		double LIB_ELVN_POS_FDBK = finOr( ReadCOMPOOL_SS( SCP_LIB_ELVN_POS_FDBK ), prevELIC );
+		double RIB_ELVN_POS_FDBK = finOr( ReadCOMPOOL_SS( SCP_RIB_ELVN_POS_FDBK ), prevERIC );
+		double ROB_ELVN_POS_FDBK = finOr( ReadCOMPOOL_SS( SCP_ROB_ELVN_POS_FDBK ), prevEROC );
+		double DRFB = finOr( ReadCOMPOOL_SS( SCP_DRFB ), prevRUD );
+		double DSBFB = finOr( ReadCOMPOOL_SS( SCP_DSBFB_DEG ), prevSB );
 
 		double LH = DECC + (DAC * 0.5);
 		double RH = DECC - (DAC * 0.5);
-		double LOB = RateLimitWindow( LH, LOB_ELVN_POS_FDBK, simdt * ELEVON_RATE_0, simdt * ELEVON_RATE_0, -36.5, 21.3 );
-		double LIB = RateLimitWindow( LH, LIB_ELVN_POS_FDBK, simdt * ELEVON_RATE_0, simdt * ELEVON_RATE_0, -36.5, 21.3 );
-		double RIB = RateLimitWindow( RH, RIB_ELVN_POS_FDBK, simdt * ELEVON_RATE_0, simdt * ELEVON_RATE_0, -36.5, 21.3 );
-		double ROB = RateLimitWindow( RH, ROB_ELVN_POS_FDBK, simdt * ELEVON_RATE_0, simdt * ELEVON_RATE_0, -36.5, 21.3 );
+		double LOB = finOr( RateLimitWindow( LH, LOB_ELVN_POS_FDBK, dt * ELEVON_RATE_0, dt * ELEVON_RATE_0, -36.5, 21.3 ), prevELOC );
+		double LIB = finOr( RateLimitWindow( LH, LIB_ELVN_POS_FDBK, dt * ELEVON_RATE_0, dt * ELEVON_RATE_0, -36.5, 21.3 ), prevELIC );
+		double RIB = finOr( RateLimitWindow( RH, RIB_ELVN_POS_FDBK, dt * ELEVON_RATE_0, dt * ELEVON_RATE_0, -36.5, 21.3 ), prevERIC );
+		double ROB = finOr( RateLimitWindow( RH, ROB_ELVN_POS_FDBK, dt * ELEVON_RATE_0, dt * ELEVON_RATE_0, -36.5, 21.3 ), prevEROC );
 		WriteCOMPOOL_SS( SCP_ELOC, static_cast<float>(LOB) );
 		WriteCOMPOOL_SS( SCP_ELIC, static_cast<float>(LIB) );
 		WriteCOMPOOL_SS( SCP_ERIC, static_cast<float>(RIB) );
 		WriteCOMPOOL_SS( SCP_EROC, static_cast<float>(ROB) );
 
-		DRC = RateLimitWindow( DRC, DRFB, simdt * RUDDER_RATE_0, simdt * RUDDER_RATE_0, -27.6, 27.6 );
+		DRC = finOr( RateLimitWindow( DRC, DRFB, dt * RUDDER_RATE_0, dt * RUDDER_RATE_0, -27.6, 27.6 ), prevRUD );
 		WriteCOMPOOL_SS( SCP_RUDDER_CMD, static_cast<float>(DRC) );
 
-		DSBC = RateLimitWindow( DSBC, DSBFB, simdt * SPEEDBRAKE_OPEN_RATE_0, simdt * SPEEDBRAKE_CLOSE_RATE_0, -9.9, 98.6 );
+		DSBC = finOr( RateLimitWindow( DSBC, DSBFB, dt * SPEEDBRAKE_OPEN_RATE_0, dt * SPEEDBRAKE_CLOSE_RATE_0, -9.9, 98.6 ), prevSB );
 		double SPEED_BRAKE_CMD0 = ReadCOMPOOL_SS( SCP_SPEED_BRAKE_CMD );
 		WriteCOMPOOL_SS( SCP_SPEED_BRAKE_CMD, static_cast<float>(DSBC) );
 
 		// calc speedbrake increment
-		if (!firstpass)// HACK don't calculate in first run as it will give a big value (previous command not being saved)
+		if (!firstpass && std::isfinite( DSBC ) && std::isfinite( SPEED_BRAKE_CMD0 ))// HACK don't calculate in first run as it will give a big value (previous command not being saved)
 			WriteCOMPOOL_SS( SCP_DSBPC, static_cast<float>(DSBC - SPEED_BRAKE_CMD0) );
 
 		firstpass = false;

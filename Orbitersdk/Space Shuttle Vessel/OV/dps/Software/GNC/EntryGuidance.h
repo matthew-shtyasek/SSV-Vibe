@@ -302,6 +302,8 @@ namespace dps
 			//unsigned short ISLECP;// past value of ISLECT
 
 			double step;
+			bool stateReady;// true after EGINIT or when a full saved state block (arrays included) has been parsed
+			unsigned int stateKeys;// bitmask of the saved guidance state keys actually seen in OnParseLine
 
 			void EGEXEC( double dt );// entry guidance executive
 			void EGSCALHT( void );// entry guidance scale height
@@ -329,6 +331,8 @@ namespace dps
 			void OnPreStep( double simt, double simdt, double mjd ) override;
 
 			bool OnMajorModeChange( unsigned int newMajorMode ) override;
+
+			void AdoptPhaseForBfsSync( void );
 	};
 
 }

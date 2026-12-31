@@ -266,22 +266,27 @@ namespace dps
 #if 1// for OSFS2016 only, r87 fixes issue
 		// HACK to avoid wrong data in first timestep, load parameters from scenario (or default values); only in the first steps of the simulation, a software that starts
 		// later (the next phase of the flight) has the right data and the default values would be wrong for it (the dynamic pressure of 0 psf in the filter of the TAEM guidance)
+		// Apply the OSFS2016 fallback ONLY when live air data is still missing (QBAR ~ 0). Overwriting valid live QBAR/ALPHA
+		// on an airborne scenario start caused a false 1 g pull-up and pitch-up divergence on MM305 entry into the loop.
 		if (firststep && (simt < SIM_START_WINDOW_S))
 		{
 			firststep = false;
-			WriteCOMPOOL_SS( SCP_QBAR, QBAR_0 );
-			WriteCOMPOOL_SS( SCP_XLFAC, XLFAC_0 );
-			WriteCOMPOOL_SS( SCP_DRAG, DRAG_0 );
-			WriteCOMPOOL_SS( SCP_LOD, LOD_0 );
-			WriteCOMPOOL_SS( SCP_ALPHA, ALPHA_0 );
-			WriteCOMPOOL_SS( SCP_COSALF, COSALF_0 );
-			WriteCOMPOOL_SS( SCP_SINALF, SINALF_0 );
-			WriteCOMPOOL_SS( SCP_BETA, BETA_0 );
-			WriteCOMPOOL_SS( SCP_PHI, PHI_0 );
-			WriteCOMPOOL_SS( SCP_COSPHI, COSPHI_0 );
-			WriteCOMPOOL_SS( SCP_SINPHI, SINPHI_0 );
-			WriteCOMPOOL_SS( SCP_NY, NY_0 );
-			WriteCOMPOOL_SS( SCP_NZ, NZ_0 );
+			if (!(ReadCOMPOOL_SS( SCP_QBAR ) >= 1.0f))// negated live-data test so NaN QBAR also uses fallback; consume firststep once
+			{
+				WriteCOMPOOL_SS( SCP_QBAR, QBAR_0 );
+				WriteCOMPOOL_SS( SCP_XLFAC, XLFAC_0 );
+				WriteCOMPOOL_SS( SCP_DRAG, DRAG_0 );
+				WriteCOMPOOL_SS( SCP_LOD, LOD_0 );
+				WriteCOMPOOL_SS( SCP_ALPHA, ALPHA_0 );
+				WriteCOMPOOL_SS( SCP_COSALF, COSALF_0 );
+				WriteCOMPOOL_SS( SCP_SINALF, SINALF_0 );
+				WriteCOMPOOL_SS( SCP_BETA, BETA_0 );
+				WriteCOMPOOL_SS( SCP_PHI, PHI_0 );
+				WriteCOMPOOL_SS( SCP_COSPHI, COSPHI_0 );
+				WriteCOMPOOL_SS( SCP_SINPHI, SINPHI_0 );
+				WriteCOMPOOL_SS( SCP_NY, NY_0 );
+				WriteCOMPOOL_SS( SCP_NZ, NZ_0 );
+			}
 		}
 #endif// for OSFS2016 only, r87 fixes issue
 		return;

@@ -20,6 +20,7 @@ Date         Developer
 #include "TAEMGuidance.h"
 #include <MathSSV.h>
 #include <EngConst.h>
+#include <cmath>
 
 
 namespace dps
@@ -215,7 +216,7 @@ namespace dps
 		IRESET = 1;
 		NZC = 0.0;
 		PHI0 = 0.0;
-		PHILIM = 0.0;
+		PHILIM = 50.0;
 		DNZUL = 0.0;
 		DNZLL = 0.0;
 		QBARF = 0.0;
@@ -324,6 +325,7 @@ namespace dps
 		PSSTRN = 200.0;
 		PSOHAL = 200.0;
 
+		PHILIM = PHILM1;// nonzero valid initial roll limit before first TGINIT (e.g. IRESET=0 restored state)
 		WriteCOMPOOL_IS( SCP_OTT_ST_IN, 0 );
 		WriteCOMPOOL_IS( SCP_SW_TO_MEP, 0 );
 		return;
@@ -585,6 +587,11 @@ namespace dps
 		WriteCOMPOOL_IS( SCP_IPHASE, IPHASE );
 		WriteCOMPOOL_IS( SCP_TG_END, TG_END );
 		WriteCOMPOOL_IS( SCP_MEP, MEP );
+		if (!std::isfinite( DSBC_AT )) DSBC_AT = ReadCOMPOOL_SS( SCP_DSBC_AT );
+		if (!std::isfinite( DSBC_AT )) DSBC_AT = 0.0;
+		if (!std::isfinite( NZC )) NZC = ReadCOMPOOL_SS( SCP_NZC );
+		if (!std::isfinite( NZC )) NZC = 1.0;
+		if (!std::isfinite( PHIC_AT )) PHIC_AT = 0.0;
 		WriteCOMPOOL_SS( SCP_DSBC_AT, static_cast<float>(DSBC_AT) );
 		WriteCOMPOOL_SS( SCP_NZC, static_cast<float>(NZC) );
 		WriteCOMPOOL_SS( SCP_PHIC_AT, static_cast<float>(PHIC_AT) );
@@ -621,7 +628,9 @@ namespace dps
 
 	void TAEMGuidance::TGEXEC( double dt )
 	{
-		if ((IRESET == 1) || (RWID != RWID0)) TGINIT();
+		// Also initialize when PHILIM was never initialized (e.g. a partial BFS block with IRESET=0 and PHILIM=0):
+		// flying TAEM with an uninitialized 0-deg roll limit is invalid and used to assert in TGPHIC range().
+		if ((IRESET == 1) || (RWID != RWID0) || !(PHILIM > 0.0) || !std::isfinite( PHILIM )) TGINIT();
 		TGXHAC();
 		GTP();
 		TGCOMP( dt );
@@ -812,7 +821,11 @@ namespace dps
 		}
 		HERROR = HREF - H;
 		if (DRPRED > PBRC[IGS - 1]) DHDRRF = -PBGC[IGS - 1];
-		else DHDRRF = -range( PBGC[IGS - 1], -TGGS + (DRPRED * (2 * CUBIC_C3[IGS - 1] + (3 * CUBIC_C4[IGS - 1] * DRPRED))), -TGGS );
+		else
+		{
+			const double bLo = min( PBGC[IGS - 1], -TGGS ), bHi = max( PBGC[IGS - 1], -TGGS );
+			DHDRRF = -range( bLo, -TGGS + (DRPRED * (2 * CUBIC_C3[IGS - 1] + (3 * CUBIC_C4[IGS - 1] * DRPRED))), bHi );
+		}
 		DELRNG = HERROR / DHDRRF;
 
 		// eq set 6
@@ -1005,7 +1018,9 @@ namespace dps
 
 	void TAEMGuidance::TGPHIC( double dt )
 	{
-		double PHILIMIT = range( PHILMSUP, PHILMSUP + (PHILS * (MACH - PHIM)), PHILIM );
+		// Clamp between the two endpoints in ordered bounds: PHILIM can legitimately equal or fall below PHILMSUP before TGINIT.
+		const double pLo = min( PHILMSUP, PHILIM ), pHi = max( PHILMSUP, PHILIM );
+		double PHILIMIT = range( pLo, PHILMSUP + (PHILS * (MACH - PHIM)), pHi );
 
 		switch (IPHASE)
 		{
@@ -1060,6 +1075,8 @@ namespace dps
 				break;
 		}
 
+		if (!std::isfinite( PHILIMIT ) || (PHILIMIT < 0.0)) PHILIMIT = PHILM1;
+		if (!std::isfinite( PHIC )) PHIC = 0.0;
 		PHIC_AT = range( -PHILIMIT, PHIC, PHILIMIT );
 		return;
 	}

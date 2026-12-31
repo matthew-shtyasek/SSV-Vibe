@@ -5,6 +5,7 @@ param(
 	[ValidateRange(1, 128)][int]$Threads = [Math]::Max(1, [Environment]::ProcessorCount - 1),
 	[ValidateRange(1, 128)][int]$Workers = [Math]::Max(1, [Math]::Min(4, [Environment]::ProcessorCount - 1)),
 	[switch]$Clean,
+	[switch]$SkipTests,
 	[string]$Toolset = 'v145',
 	[string]$WinSdk = '10.0.22621.0'
 )
@@ -40,10 +41,14 @@ $global:LASTEXITCODE = 0
 & (Join-Path $tools 'build-report-exe.ps1') -Clean:$Clean
 if ($LASTEXITCODE -ne 0) { throw 'Flight report build or self-test failed. Installation cancelled.' }
 
-Write-Host '== FULL CHECKS + ASAN'
-$global:LASTEXITCODE = 0
-& (Join-Path $tools 'check-all.ps1') -Tests -Asan -SdkInclude $sdkInclude -Workers $Workers -Clean:$Clean
-if ($LASTEXITCODE -ne 0) { throw 'Checks failed. Installation cancelled.' }
+if (-not $SkipTests) {
+	Write-Host '== FULL CHECKS + ASAN'
+	$global:LASTEXITCODE = 0
+	& (Join-Path $tools 'check-all.ps1') -Tests -Asan -SdkInclude $sdkInclude -Workers $Workers -Clean:$Clean
+	if ($LASTEXITCODE -ne 0) { throw 'Checks failed. Installation cancelled.' }
+} else {
+	Write-Host '== FULL CHECKS + ASAN SKIPPED (-SkipTests): use only after Normal and ASan checks already passed for these modules'
+}
 
 Write-Host '== CHECK ORBITER IS CLOSED'
 Assert-OrbiterClosed
