@@ -125,6 +125,7 @@ namespace eps
 		for (int g = 0; g < 4; g++) prevPlSwitchKey[g] = -99;
 		for (int k = 0; k < MAX_LOADS; k++) loadSwPrev[k] = true;
 		for (int k = 0; k < 3; k++) circLoad[k] = -1;
+		for (auto& kind : protectedLoad) for (int& index : kind) index = -1;
 
 		BuildConsumers();
 
@@ -185,6 +186,7 @@ namespace eps
 			c.name = what;
 			c.nominalW = model.load[i].power;
 			consumers.push_back( c );
+			if (EquipmentBranch( kind ) && (unit >= 0) && (unit < PROTECTED_UNITS)) protectedLoad[kind][unit] = i;
 			return i;
 		};
 		for (const loads::Group& g : loads::DC_GROUPS)
@@ -750,9 +752,73 @@ namespace eps
 
 	int PowerSystem::ConsumerBus( const std::string& name ) const
 	{
-		for (const Consumer& c : consumers)
-			if (c.name == name) return model.load[c.index].node;
+		const int index = ConsumerLoadIndex( name );
+		return (index >= 0) ? model.load[index].node : -1;
+	}
+
+	int PowerSystem::ConsumerLoadIndex( const std::string& name ) const
+	{
+		for (const Consumer& c : consumers) if (c.name == name) return c.index;
 		return -1;
+	}
+
+	bool PowerSystem::EquipmentBranch( int kind )
+	{
+		return (kind == LK_GPC) || (kind == LK_MDM) || (kind == LK_CIRC) || (kind == LK_IDP) || (kind == LK_MDU) ||
+			(kind == LK_ADC) || (kind == LK_MMU) || (kind == LK_MTU) || (kind == LK_MEC) || (kind == LK_CCTV);
+	}
+
+	bool PowerSystem::BranchAvailable( int kind, int unit ) const
+	{
+		if (!EquipmentBranch( kind ) || (unit < 0) || (unit >= PROTECTED_UNITS)) return true;
+		const int index = protectedLoad[kind][unit];
+		return (index < 0) || (!model.load[index].tripped && !model.load[index].dropped);
+	}
+
+	bool PowerSystem::MdmBranchAvailable( const dps::SimpleMDM* device, int input ) const
+	{
+		for (int i = 0; i < MDM_COUNT; i++) if (mdm[i] == device) return BranchAvailable( LK_MDM, (2 * i) + input );
+		return true;
+	}
+
+	bool PowerSystem::RouteGpcLoads( bool retainCurrent )
+	{
+		// A paired RPC needs both its main supply and essential control bus. Use
+		// the live solved voltage as well as the equipment supply's restart state.
+		auto supplied = [this]( int bus )
+		{
+			return BusElectronicsPowered( N_MNA + bus ) && BusElectronicsPowered( N_ESS1BC + bus );
+		};
+		auto eligible = [this, &supplied]( int bus )
+		{
+			return supplied( bus ) && BusPowered( N_MNA + bus ) && BusPowered( N_ESS1BC + bus );
+		};
+		bool changed = false;
+		for (int g = 0; g < loads::GPC_COUNT; g++)
+		{
+			Load& l = model.load[protectedLoad[LK_GPC][g]];
+			const int pref = g % 3;
+			const int current = l.node - N_MNA;
+			int best = (retainCurrent && eligible( current )) ? current : -1;
+			if (best < 0)
+			{
+				best = eligible( pref ) ? pref : -1;
+				for (int b = 0; b < 3; b++)
+					if (eligible( b ) && ((best < 0) || ((model.volt[N_MNA + best] < BUS_UNDERVOLT_CW) && (model.volt[N_MNA + b] > model.volt[N_MNA + best] + 0.5)))) best = b;
+			}
+			// With no alternative, keep the current feed through its normal hold
+			// interval so actual brownout and protection timers remain effective.
+			if ((best < 0) && supplied( current )) best = current;
+			const bool on = gpcPower[g].IsSet() && (best >= 0);
+			if (on != l.on) changed = true;
+			l.on = on;
+			if (on && (l.node != N_MNA + best))
+			{
+				l.node = N_MNA + best;
+				changed = true;
+			}
+		}
+		return changed;
 	}
 
 	void PowerSystem::UpdateConsumers( double simdt )
@@ -839,6 +905,7 @@ namespace eps
 						l.on = false;
 						break;
 					}
+					int requested = 0;
 					int carrying = 0;
 					for (int in = 0; in < 2; in++)
 					{
@@ -848,44 +915,33 @@ namespace eps
 							cur = -1;
 							continue;
 						}
-						if ((cur < 0) || (model.volt[N_MNA + cur] < BUS_MIN_V))
+						if ((cur < 0) || !BusElectronicsPowered( N_MNA + cur ))
 						{
 							cur = -1;
 							for (int b = 0; b < 3; b++)
-								if ((d->InputBuses( in ) & (1u << b)) && (model.volt[N_MNA + b] >= BUS_MIN_V) && ((cur < 0) || (model.volt[N_MNA + b] > model.volt[N_MNA + cur]))) cur = b;
+								if ((d->InputBuses( in ) & (1u << b)) && BusElectronicsPowered( N_MNA + b ) && ((cur < 0) || (model.volt[N_MNA + b] > model.volt[N_MNA + cur]))) cur = b;
 						}
-						if (cur >= 0) carrying++;
+						if (cur >= 0)
+						{
+							requested++;
+							if (BranchAvailable( LK_MDM, (2 * m) + in )) carrying++;
+						}
 					}
 					const int bus = mdmBus[c.unit];
 					l.on = (bus >= 0);
 					if (bus >= 0)
 					{
 						l.node = N_MNA + bus;
-						l.power = d->PowerWatts() / carrying;
+						// A healthy feed carries the whole load if its partner is out. Keep
+						// a dropped feed requested for the network's restart trial.
+						const int share = (carrying == 0) ? requested : (carrying + (BranchAvailable( LK_MDM, c.unit ) ? 0 : 1));
+						l.power = d->PowerWatts() / share;
 					}
 					break;
 				}
 				case LK_GPC:
 				{
-					// powered through RPCs from the three main buses: it uses its own and takes another one when its bus is lost
-					const int pref = c.unit % 3;
-					int best = N_MNA + pref;
-					double bv = model.volt[best];
-					if (bv < BUS_UNDERVOLT_CW)
-						for (int b = 0; b < 3; b++)
-							if (model.volt[N_MNA + b] > (bv + 0.5))
-							{
-								best = N_MNA + b;
-								bv = model.volt[best];
-							}
-					l.node = best;
-					bool essOut[gpcpower::RPC_COUNT], mainOut[gpcpower::RPC_COUNT];
-					for (int k = 0; k < gpcpower::RPC_COUNT; k++)
-					{
-						essOut[k] = essSupply[k].lost;
-						mainOut[k] = supply[k].lost;
-					}
-					l.on = gpcpower::HasPower( gpcPower[c.unit].IsSet(), essOut, mainOut );
+					// RouteGpcLoads chooses the live feed before protection is advanced.
 					l.power = gpcSleep[c.unit].IsSet() ? loads::GPC_SLEEP_W : (gpcRun[c.unit].IsSet() ? loads::GPC_RUN_W : (gpcHalt[c.unit].IsSet() ? loads::GPC_HALT_W : loads::GPC_STBY_W));
 					break;
 				}
@@ -912,11 +968,20 @@ namespace eps
 			case LK_MTU:
 				{
 					// the feed draws from its essential bus when its O13 breaker is closed and the bus is alive; one live feed carries all 31 W
-					auto feedOk = [this]( int k ) { return mtuCb[k].IsSet() && !essSupply[k].lost && BusPowered( N_ESS1BC + k ); };
+					auto feedOk = [this]( int k ) { return mtuCb[k].IsSet() && BusElectronicsPowered( N_ESS1BC + k ); };
+					int requested = 0;
 					int carrying = 0;
-					for (int k = 0; k < 2; k++) if (feedOk( k )) carrying++;
+					for (int k = 0; k < 2; k++) if (feedOk( k ))
+					{
+						requested++;
+						if (MtuBranchAvailable( k )) carrying++;
+					}
 					l.on = feedOk( c.unit );
-					if (l.on && (carrying > 0)) l.power = loads::MTU_W / carrying;
+					if (l.on)
+					{
+						const int share = (carrying == 0) ? requested : (carrying + (MtuBranchAvailable( c.unit ) ? 0 : 1));
+						l.power = loads::MTU_W / share;
+					}
 					break;
 				}
 				case LK_GPS:
@@ -963,7 +1028,10 @@ namespace eps
 			}
 			// cycling a consumer switch or breaker OFF -> ON resets its tripped RPC / fuse (JSC 3.5.3)
 			bool swPos = true;
-			if (c.kind == LK_MMU) swPos = mmuPower[c.unit].IsSet();
+			if (c.kind == LK_GPC) swPos = gpcPower[c.unit].IsSet();
+			else if (c.kind == LK_MDM) swPos = (mdm[c.unit / 2] != NULL) && mdm[c.unit / 2]->InputOn( c.unit % 2 );
+			else if (c.kind == LK_CCTV) swPos = cctvMonitorW[c.unit] > 0.0;
+			else if (c.kind == LK_MMU) swPos = mmuPower[c.unit].IsSet();
 			else if (c.kind == LK_IDP) swPos = idpSwitch[c.unit].IsSet();
 			else if (c.kind == LK_MDU) swPos = displaypower::IsCrtMdu( c.unit ) ? idpSwitch[c.unit - displaypower::FIRST_CRT_MDU].IsSet() : mduBreaker[c.unit].IsSet();
 			else if (c.kind == LK_MEC) swPos = mecSwitch[c.unit].IsSet();
@@ -1183,7 +1251,8 @@ namespace eps
 		if (mecoSinceS < 7.0) mecoSinceS += simdt;
 		prevAscentPhase = ascPhase;
 		UpdateConsumers( simdt );
-		if (simdt > 0.0) model.Step( simdt );
+		RouteGpcLoads( false );
+		if (simdt > 0.0) model.Step( simdt, [this]() {return RouteGpcLoads( true );} );
 		UpdateCntlSmAlerts();
 		UpdateSupplies( simt, simdt );
 		UseReactants();
@@ -1449,6 +1518,16 @@ namespace eps
 		oapiWriteScenario_string( scn, "AUX_POS", buf );
 		sprintf_s( buf, sizeof( buf ), "%x", model.PriPlStateMask() );
 		oapiWriteScenario_string( scn, "PRIPL_ST", buf );
+		// Persist the protection of physical equipment feeds, independently of
+		// the order of the numerical loads in different cockpit configurations.
+		for (const Consumer& c : consumers)
+		{
+			if (!EquipmentBranch( c.kind )) continue;
+			const Load& l = model.load[c.index];
+			if (!l.tripped && !l.dropped && (l.heat == 0.0) && (l.underTime == 0.0) && (l.restartTime == 0.0)) continue;
+			sprintf_s( buf, sizeof( buf ), "%d %d %d %d %.17g %.17g %.17g %d", c.kind, c.unit, l.tripped ? 1 : 0, l.dropped ? 1 : 0, l.heat, l.underTime, l.restartTime, loadSwPrev[c.index] ? 1 : 0 );
+			oapiWriteScenario_string( scn, "LOAD_PROTECTION", buf );
+		}
 		sprintf_s( buf, sizeof( buf ), "%d", pdGroups );
 		if (pdGroups != 0) oapiWriteScenario_string( scn, "PWRDN_GRPS", buf );
 		sprintf_s( buf, sizeof( buf ), "%d", gseEnabled ? 1 : 0 );
@@ -1462,6 +1541,29 @@ namespace eps
 
 	bool PowerSystem::OnParseLine( const char* line )
 	{
+		if (!_strnicmp( line, "LOAD_PROTECTION ", 16 ))
+		{
+			int kind = 0, unit = 0, tripped = 0, dropped = 0, switchPrev = 1;
+			double heat = 0.0, underTime = 0.0, restartTime = 0.0;
+			if ((sscanf_s( line + 16, "%d %d %d %d %lf %lf %lf %d", &kind, &unit, &tripped, &dropped, &heat, &underTime, &restartTime, &switchPrev ) == 8) &&
+				EquipmentBranch( kind ) && (unit >= 0) && (unit < PROTECTED_UNITS) &&
+				((tripped == 0) || (tripped == 1)) && ((dropped == 0) || (dropped == 1)) && ((switchPrev == 0) || (switchPrev == 1)) &&
+				std::isfinite( heat ) && (heat >= 0.0) && std::isfinite( underTime ) && (underTime >= 0.0) && std::isfinite( restartTime ) && (restartTime >= 0.0))
+			{
+				const int index = protectedLoad[kind][unit];
+				if (index >= 0)
+				{
+					Load& l = model.load[index];
+					l.tripped = (tripped != 0);
+					l.dropped = (dropped != 0);
+					l.heat = heat;
+					l.underTime = underTime;
+					l.restartTime = restartTime;
+					loadSwPrev[index] = (switchPrev != 0);
+				}
+			}
+			return true;
+		}
 		if (!_strnicmp( line, "AUX_POS ", 8 ))
 		{
 			unsigned int m = 0;

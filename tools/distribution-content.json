@@ -33,7 +33,9 @@
     "Doc/SSV/FDF_Research_RU.md",
     "Doc/SSV/FDF_UserGuide_RU.md",
     "Doc/SSV/FDF_Dev6_Acceptance_RU.md",
-    "Doc/SSV/FDF_Dev6_Acceptance_RU.pdf"
+    "Doc/SSV/FDF_Dev6_Acceptance_RU.pdf",
+    "Doc/SSV/DEV6_Physical_Acceptance_RU.md",
+    "Doc/SSV/DEV6_Physical_Acceptance_RU.pdf"
   ],
   "checklist_resources": [
     "Doc/SSV/Checklists/LICENSE.txt",

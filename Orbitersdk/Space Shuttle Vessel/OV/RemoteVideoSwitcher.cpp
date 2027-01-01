@@ -18,10 +18,15 @@ RemoteVideoSwitcher::~RemoteVideoSwitcher( void )
 	return;
 }
 
-void RemoteVideoSwitcher::TimeStep( void )
+void RemoteVideoSwitcher::TimeStep( bool connected )
 {
 	// route power on/off input to correct camera
-	if (dipSelWrist)
+	if (!connected)
+	{
+		dopPowerOnOffElbow.ResetLine();
+		dopPowerOnOffWrist.ResetLine();
+	}
+	else if (dipSelWrist)
 	{
 		dopPowerOnOffElbow.ResetLine();
 		dopPowerOnOffWrist.SetLine( dipPowerOnOff.GetVoltage() );

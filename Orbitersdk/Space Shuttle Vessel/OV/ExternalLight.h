@@ -65,7 +65,7 @@ class ExternalLight
 
 		void DefineState( const unsigned int state, const float stateoffsetU, const float stateoffsetV, const float level, discsignals::DiscreteBundle* pBundle, const unsigned short usLine );
 
-		void TimeStep( const double dt );
+		void TimeStep( const double dt, bool connected = true );
 
 		void DefineMeshGroup( UINT _mesh, UINT _grpIndex );
 		void VisualCreated( void );

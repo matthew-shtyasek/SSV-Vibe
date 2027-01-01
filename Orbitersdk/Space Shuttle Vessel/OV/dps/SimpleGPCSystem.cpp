@@ -57,6 +57,7 @@ Date         Developer
 2026/04/05   indy91
 ********************************************/
 #include <cassert>
+#include <cmath>
 #include <cstring>
 #include "SimpleGPCSystem.h"
 #include "GPCHardware.h"
@@ -138,6 +139,7 @@ Date         Developer
 #include "Software/SM/SSB_PL_BAY_DOORS.h"
 #include "Software/SM/SSO_SP_DATA_OUT.h"
 #include "../Atlantis.h"
+#include "../RMS.h"
 
 namespace dps
 {
@@ -161,6 +163,11 @@ GNC(_GNC)
 {
 	physicalID = static_cast<unsigned short>((_physicalID > 0) ? _physicalID : (_GNC ? 1 : 2));
 	bfsMode = (physicalID == 5);
+	BuildSoftwareImage();
+}
+
+void SimpleGPCSystem::BuildSoftwareImage()
+{
 	memset( SimpleCOMPOOL, 0, sizeof(unsigned short) * SIMPLECOMPOOL_SIZE );
 	WriteBufferAddress = 0;
 	WriteBufferLength = 0;
@@ -321,6 +328,53 @@ SimpleGPCSystem::~SimpleGPCSystem()
 {
 	for(unsigned int i=0;i<vSoftware.size();i++)
 		delete vSoftware[i];
+	delete pFCOS_IO;
+}
+
+void SimpleGPCSystem::DiscardSoftwareImage()
+{
+	// An IPL or loss of keep-alive RAM invalidates COMPOOL and the software
+	// working state. Keep the hardware interfaces and live spacecraft intact.
+	discsignals::ScopedDiscreteOutputInhibit inhibit( true );
+	vActiveSoftware.clear();
+	loadedSoftware.clear();
+	if (!GNC && STS()->GetRMS()) STS()->GetRMS()->ResetGpcImage();
+	for (SimpleGPCSoftware* software : vSoftware) delete software;
+	vSoftware.clear();
+	delete pFCOS_IO;
+	BuildSoftwareImage();
+	LoadILOADs( loadedILOADs );
+	for (SimpleGPCSoftware* software : vSoftware) software->Realize();
+
+	if (physicalID == 1)
+	{
+		STS()->RefreshGncSoftwareBindings();
+		for (unsigned short i = 1; i <= 4; i++)
+		{
+			const std::string name = "IDP" + std::to_string( i );
+			auto* idp = dynamic_cast<IDP*>(STS()->SubsystemDirector()->GetSubsystemByName( name ));
+			if (idp != NULL) idp->RefreshGncSoftwareBindings();
+		}
+	}
+
+	bfsTracking = false;
+	bfsTrackPrev = false;
+	bfsEngagedPrev = false;
+	bfsClockSec = 0.0;
+	bfsGmtSec = 0.0;
+	bfsClockSynced = false;
+	bfsGmtSynced = false;
+	bfsClockDisplay = -1;
+	bfsManualMM = -1;
+	bfsOwnIoWindow = false;
+	for (unsigned short& mmu : mmuAssign) mmu = 1;
+	overlaySource = 9;
+	iplSourceMasked = false;
+	overlayTarget = 0;
+	overlayTime = 0.0;
+	overlayCount = 0;
+	simMjd = 0.0;
+	WriteCOMPOOL_IS( SCP_NEW_MM, 0 );
 }
 
 bool SimpleGPCSystem::Alive( void ) const
@@ -928,24 +982,16 @@ void SimpleGPCSystem::OnPreStep(double simt, double simdt, double mjd)
 			memEpochSeen = pHW->GetMemoryEpoch( GetPhysicalID() );
 			hwSynced = true;
 			// Scenario order of @SUBSYSTEM blocks is arbitrary: reconcile the saved MM with the real hardware memory once GPCHardware has been read.
-			if (scnLoaded && ((pHW->GetMemory( GetPhysicalID() ) == GPCHardware::Memory::EMPTY) || (pHW->GetPhase( GetPhysicalID() ) == GPCHardware::Phase::IPL_BOOT) || (pHW->GetPhase( GetPhysicalID() ) == GPCHardware::Phase::IPL_LOCKED)))
+			if (scnLoaded && ((pHW->GetMemory( GetPhysicalID() ) != GPCHardware::Memory::SYSTEM) || (pHW->GetPhase( GetPhysicalID() ) == GPCHardware::Phase::IPL_BOOT) || (pHW->GetPhase( GetPhysicalID() ) == GPCHardware::Phase::IPL_LOCKED)))
 			{
-				WriteCOMPOOL_IS( SCP_MM, 0 );
-				WriteCOMPOOL_IS( SCP_NEW_MM, static_cast<unsigned short>(-1) );
-				bfsManualMM = -1;
+				DiscardSoftwareImage();
 			}
 		}
 		else if (memEpochSeen != pHW->GetMemoryEpoch( GetPhysicalID() ))
 		{
 			// Memory content was invalidated after the last step (microcode IPL overwrote RAM or BBU ran down): the old MM/state image is gone.
 			memEpochSeen = pHW->GetMemoryEpoch( GetPhysicalID() );
-			WriteCOMPOOL_IS( SCP_MM, 0 );
-			WriteCOMPOOL_IS( SCP_NEW_MM, 0 );
-			vActiveSoftware.clear();
-			bfsLoadedSoftware.clear();
-			bfsManualMM = -1;
-			overlayTarget = 0;
-			overlayTime = 0.0;
+			DiscardSoftwareImage();
 		}
 		if (pHW->RestartCount( GetPhysicalID() ) != hwRestarts) RestartInOPS0();
 	}
@@ -954,6 +1000,7 @@ void SimpleGPCSystem::OnPreStep(double simt, double simdt, double mjd)
 		// BFS stopped (HALT or power off): drop tracking and engaged state; keep the module list for scenario serialization of its software state
 		if (bfcPortsBound) { bfcLightF2.ResetLine(); bfcLightF4.ResetLine(); }
 		bfsTracking = false;
+		bfsTrackPrev = false;
 		bfsEngagedPrev = false;
 		bfsManualMM = -1;
 		WriteCOMPOOL_IS( SCP_NEW_MM, static_cast<unsigned short>(-1) );
@@ -1039,7 +1086,7 @@ void SimpleGPCSystem::OnPropagate(double simt, double simdt, double mjd)
 
 bool SimpleGPCSystem::OnReadState(FILEHANDLE scn)
 {
-	if (bfsMode) bfsLoadedSoftware.clear();
+	loadedSoftware.clear();
 	char* line;
 	char pszKey[256];
 	SimpleGPCSoftware* pCurrentSoftware = NULL;
@@ -1061,7 +1108,7 @@ bool SimpleGPCSystem::OnReadState(FILEHANDLE scn)
 				if(*line == ' ') line++;
 				if(!_strnicmp(pszKey, "@BEGINSOFTWARE", 14)) {
 					pCurrentSoftware = FindSoftware(line);
-					if (bfsMode && pCurrentSoftware != NULL) bfsLoadedSoftware.push_back(pCurrentSoftware);
+					if (pCurrentSoftware != NULL) loadedSoftware.push_back(pCurrentSoftware);
 				}
 				else if(pCurrentSoftware) {
 					if(*line != '\0') {
@@ -1088,13 +1135,13 @@ bool SimpleGPCSystem::OnReadState(FILEHANDLE scn)
 					}
 					else if (!_strnicmp( pszKey, "BFS_CLK", 7 ))
 					{
-						int sec = 0;
-						if (sscanf_s( line, "%d", &sec ) == 1) SetBfsClockSeconds( static_cast<double>( sec ) );
+						double sec = 0.0;
+						if (sscanf_s( line, "%lf", &sec ) == 1) SetBfsClockSeconds( sec );
 					}
 					else if (!_strnicmp( pszKey, "BFS_GMT", 7 ))
 					{
-						int sec = 0;
-						if (sscanf_s( line, "%d", &sec ) == 1) SetBfsGmtSeconds( static_cast<double>( sec ) );
+						double sec = 0.0;
+						if (sscanf_s( line, "%lf", &sec ) == 1) SetBfsGmtSeconds( sec );
 					}
 					else if (!_strnicmp( pszKey, "BFS_CRT_TIME", 12 ))
 					{
@@ -1731,9 +1778,17 @@ void SimpleGPCSystem::OnSaveState(FILEHANDLE scn) const
 	oapiWriteScenario_int( scn, "MM", static_cast<int>( mmOut ) );
 	if (bfsMode)
 	{
-		oapiWriteScenario_int( scn, "BFS_CLK", static_cast<int>( bfsClockSec ) );
-	if (bfsGmtSynced) oapiWriteScenario_int( scn, "BFS_GMT", static_cast<int>( bfsGmtSec ) );
-	if (bfsClockDisplay != -1) oapiWriteScenario_int( scn, "BFS_CRT_TIME", bfsClockDisplay );
+		if (bfsClockSynced)
+		{
+			sprintf_s( cbuf, sizeof( cbuf ), "%.9f", bfsClockSec );
+			oapiWriteScenario_string( scn, "BFS_CLK", cbuf );
+		}
+		if (bfsGmtSynced)
+		{
+			sprintf_s( cbuf, sizeof( cbuf ), "%.9f", bfsGmtSec );
+			oapiWriteScenario_string( scn, "BFS_GMT", cbuf );
+		}
+		if (bfsClockDisplay != -1) oapiWriteScenario_int( scn, "BFS_CRT_TIME", bfsClockDisplay );
 		oapiWriteScenario_int( scn, "BFS_MAN_MM", bfsManualMM );
 	}
 	oapiWriteScenario_int( scn, "SM_TONE_DURATION", ReadCOMPOOL_IS( SCP_SM_TONE_DURATION ) );
@@ -1908,7 +1963,7 @@ void SimpleGPCSystem::OnSaveState(FILEHANDLE scn) const
 
 	SimpleGPCSoftware* pUniversalPointing = FindSoftware( "UniversalPointing" );
 	bool universalPointingSaved = false;
-	const auto& softwareToSave = (bfsMode && !bfsLoadedSoftware.empty()) ? bfsLoadedSoftware : vActiveSoftware;
+	const auto& softwareToSave = !loadedSoftware.empty() ? loadedSoftware : vActiveSoftware;
 	for (SimpleGPCSoftware* software : softwareToSave) {
 		oapiWriteScenario_string(scn, "@BEGINSOFTWARE", const_cast<char*>(software->GetIdentifier().c_str()));
 		software->OnSaveState(scn);
@@ -1992,7 +2047,7 @@ void SimpleGPCSystem::ResetPortFaults( unsigned int unit )
 
 void SimpleGPCSystem::SetActiveSoftwareForMM( unsigned int mm )
 {
-	bfsLoadedSoftware.clear();
+	loadedSoftware.clear();
 	vActiveSoftware.clear();
 	for (unsigned int i = 0; i < vSoftware.size(); i++)
 	{
@@ -2014,7 +2069,7 @@ void SimpleGPCSystem::BfsSyncClockFromSource( void )
 
 void SimpleGPCSystem::SetBfsClockSeconds( double totalSec )
 {
-	if (!(totalSec >= 0.0)) return;
+	if (!(totalSec >= 0.0) || !std::isfinite( totalSec )) return;
 	bfsClockSec = totalSec;
 	bfsClockSynced = true;
 }
@@ -2031,7 +2086,7 @@ bool SimpleGPCSystem::BfsShowsMet( void ) const
 
 void SimpleGPCSystem::SetBfsGmtSeconds( double totalSec )
 {
-	if (!(totalSec >= 0.0)) return;
+	if (!(totalSec >= 0.0) || !std::isfinite( totalSec )) return;
 	bfsGmtSec = totalSec;
 	bfsGmtSynced = true;
 }
@@ -2047,15 +2102,17 @@ void SimpleGPCSystem::SyncBfsStatusInputsFromPass( const SimpleGPCSystem* pass, 
 		ReadCOMPOOL_IS( SCP_PMODE ), ReadCOMPOOL_IS( SCP_FMODE ), ReadCOMPOOL_IS( SCP_ISLECT )
 	};
 	static const unsigned int phaseIs[] = {
-		SCP_FLATTURN, SCP_WOWLON, SCP_ROLLOUT, SCP_HUD_WOWLON, SCP_HUD_ROLLOUT,
+		SCP_FLATTURN, SCP_WOWLON, SCP_ROLLOUT, SCP_GSENBL, SCP_HUD_WOWLON, SCP_HUD_ROLLOUT,
 		SCP_TG_END, SCP_EG_END, SCP_IPHASE, SCP_PMODE, SCP_FMODE, SCP_ISLECT
 	};
 	static const unsigned int targetIs[] = {
 		SCP_LSID, SCP_RWID, SCP_RWID0, SCP_OVHD, SCP_IGS, SCP_IGI, SCP_MEP, SCP_SB_SEL,
 		SCP_AEROJET_FCS_PITCH, SCP_AEROJET_FCS_ROLL, SCP_AEROJET_FCS_SB, SCP_AEROJET_FCS_BF
 	};
+	const bool enteringRollout = (ReadCOMPOOL_IS( SCP_ROLLOUT ) == 0) && (pass->ReadCOMPOOL_IS( SCP_ROLLOUT ) == 1);
 	for (unsigned int addr : phaseIs) WriteCOMPOOL_IS( addr, pass->ReadCOMPOOL_IS( addr ) );
 	if (fullTargets) for (unsigned int addr : targetIs) WriteCOMPOOL_IS( addr, pass->ReadCOMPOOL_IS( addr ) );
+	else if (enteringRollout) WriteCOMPOOL_IS( SCP_AEROJET_FCS_PITCH, 1 );// Landing SOP transition to ground steering, even when tracking PASS status
 	const unsigned short newPhase[] = {
 		ReadCOMPOOL_IS( SCP_TG_END ), ReadCOMPOOL_IS( SCP_EG_END ), ReadCOMPOOL_IS( SCP_IPHASE ),
 		ReadCOMPOOL_IS( SCP_PMODE ), ReadCOMPOOL_IS( SCP_FMODE ), ReadCOMPOOL_IS( SCP_ISLECT )
@@ -2150,6 +2207,14 @@ void SimpleGPCSystem::BfsPreStep( double simt, double simdt, double mjd )
 		{
 			BfsSnapshotStateVectorFromPass( pPassGnc );
 			BfsAdoptPhaseFlagsForSync();
+			// Late tracking acquired directly in second stage: adopt the completed staging event
+			// and insertion target, so cold BFS cannot restart first-stage settling or OMS assist.
+			if (targetMM == 103 && passMM == 103 && GetMajorMode() != 102)
+			{
+				auto* ownAscent = static_cast<AscentDAP*>( FindSoftware( "AscentDAP" ) );
+				const auto* passAscent = static_cast<AscentDAP*>( pPassGnc->FindSoftware( "AscentDAP" ) );
+				if (ownAscent != NULL && passAscent != NULL) ownAscent->AdoptStagingForBfsSync( *passAscent );
+			}
 			IORESET();
 		}
 	}
@@ -2227,7 +2292,7 @@ void SimpleGPCSystem::RestartInOPS0( void )
 	hwRestarts = pHW->RestartCount( GetPhysicalID() );
 	for (int u = 1; u <= 4; u++) failsSeen[u - 1] = pHW->FailCount( u );// a computer that starts has no votes
 	WriteCOMPOOL_IS( SCP_NEW_MM, 0 );
-	if (bfsMode) { bfsManualMM = -1; WriteCOMPOOL_IS( SCP_NEW_MM, 0 ); vActiveSoftware.clear(); bfsLoadedSoftware.clear(); }
+	if (bfsMode) { bfsManualMM = -1; WriteCOMPOOL_IS( SCP_NEW_MM, 0 ); vActiveSoftware.clear(); loadedSoftware.clear(); }
 	IORESET();
 	// DPS UTILITY is initialized: all the major functions on MMU 1, overlays from the GPC or the MMU, the IPL source discretes not masked (until GNC OPS 1)
 	for (unsigned short& mmu : mmuAssign) mmu = 1;
@@ -2742,6 +2807,10 @@ bool SimpleGPCSystem::PostFault( const char* msg, unsigned short cwclass )
 
 void SimpleGPCSystem::LoadILOADs( const std::map<std::string,std::string>& ILOADlist )
 {
+	if (ILOADlist.empty()) return;
+	// The mission releases its source I-LOAD map after initial loading. Retain
+	// the actual values so a subsequent IPL reloads this mission image.
+	for (const auto& entry : ILOADlist) loadedILOADs.insert_or_assign( entry.first, entry.second );
 	// COMPOOL
 	SimpleCOMPOOLReadILOADs( ILOADlist );
 
@@ -2756,148 +2825,162 @@ void SimpleGPCSystem::SimpleCOMPOOLReadILOADs( const std::map<std::string,std::s
 	double dtmp1 = 0;
 	double dtmp[4];
 
-	SimpleGPCSoftware::GetValILOAD( "KMIN", ILOADs, itmp );
-	WriteCOMPOOL_IS( SCP_KMIN, itmp );
+	if (SimpleGPCSoftware::GetValILOAD( "KMIN", ILOADs, itmp ))
+		WriteCOMPOOL_IS( SCP_KMIN, itmp );
 
-	SimpleGPCSoftware::GetValILOAD( "OVHD", ILOADs, itmp );
-	WriteCOMPOOL_IS( SCP_OVHD, itmp );
+	if (SimpleGPCSoftware::GetValILOAD( "OVHD", ILOADs, itmp ))
+		WriteCOMPOOL_IS( SCP_OVHD, itmp );
 
-	SimpleGPCSoftware::GetValILOAD( "IGS", ILOADs, itmp );
-	WriteCOMPOOL_IS( SCP_IGS, itmp );
+	if (SimpleGPCSoftware::GetValILOAD( "IGS", ILOADs, itmp ))
+		WriteCOMPOOL_IS( SCP_IGS, itmp );
 
-	SimpleGPCSoftware::GetValILOAD( "IGI", ILOADs, itmp );
-	WriteCOMPOOL_IS( SCP_IGI, itmp );
+	if (SimpleGPCSoftware::GetValILOAD( "IGI", ILOADs, itmp ))
+		WriteCOMPOOL_IS( SCP_IGI, itmp );
 
-	SimpleGPCSoftware::GetValILOAD( "RWID", ILOADs, itmp );
-	WriteCOMPOOL_IS( SCP_RWID, itmp );
+	if (SimpleGPCSoftware::GetValILOAD( "RWID", ILOADs, itmp ))
+		WriteCOMPOOL_IS( SCP_RWID, itmp );
 
-	SimpleGPCSoftware::GetValILOAD( "LSID", ILOADs, itmp );
-	WriteCOMPOOL_IS( SCP_LSID, itmp );
+	if (SimpleGPCSoftware::GetValILOAD( "LSID", ILOADs, itmp ))
+		WriteCOMPOOL_IS( SCP_LSID, itmp );
 
-	SimpleGPCSoftware::GetValILOAD( "AL_R", ILOADs, 4, dtmp );
-	WriteCOMPOOL_MS( SCP_AL_R, 1, 1, static_cast<float>(dtmp[0]), 2, 2 );
-	WriteCOMPOOL_MS( SCP_AL_R, 2, 1, static_cast<float>(dtmp[1]), 2, 2 );
-	WriteCOMPOOL_MS( SCP_AL_R, 1, 2, static_cast<float>(dtmp[2]), 2, 2 );
-	WriteCOMPOOL_MS( SCP_AL_R, 2, 2, static_cast<float>(dtmp[3]), 2, 2 );
+	if (SimpleGPCSoftware::GetValILOAD( "AL_R", ILOADs, 4, dtmp ))
+	{
+		WriteCOMPOOL_MS( SCP_AL_R, 1, 1, static_cast<float>(dtmp[0]), 2, 2 );
+		WriteCOMPOOL_MS( SCP_AL_R, 2, 1, static_cast<float>(dtmp[1]), 2, 2 );
+		WriteCOMPOOL_MS( SCP_AL_R, 1, 2, static_cast<float>(dtmp[2]), 2, 2 );
+		WriteCOMPOOL_MS( SCP_AL_R, 2, 2, static_cast<float>(dtmp[3]), 2, 2 );
+	}
 
-	SimpleGPCSoftware::GetValILOAD( "X_K", ILOADs, 4, dtmp );
-	WriteCOMPOOL_MS( SCP_X_K, 1, 1, static_cast<float>(dtmp[0]), 2, 2 );
-	WriteCOMPOOL_MS( SCP_X_K, 2, 1, static_cast<float>(dtmp[1]), 2, 2 );
-	WriteCOMPOOL_MS( SCP_X_K, 1, 2, static_cast<float>(dtmp[2]), 2, 2 );
-	WriteCOMPOOL_MS( SCP_X_K, 2, 2, static_cast<float>(dtmp[3]), 2, 2 );
+	if (SimpleGPCSoftware::GetValILOAD( "X_K", ILOADs, 4, dtmp ))
+	{
+		WriteCOMPOOL_MS( SCP_X_K, 1, 1, static_cast<float>(dtmp[0]), 2, 2 );
+		WriteCOMPOOL_MS( SCP_X_K, 2, 1, static_cast<float>(dtmp[1]), 2, 2 );
+		WriteCOMPOOL_MS( SCP_X_K, 1, 2, static_cast<float>(dtmp[2]), 2, 2 );
+		WriteCOMPOOL_MS( SCP_X_K, 2, 2, static_cast<float>(dtmp[3]), 2, 2 );
+	}
 
-	SimpleGPCSoftware::GetValILOAD( "H_K", ILOADs, 4, dtmp );
-	WriteCOMPOOL_MS( SCP_H_K, 1, 1, static_cast<float>(dtmp[0]), 2, 2 );
-	WriteCOMPOOL_MS( SCP_H_K, 2, 1, static_cast<float>(dtmp[1]), 2, 2 );
-	WriteCOMPOOL_MS( SCP_H_K, 1, 2, static_cast<float>(dtmp[2]), 2, 2 );
-	WriteCOMPOOL_MS( SCP_H_K, 2, 2, static_cast<float>(dtmp[3]), 2, 2 );
+	if (SimpleGPCSoftware::GetValILOAD( "H_K", ILOADs, 4, dtmp ))
+	{
+		WriteCOMPOOL_MS( SCP_H_K, 1, 1, static_cast<float>(dtmp[0]), 2, 2 );
+		WriteCOMPOOL_MS( SCP_H_K, 2, 1, static_cast<float>(dtmp[1]), 2, 2 );
+		WriteCOMPOOL_MS( SCP_H_K, 1, 2, static_cast<float>(dtmp[2]), 2, 2 );
+		WriteCOMPOOL_MS( SCP_H_K, 2, 2, static_cast<float>(dtmp[3]), 2, 2 );
+	}
 
-	SimpleGPCSoftware::GetValILOAD( "X_EXP", ILOADs, 4, dtmp );
-	WriteCOMPOOL_MS( SCP_X_EXP, 1, 1, static_cast<float>(dtmp[0]), 2, 2 );
-	WriteCOMPOOL_MS( SCP_X_EXP, 2, 1, static_cast<float>(dtmp[1]), 2, 2 );
-	WriteCOMPOOL_MS( SCP_X_EXP, 1, 2, static_cast<float>(dtmp[2]), 2, 2 );
-	WriteCOMPOOL_MS( SCP_X_EXP, 2, 2, static_cast<float>(dtmp[3]), 2, 2 );
+	if (SimpleGPCSoftware::GetValILOAD( "X_EXP", ILOADs, 4, dtmp ))
+	{
+		WriteCOMPOOL_MS( SCP_X_EXP, 1, 1, static_cast<float>(dtmp[0]), 2, 2 );
+		WriteCOMPOOL_MS( SCP_X_EXP, 2, 1, static_cast<float>(dtmp[1]), 2, 2 );
+		WriteCOMPOOL_MS( SCP_X_EXP, 1, 2, static_cast<float>(dtmp[2]), 2, 2 );
+		WriteCOMPOOL_MS( SCP_X_EXP, 2, 2, static_cast<float>(dtmp[3]), 2, 2 );
+	}
 
-	SimpleGPCSoftware::GetValILOAD( "H_DECAY", ILOADs, 4, dtmp );
-	WriteCOMPOOL_MS( SCP_H_DECAY, 1, 1, static_cast<float>(dtmp[0]), 2, 2 );
-	WriteCOMPOOL_MS( SCP_H_DECAY, 2, 1, static_cast<float>(dtmp[1]), 2, 2 );
-	WriteCOMPOOL_MS( SCP_H_DECAY, 1, 2, static_cast<float>(dtmp[2]), 2, 2 );
-	WriteCOMPOOL_MS( SCP_H_DECAY, 2, 2, static_cast<float>(dtmp[3]), 2, 2 );
+	if (SimpleGPCSoftware::GetValILOAD( "H_DECAY", ILOADs, 4, dtmp ))
+	{
+		WriteCOMPOOL_MS( SCP_H_DECAY, 1, 1, static_cast<float>(dtmp[0]), 2, 2 );
+		WriteCOMPOOL_MS( SCP_H_DECAY, 2, 1, static_cast<float>(dtmp[1]), 2, 2 );
+		WriteCOMPOOL_MS( SCP_H_DECAY, 1, 2, static_cast<float>(dtmp[2]), 2, 2 );
+		WriteCOMPOOL_MS( SCP_H_DECAY, 2, 2, static_cast<float>(dtmp[3]), 2, 2 );
+	}
 
-	SimpleGPCSoftware::GetValILOAD( "SIGMA", ILOADs, dtmp1 );
-	WriteCOMPOOL_SS( SCP_SIGMA, static_cast<float>(dtmp1) );
+	if (SimpleGPCSoftware::GetValILOAD( "SIGMA", ILOADs, dtmp1 ))
+		WriteCOMPOOL_SS( SCP_SIGMA, static_cast<float>(dtmp1) );
 
-	SimpleGPCSoftware::GetValILOAD( "GAMMA_REF_1", ILOADs, 2, dtmp );
-	WriteCOMPOOL_VS( SCP_GAMMA_REF_1, 1, static_cast<float>(dtmp[0]), 2 );
-	WriteCOMPOOL_VS( SCP_GAMMA_REF_1, 2, static_cast<float>(dtmp[1]), 2 );
+	if (SimpleGPCSoftware::GetValILOAD( "GAMMA_REF_1", ILOADs, 2, dtmp ))
+	{
+		WriteCOMPOOL_VS( SCP_GAMMA_REF_1, 1, static_cast<float>(dtmp[0]), 2 );
+		WriteCOMPOOL_VS( SCP_GAMMA_REF_1, 2, static_cast<float>(dtmp[1]), 2 );
+	}
 
-	SimpleGPCSoftware::GetValILOAD( "GAMMA_REF_2", ILOADs, dtmp1 );
-	WriteCOMPOOL_SS( SCP_GAMMA_REF_2, static_cast<float>(dtmp1) );
+	if (SimpleGPCSoftware::GetValILOAD( "GAMMA_REF_2", ILOADs, dtmp1 ))
+		WriteCOMPOOL_SS( SCP_GAMMA_REF_2, static_cast<float>(dtmp1) );
 
-	SimpleGPCSoftware::GetValILOAD( "X_ZERO", ILOADs, 2, dtmp );
-	WriteCOMPOOL_VS( SCP_X_ZERO, 1, static_cast<float>(dtmp[0]), 2 );
-	WriteCOMPOOL_VS( SCP_X_ZERO, 2, static_cast<float>(dtmp[1]), 2 );
+	if (SimpleGPCSoftware::GetValILOAD( "X_ZERO", ILOADs, 2, dtmp ))
+	{
+		WriteCOMPOOL_VS( SCP_X_ZERO, 1, static_cast<float>(dtmp[0]), 2 );
+		WriteCOMPOOL_VS( SCP_X_ZERO, 2, static_cast<float>(dtmp[1]), 2 );
+	}
 
-	SimpleGPCSoftware::GetValILOAD( "X_AIM", ILOADs, dtmp1 );
-	WriteCOMPOOL_SS( SCP_X_AIM, static_cast<float>(dtmp1) );
+	if (SimpleGPCSoftware::GetValILOAD( "X_AIM", ILOADs, dtmp1 ))
+		WriteCOMPOOL_SS( SCP_X_AIM, static_cast<float>(dtmp1) );
 
-	SimpleGPCSoftware::GetValILOAD( "H_FLARE", ILOADs, dtmp1 );
-	WriteCOMPOOL_SS( SCP_H_FLARE, static_cast<float>(dtmp1) );
+	if (SimpleGPCSoftware::GetValILOAD( "H_FLARE", ILOADs, dtmp1 ))
+		WriteCOMPOOL_SS( SCP_H_FLARE, static_cast<float>(dtmp1) );
 
-	SimpleGPCSoftware::GetValILOAD( "H_CLOOP", ILOADs, dtmp1 );
-	WriteCOMPOOL_SS( SCP_H_CLOOP, static_cast<float>(dtmp1) );
+	if (SimpleGPCSoftware::GetValILOAD( "H_CLOOP", ILOADs, dtmp1 ))
+		WriteCOMPOOL_SS( SCP_H_CLOOP, static_cast<float>(dtmp1) );
 
-	SimpleGPCSoftware::GetValILOAD( "SB_SEL", ILOADs, itmp );
-	WriteCOMPOOL_IS( SCP_SB_SEL, itmp );
+	if (SimpleGPCSoftware::GetValILOAD( "SB_SEL", ILOADs, itmp ))
+		WriteCOMPOOL_IS( SCP_SB_SEL, itmp );
 
-	SimpleGPCSoftware::GetValILOAD( "AEROJET_FCS_PITCH", ILOADs, itmp );
-	WriteCOMPOOL_IS( SCP_AEROJET_FCS_PITCH, itmp );
+	if (SimpleGPCSoftware::GetValILOAD( "AEROJET_FCS_PITCH", ILOADs, itmp ))
+		WriteCOMPOOL_IS( SCP_AEROJET_FCS_PITCH, itmp );
 
-	SimpleGPCSoftware::GetValILOAD( "AEROJET_FCS_ROLL", ILOADs, itmp );
-	WriteCOMPOOL_IS( SCP_AEROJET_FCS_ROLL, itmp );
+	if (SimpleGPCSoftware::GetValILOAD( "AEROJET_FCS_ROLL", ILOADs, itmp ))
+		WriteCOMPOOL_IS( SCP_AEROJET_FCS_ROLL, itmp );
 
-	SimpleGPCSoftware::GetValILOAD( "AEROJET_FCS_SB", ILOADs, itmp );
-	WriteCOMPOOL_IS( SCP_AEROJET_FCS_SB, itmp );
+	if (SimpleGPCSoftware::GetValILOAD( "AEROJET_FCS_SB", ILOADs, itmp ))
+		WriteCOMPOOL_IS( SCP_AEROJET_FCS_SB, itmp );
 
-	SimpleGPCSoftware::GetValILOAD( "AEROJET_FCS_BF", ILOADs, itmp );
-	WriteCOMPOOL_IS( SCP_AEROJET_FCS_BF, itmp );
+	if (SimpleGPCSoftware::GetValILOAD( "AEROJET_FCS_BF", ILOADs, itmp ))
+		WriteCOMPOOL_IS( SCP_AEROJET_FCS_BF, itmp );
 
-	SimpleGPCSoftware::GetValILOAD( "WOWLON", ILOADs, itmp );
-	WriteCOMPOOL_IS( SCP_WOWLON, itmp );
+	if (SimpleGPCSoftware::GetValILOAD( "WOWLON", ILOADs, itmp ))
+		WriteCOMPOOL_IS( SCP_WOWLON, itmp );
 
-	SimpleGPCSoftware::GetValILOAD( "FLATTURN", ILOADs, itmp );
-	WriteCOMPOOL_IS( SCP_FLATTURN, itmp );
+	if (SimpleGPCSoftware::GetValILOAD( "FLATTURN", ILOADs, itmp ))
+		WriteCOMPOOL_IS( SCP_FLATTURN, itmp );
 
-	SimpleGPCSoftware::GetValILOAD( "ROLLOUT", ILOADs, itmp );
-	WriteCOMPOOL_IS( SCP_ROLLOUT, itmp );
+	if (SimpleGPCSoftware::GetValILOAD( "ROLLOUT", ILOADs, itmp ))
+		WriteCOMPOOL_IS( SCP_ROLLOUT, itmp );
 
-	SimpleGPCSoftware::GetValILOAD( "GSENBL", ILOADs, itmp );
-	WriteCOMPOOL_IS( SCP_GSENBL, itmp );
+	if (SimpleGPCSoftware::GetValILOAD( "GSENBL", ILOADs, itmp ))
+		WriteCOMPOOL_IS( SCP_GSENBL, itmp );
 
-	SimpleGPCSoftware::GetValILOAD( "HUD_WOWLON", ILOADs, itmp );
-	WriteCOMPOOL_IS( SCP_HUD_WOWLON, itmp );
+	if (SimpleGPCSoftware::GetValILOAD( "HUD_WOWLON", ILOADs, itmp ))
+		WriteCOMPOOL_IS( SCP_HUD_WOWLON, itmp );
 
-	SimpleGPCSoftware::GetValILOAD( "HUD_ROLLOUT", ILOADs, itmp );
-	WriteCOMPOOL_IS( SCP_HUD_ROLLOUT, itmp );
+	if (SimpleGPCSoftware::GetValILOAD( "HUD_ROLLOUT", ILOADs, itmp ))
+		WriteCOMPOOL_IS( SCP_HUD_ROLLOUT, itmp );
 
-	SimpleGPCSoftware::GetValILOAD( "PMODE", ILOADs, itmp );
-	WriteCOMPOOL_IS( SCP_PMODE, itmp );
+	if (SimpleGPCSoftware::GetValILOAD( "PMODE", ILOADs, itmp ))
+		WriteCOMPOOL_IS( SCP_PMODE, itmp );
 
-	SimpleGPCSoftware::GetValILOAD( "FMODE", ILOADs, itmp );
-	WriteCOMPOOL_IS( SCP_FMODE, itmp );
+	if (SimpleGPCSoftware::GetValILOAD( "FMODE", ILOADs, itmp ))
+		WriteCOMPOOL_IS( SCP_FMODE, itmp );
 
-	SimpleGPCSoftware::GetValILOAD( "IPHASE", ILOADs, itmp );
-	WriteCOMPOOL_IS( SCP_IPHASE, itmp );
+	if (SimpleGPCSoftware::GetValILOAD( "IPHASE", ILOADs, itmp ))
+		WriteCOMPOOL_IS( SCP_IPHASE, itmp );
 
-	SimpleGPCSoftware::GetValILOAD( "TG_END", ILOADs, itmp );
-	WriteCOMPOOL_IS( SCP_TG_END, itmp );
+	if (SimpleGPCSoftware::GetValILOAD( "TG_END", ILOADs, itmp ))
+		WriteCOMPOOL_IS( SCP_TG_END, itmp );
 
-	SimpleGPCSoftware::GetValILOAD( "WT_GS1", ILOADs, dtmp1 );
-	WriteCOMPOOL_SS( SCP_WT_GS1, static_cast<float>(dtmp1) );
+	if (SimpleGPCSoftware::GetValILOAD( "WT_GS1", ILOADs, dtmp1 ))
+		WriteCOMPOOL_SS( SCP_WT_GS1, static_cast<float>(dtmp1) );
 
-	SimpleGPCSoftware::GetValILOAD( "RF0", ILOADs, dtmp1 );
-	WriteCOMPOOL_SS( SCP_RF0, static_cast<float>(dtmp1) );
+	if (SimpleGPCSoftware::GetValILOAD( "RF0", ILOADs, dtmp1 ))
+		WriteCOMPOOL_SS( SCP_RF0, static_cast<float>(dtmp1) );
 
-	SimpleGPCSoftware::GetValILOAD( "R1", ILOADs, dtmp1 );
-	WriteCOMPOOL_SS( SCP_R1, static_cast<float>(dtmp1) );
+	if (SimpleGPCSoftware::GetValILOAD( "R1", ILOADs, dtmp1 ))
+		WriteCOMPOOL_SS( SCP_R1, static_cast<float>(dtmp1) );
 
-	SimpleGPCSoftware::GetValILOAD( "R2", ILOADs, dtmp1 );
-	WriteCOMPOOL_SS( SCP_R2, static_cast<float>(dtmp1) );
+	if (SimpleGPCSoftware::GetValILOAD( "R2", ILOADs, dtmp1 ))
+		WriteCOMPOOL_SS( SCP_R2, static_cast<float>(dtmp1) );
 
-	SimpleGPCSoftware::GetValILOAD( "PSHARS", ILOADs, dtmp1 );
-	WriteCOMPOOL_SS( SCP_PSHARS, static_cast<float>(dtmp1) );
+	if (SimpleGPCSoftware::GetValILOAD( "PSHARS", ILOADs, dtmp1 ))
+		WriteCOMPOOL_SS( SCP_PSHARS, static_cast<float>(dtmp1) );
 
-	SimpleGPCSoftware::GetValILOAD( "RMOH", ILOADs, dtmp1 );
-	WriteCOMPOOL_SS( SCP_RMOH, static_cast<float>(dtmp1) );
+	if (SimpleGPCSoftware::GetValILOAD( "RMOH", ILOADs, dtmp1 ))
+		WriteCOMPOOL_SS( SCP_RMOH, static_cast<float>(dtmp1) );
 
-	SimpleGPCSoftware::GetValILOAD( "HUDMAXDECEL", ILOADs, dtmp1 );
-	WriteCOMPOOL_SS( SCP_HUDMAXDECEL, static_cast<float>(dtmp1) );
+	if (SimpleGPCSoftware::GetValILOAD( "HUDMAXDECEL", ILOADs, dtmp1 ))
+		WriteCOMPOOL_SS( SCP_HUDMAXDECEL, static_cast<float>(dtmp1) );
 
-	SimpleGPCSoftware::GetValILOAD( "RWTOGO", ILOADs, dtmp1 );
-	WriteCOMPOOL_SS( SCP_RWTOGO, static_cast<float>(dtmp1) );
+	if (SimpleGPCSoftware::GetValILOAD( "RWTOGO", ILOADs, dtmp1 ))
+		WriteCOMPOOL_SS( SCP_RWTOGO, static_cast<float>(dtmp1) );
 
-	SimpleGPCSoftware::GetValILOAD( "WRAP", ILOADs, itmp );
-	WriteCOMPOOL_IS( SCP_WRAP, itmp );
+	if (SimpleGPCSoftware::GetValILOAD( "WRAP", ILOADs, itmp ))
+		WriteCOMPOOL_IS( SCP_WRAP, itmp );
 	return;
 }
 

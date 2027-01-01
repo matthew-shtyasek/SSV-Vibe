@@ -35,6 +35,7 @@ Date         Developer
 #include "BfsRules.h"
 #include "GPCHardware.h"
 #include "../DisplayPower.h"
+#include "../eps/PowerSystem.h"
 #include "../Atlantis.h"
 #include "../AtlantisSubsystemDirector.h"
 #include "../vc/MDU.h"
@@ -75,22 +76,7 @@ namespace dps {
 		pGPC5 = dynamic_cast<SimpleGPCSystem*>(STS()->SubsystemDirector()->GetSubsystemByName( "SimpleGPC5" ));
 		pGPHW = dynamic_cast<GPCHardware*>(STS()->SubsystemDirector()->GetSubsystemByName( "GPCHardware" ));
 
-		pIO_Control = dynamic_cast<IO_Control*> (pGPC1->FindSoftware( "IO_Control" ));
-		assert( (pIO_Control != NULL) && "IDP::Realize.pIO_Control" );
-		pSSME_Operations = dynamic_cast<SSME_Operations*> (pGPC1->FindSoftware( "SSME_Operations" ));
-		assert( (pSSME_Operations != NULL) && "IDP::Realize.pSSME_Operations" );
-		pAscentDAP = dynamic_cast<AscentDAP*> (pGPC1->FindSoftware( "AscentDAP" ));
-		assert( (pAscentDAP != NULL) && "IDP::Realize.pAscentDAP" );
-		pAerojetDAP = dynamic_cast<AerojetDAP*> (pGPC1->FindSoftware( "AerojetDAP" ));
-		assert( (pAerojetDAP != NULL) && "IDP::Realize.pAerojetDAP" );
-		pLanding_SOP = dynamic_cast<Landing_SOP*> (pGPC1->FindSoftware( "Landing_SOP" ));
-		assert( (pLanding_SOP != NULL) && "IDP::Realize.pLanding_SOP" );
-		pOMSBurnSoftware = dynamic_cast<OMSBurnSoftware*> (pGPC1->FindSoftware( "OMSBurnSoftware" ));
-		assert( (pOMSBurnSoftware != NULL) && "IDP::Realize.pOMSBurnSoftware" );
-		pUniversalPointing = dynamic_cast<UniversalPointing*> (pGPC1->FindSoftware( "UniversalPointing" ));
-		assert( (pUniversalPointing != NULL) && "IDP::Realize.pUniversalPointing" );
-		pDedicatedDisplay_SOP = dynamic_cast<DedicatedDisplay_SOP*> (pGPC1->FindSoftware( "DedicatedDisplay_SOP" ));
-		assert( (pDedicatedDisplay_SOP != NULL) && "IDP::Realize.pDedicatedDisplay_SOP" );
+		RefreshGncSoftwareBindings();
 		pADC1 = dynamic_cast<ADC*>(director->GetSubsystemByName( (usIDPID <= 2) ? "ADC1A" : "ADC1B" ));
 		assert( (pADC1 != NULL) && "IDP::Realize.pADC1" );
 		pADC2 = dynamic_cast<ADC*>(director->GetSubsystemByName( (usIDPID <= 2) ? "ADC2A" : "ADC2B" ));
@@ -108,7 +94,26 @@ namespace dps {
 		MajorFuncGNC.Connect( pBundle, usIDPID + 7 );
 		KeybSelectA.Connect( pBundle, 12 );// not used by IDP4
 		KeybSelectB.Connect( pBundle, 13 );// not used by IDP4
-		return;
+	}
+
+	void IDP::RefreshGncSoftwareBindings()
+	{
+		pIO_Control = dynamic_cast<IO_Control*> (pGPC1->FindSoftware( "IO_Control" ));
+		assert( (pIO_Control != NULL) && "IDP::Realize.pIO_Control" );
+		pSSME_Operations = dynamic_cast<SSME_Operations*> (pGPC1->FindSoftware( "SSME_Operations" ));
+		assert( (pSSME_Operations != NULL) && "IDP::Realize.pSSME_Operations" );
+		pAscentDAP = dynamic_cast<AscentDAP*> (pGPC1->FindSoftware( "AscentDAP" ));
+		assert( (pAscentDAP != NULL) && "IDP::Realize.pAscentDAP" );
+		pAerojetDAP = dynamic_cast<AerojetDAP*> (pGPC1->FindSoftware( "AerojetDAP" ));
+		assert( (pAerojetDAP != NULL) && "IDP::Realize.pAerojetDAP" );
+		pLanding_SOP = dynamic_cast<Landing_SOP*> (pGPC1->FindSoftware( "Landing_SOP" ));
+		assert( (pLanding_SOP != NULL) && "IDP::Realize.pLanding_SOP" );
+		pOMSBurnSoftware = dynamic_cast<OMSBurnSoftware*> (pGPC1->FindSoftware( "OMSBurnSoftware" ));
+		assert( (pOMSBurnSoftware != NULL) && "IDP::Realize.pOMSBurnSoftware" );
+		pUniversalPointing = dynamic_cast<UniversalPointing*> (pGPC1->FindSoftware( "UniversalPointing" ));
+		assert( (pUniversalPointing != NULL) && "IDP::Realize.pUniversalPointing" );
+		pDedicatedDisplay_SOP = dynamic_cast<DedicatedDisplay_SOP*> (pGPC1->FindSoftware( "DedicatedDisplay_SOP" ));
+		assert( (pDedicatedDisplay_SOP != NULL) && "IDP::Realize.pDedicatedDisplay_SOP" );
 	}
 
 	unsigned short IDP::GetIDPID() const {
@@ -117,7 +122,8 @@ namespace dps {
 
 	bool IDP::IsPowered( void ) const
 	{
-		return Power.IsSet() && !mainLost.IsSet();
+		const eps::PowerSystem* eps = STS()->GetPowerSystem();
+		return Power.IsSet() && !mainLost.IsSet() && ((eps == NULL) || eps->IdpBranchAvailable( usIDPID - 1 ));
 	}
 
 	void IDP::OnPreStep( double simt, double simdt, double mjd )

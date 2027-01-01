@@ -51,6 +51,7 @@ Date         Developer
 #include "GNCUtilities.h"
 #include "StateVectorSoftware.h"
 #include "AscentTrajPlot.h"
+#include "../../../../SRB/SRB.h"
 #include <algorithm>
 #include <cmath>
 
@@ -832,7 +833,10 @@ AscentDAP::AscentDAP(SimpleGPCSystem* _gpc)
 	pegConverged = false;
 
 	TgtSpd = 0.0;
+	inertialVelocity = 0.0;
+	thrustAcceleration = 0.0;
 	timeRemaining = 0.0;
+	pegPredictionMET = -1.0;
 	tSRBSep = 0.0;
 	CmdPDot = 0.0;
 	target_pitch = 0.0;
@@ -1121,6 +1125,21 @@ void AscentDAP::OnPreStep( double simt, double simdt, double mjd )
 	return;
 }
 
+void AscentDAP::AdoptStagingForBfsSync( const AscentDAP& source )
+{
+	// This acquisition-time transfer contains only the staging epoch and original mission target
+	// plane. It does not import any PEG solution, throttle history or flight control command.
+	if (!GetGPC()->IsBFS()) return;
+	const double met = STS()->GetMET();
+	if (source.tSRBSep > 0.0 && source.tSRBSep <= met) tSRBSep = source.tSRBSep;
+	if (hEarth == NULL || GetMajorMode() != 103)
+	{
+		const VECTOR3 plane = source.guid.GetIYVector();
+		if (std::isfinite( length( plane ) ) && length( plane ) > 0.9)
+			restoredAscentPlane = plane;
+	}
+}
+
 bool AscentDAP::OnMajorModeChange(unsigned int newMajorMode)
 {
 	if ((newMajorMode == 101) || (newMajorMode == 102) || (newMajorMode == 103) || (newMajorMode == 104))
@@ -1133,8 +1152,18 @@ bool AscentDAP::OnMajorModeChange(unsigned int newMajorMode)
 		else if (newMajorMode == 103)
 		{
 			// Scenario entry or a late BFS start can enter second stage directly.
-			if (hEarth == NULL || GetMajorMode() != 102) InitializeAutopilot();
-			tSRBSep = STS()->GetMET();
+			const bool fromFirstStage = GetMajorMode() == 102 && hEarth != NULL;
+			if (!fromFirstStage)
+			{
+				InitializeAutopilot();
+				finecount = restoreFineCount;
+				if (restoredFineThrottle > 0) WriteCOMPOOL_IS( SCP_K_CMD, restoredFineThrottle );
+			}
+			// A saved MM103 scenario carries the actual staging epoch, including a completed OMS assist.
+			const double metNow = STS()->GetMET();
+			if (fromFirstStage || tSRBSep <= 0.0 || tSRBSep > metNow) tSRBSep = metNow;
+			restoreFineCount = false;
+			restoredFineThrottle = 0;
 		}
 		else if (newMajorMode == 104) STS()->LogRCSCommand( "ASCENT_SERC_LATCHED", 6, lastLoggedSERCCommand );
 		return true;
@@ -1153,8 +1182,24 @@ bool AscentDAP::OnParseLine(const char* keyword, const char* value)
 	if (!_strnicmp( keyword, "TSRB", 4 ))
 	{
 		double v = 0.0;
-		if (sscanf_s( value, "%lf", &v ) != 1) return false;
+		if (!value || sscanf_s( value, "%lf", &v ) != 1 || !std::isfinite( v ) || v < 0.0) return false;
 		tSRBSep = v;
+		return true;
+	}
+	if (!_stricmp( keyword, "ASCENT_PLANE" ))
+	{
+		VECTOR3 plane;
+		if (!value || sscanf_s( value, "%lf %lf %lf", &plane.x, &plane.y, &plane.z ) != 3 ||
+			!std::isfinite( length( plane ) ) || length( plane ) < 0.9 || length( plane ) > 1.1) return false;
+		restoredAscentPlane = plane;
+		return true;
+	}
+	if (!_stricmp( keyword, "ASCENT_FINE" ))
+	{
+		int flag, throttle;
+		if (!value || sscanf_s( value, "%d %d", &flag, &throttle ) != 2 || flag < 0 || flag > 1 || throttle < 0 || throttle > 109) return false;
+		restoreFineCount = flag != 0;
+		restoredFineThrottle = static_cast<unsigned short>( throttle );
 		return true;
 	}
 	return false;
@@ -1164,6 +1209,18 @@ void AscentDAP::OnSaveState(FILEHANDLE scn) const
 {
 	oapiWriteScenario_string( scn, "FCS", AutoFCS ? "AUTO" : "CSS" );
 	oapiWriteScenario_float( scn, "TSRB", static_cast<float>( tSRBSep ) );
+	const VECTOR3 plane = guid.GetIYVector();
+	char value[128];
+	if (length( plane ) > 0.9 && std::isfinite( length( plane ) ))
+	{
+		sprintf_s( value, sizeof( value ), "%.17g %.17g %.17g", plane.x, plane.y, plane.z );
+		oapiWriteScenario_string( scn, "ASCENT_PLANE", value );
+	}
+	if (GetMajorMode() == 103)
+	{
+		sprintf_s( value, sizeof( value ), "%d %u", finecount ? 1 : 0, static_cast<unsigned int>( ReadCOMPOOL_IS( SCP_K_CMD ) ) );
+		oapiWriteScenario_string( scn, "ASCENT_FINE", value );
+	}
 	return;
 }
 
@@ -1214,6 +1271,7 @@ void AscentDAP::InitializeAutopilot()
 	finecount = false;
 	pegConverged = false;
 	timeRemaining = 0.0;
+	pegPredictionMET = -1.0;
 	VECTOR3 IYD;
 	double TgtAlt, TgtInc, TgtFPA, VDMAG, EarthRadius, NODE_SLOPE, T_GMTLO_REF;
 	bool EF_PLANE_SW;
@@ -1260,7 +1318,14 @@ void AscentDAP::InitializeAutopilot()
 	PRED_GMT_LO = ReadClock() - STS()->GetMET();
 
 	// Is an IY vector available from the mission data?
-	if (length(IYD) != 0.0)
+	if (length( restoredAscentPlane ) > 0.9)
+	{
+		// Reuse the insertion plane computed at liftoff. Recomputing from a mid-flight latitude
+		// and longitude would silently move the target plane for missions without an IY I-load.
+		IY_M50 = restoredAscentPlane;
+		restoredAscentPlane = _V( 0.0, 0.0, 0.0 );
+	}
+	else if (length(IYD) != 0.0)
 	{
 		// Yes
 		// Is it Earth-fixed?
@@ -1528,8 +1593,8 @@ void AscentDAP::SecondStageRateCommand()
 			while (hdgErr > PI) hdgErr -= PI2;
 			while (hdgErr < -PI) hdgErr += PI2;
 			degReqdRatesGuidance.data[PITCH] = range( -5.0, EGFiniteD( CmdPDot, 0.0 ), 5.0 );
-			degReqdRatesGuidance.data[YAW] = range(-2.5, 0.5*(DEG*hdgErr - (sign( cos( degBank ) ) * ThrAngleY)), 2.5);
-			// applied the "- (sign( cos( degBank ) ) * ThrAngleY)" factor to correct for "sideways" thrust (ME-2 or 3 out/low thrust)
+			degReqdRatesGuidance.data[YAW] = range(-2.5, 0.5*(DEG*hdgErr - (sign( cos( degBank * RAD ) ) * ThrAngleY)), 2.5);
+			// applied the bank-dependent ThrAngleY factor to correct for sideways thrust (ME-2 or 3 out/low thrust)
 
 			// roll target
 			VECTOR3 ECEF_vel = GetVelocity_ECEF( STS(), hEarth );
@@ -1570,7 +1635,7 @@ void AscentDAP::FirstStageThrottle( double dt )
 				break;
 		}
 
-		if (MEFail[i] != fail)
+		if (!MEFail[i] && fail)
 		{
 			MEFail[i] = true;
 			NSSME--;
@@ -1631,7 +1696,7 @@ void AscentDAP::SecondStageThrottle( double dt )
 				break;
 		}
 
-		if (MEFail[i] != fail)
+		if (!MEFail[i] && fail)
 		{
 			MEFail[i] = true;
 			NSSME--;
@@ -1644,7 +1709,8 @@ void AscentDAP::SecondStageThrottle( double dt )
 
 			glimiting = false;// reset g-limiting
 			dt_thrt_glim = -2;// HACK delay g-limiting action by 2sec (if it re-triggers) to account for failed engine tailoff thrust
-			WriteCOMPOOL_IS( SCP_K_CMD, ReadCOMPOOL_IS( SCP_KMAX ) );// throttle to mission power level
+			// Fine count continues after a failure (including rediscovery of a saved engine-out condition).
+			WriteCOMPOOL_IS( SCP_K_CMD, finecount ? K_CO_MAX : ReadCOMPOOL_IS( SCP_KMAX ) );
 
 			// update MECO targets
 			if (NSSME > 0) TgtSpd = STS()->GetMissionData()->GetMECOVel() - (SSMETailoffDV[NSSME - 1] / MPS2FPS);
@@ -1663,7 +1729,7 @@ void AscentDAP::SecondStageThrottle( double dt )
 	if (finecount)
 	{
 		// MPS Guidance Cutoff Task: cutoff decision is made on inertial velocity vs TgtSpd below.
-		// Do not overwrite PEG timeRemaining here (it drives PEG_STOP_TIME and TGO/TMECO displays).
+		// Keep the last PEG estimate intact; the fine-count display is derived separately from current VGO.
 
 		// check for MECO
 		if (std::isfinite( inertialVelocity ) && std::isfinite( TgtSpd ) && (inertialVelocity >= TgtSpd) && (pSBTC_SOP->GetManThrottle() == false))
@@ -1694,8 +1760,7 @@ void AscentDAP::SecondStageThrottle( double dt )
 		}
 	}
 
-	// Fresh kinematic time-to-cutoff estimate every frame for the finecount window only (keep member timeRemaining strictly PEG TGO so
-	// SecondStageRateCommand's PEG_STOP_TIME gate and TGO/TMECO displays never flicker between PEG and kinematic estimates).
+	// Fresh kinematic time-to-cutoff estimate every frame for fine-count initiation.
 	double kinematicTgo = 1.0e9;
 	if (std::isfinite( inertialVelocity ) && std::isfinite( TgtSpd ) && std::isfinite( thrustAcceleration ) && (thrustAcceleration > 0.01))
 	{
@@ -1721,6 +1786,13 @@ void AscentDAP::SecondStageThrottle( double dt )
 void AscentDAP::MajorCycle()
 {
 	VECTOR3 pos, vel, U_STEER;
+	// An SSME shutdown is irreversible during ascent. With none available there is no PEG thrust phase.
+	if (NSSME <= 0 || !(STS()->GetMass() > 0.0))
+	{
+		pegConverged = false;
+		pegPredictionMET = -1.0;
+		return;
+	}
 
 	PFG_INP_TSK();
 
@@ -1740,7 +1812,11 @@ void AscentDAP::MajorCycle()
 	guid.Cycle(pos, vel, ReadClock(), ReadCOMPOOL_IS(SCP_K_CMD), NSSME, nOmsAssist, STS()->GetMass(), DVS, U_STEER);
 	pegConverged = guid.IsConverged();
 	const double tgoPeg = guid.GetTimeRemaining();
-	if (std::isfinite( tgoPeg )) timeRemaining = tgoPeg;
+	if (std::isfinite( tgoPeg ) && tgoPeg >= 0.0)
+	{
+		timeRemaining = tgoPeg;
+		pegPredictionMET = GetGPC()->IsBFS() ? GetGPC()->BfsClockSeconds() : metNow;
+	}
 	// Record convergence for diagnostics. A historically complete pre-convergence hold requires validated mission tracking;
 	// retain the existing SSV steering behavior here rather than freezing flight on the synthetic unconverged model.
 
@@ -1915,9 +1991,31 @@ double AscentDAP::GetThrustAcceleration( void ) const
 	return thrustAcceleration;
 }
 
+bool AscentDAP::HasTimeRemainingEstimate( void ) const
+{
+	if (GetMajorMode() != 103 || ReadCOMPOOL_IS( SCP_MECO_CMD ) != 0) return false;
+	if (finecount)
+		return std::isfinite( inertialVelocity ) && std::isfinite( TgtSpd ) &&
+			std::isfinite( thrustAcceleration ) && thrustAcceleration > 0.01;
+	return pegPredictionMET >= 0.0 && std::isfinite( timeRemaining ) && timeRemaining >= 0.0;
+}
+
 double AscentDAP::GetTimeRemaining( void ) const
 {
-	return timeRemaining;
+	if (!HasTimeRemainingEstimate()) return 0.0;
+	// Flight Procedures Handbook JSC-10559 2.2.2: fine count releases the flight-path
+	// angle constraint and subsequently determines TGO from velocity remaining to cutoff.
+	if (finecount)
+	{
+		return max( 0.0, (TgtSpd - inertialVelocity) / thrustAcceleration );
+	}
+	// Between major cycles preserve the predicted absolute cutoff time.
+	if (pegPredictionMET >= 0.0)
+	{
+		const double metNow = GetGPC()->IsBFS() ? GetGPC()->BfsClockSeconds() : STS()->GetMET();
+		return max( 0.0, timeRemaining - max( 0.0, metNow - pegPredictionMET ) );
+	}
+	return 0.0;
 }
 
 double AscentDAP::GetCrossTrack(void) const
@@ -1946,19 +2044,23 @@ namespace ascentplot
 {
 	namespace
 	{
-		// RSRM motor tables from SRB/SRB.h:119-133 (Flight Motor Set 360L001 static test data, RSRM_MAX_PROPELLANT_MASS from ATK SRB fundamentals)
-		constexpr double RSRM_PROP_KG = 501673.161;
-		constexpr double RSRM_DRY_KG = 87603.65;
-		constexpr double RSRM_THRUST_N = 14679131.3;
-		constexpr double K_SEQ[30] = {-0.001, 0.0, 5.0, 10.0, 15.0, 20.0, 21.0, 25.0, 30.0, 35.0,
-			40.0, 45.0, 50.0, 55.0, 60.0, 65.0, 70.0, 75.0, 80.0, 85.0,
-			90.0, 95.0, 100.0, 105.0, 110.0, 115.0, 120.0, 125.0, 130.0, 160.0};
-		constexpr double K_THRUST_FRAC[30] = {0.000, 0.95, 0.97, 0.99, 1.0, 1.0, 1.0, 0.93, 0.87, 0.82,
-			0.78, 0.74, 0.7, 0.72, 0.73, 0.75, 0.76, 0.77, 0.74, 0.7,
-			0.65, 0.62, 0.58, 0.53, 0.46, 0.18, 0.05, 0.01, 0.003, 0.0};
-		constexpr double K_PROP_REM[30] = {1.0, 1.0, 0.94525, 0.8905, 0.83575, 0.781, 0.771, 0.731, 0.681, 0.631,
-			0.581, 0.539, 0.497, 0.455, 0.413, 0.36975, 0.3265, 0.28325, 0.24, 0.202,
-			0.164, 0.126, 0.088, 0.058, 0.028, 0.012, 0.001, 0.0004, 0.0001, 0.0};
+		struct MotorData
+		{
+			double propKg, dryKg, thrustN, ispVac, ispSL;
+			int count;
+			const double *time, *thrust, *prop, *pc;
+		};
+
+		MotorData GetMotorData( MotorType motor )
+		{
+			switch (motor)
+			{
+				case MotorType::SPM: return {SPM_MAX_PROPELLANT_MASS, SPM_SRB_EMPTY_MASS, SPM_THRUST, SPM_ISP0, SPM_ISP1, SPM_nt, SPM_Seq, SPM_Thrust, SPM_Prop, SPM_Pc};
+				case MotorType::HPM: return {HPM_MAX_PROPELLANT_MASS, HPM_SRB_EMPTY_MASS, HPM_THRUST, HPM_ISP0, HPM_ISP1, HPM_nt, HPM_Seq, HPM_Thrust, HPM_Prop, HPM_Pc};
+				case MotorType::FWC: return {FWC_MAX_PROPELLANT_MASS, FWC_SRB_EMPTY_MASS, FWC_THRUST, FWC_ISP0, FWC_ISP1, FWC_nt, FWC_Seq, FWC_Thrust, FWC_Prop, FWC_Pc};
+				default: return {RSRM_MAX_PROPELLANT_MASS, RSRM_SRB_EMPTY_MASS, RSRM_THRUST, RSRM_ISP0, RSRM_ISP1, RSRM_nt, RSRM_Seq, RSRM_Thrust, RSRM_Prop, RSRM_Pc};
+			}
+		}
 
 		double Interp( const double* xs, const double* ys, int n, double x )
 		{
@@ -1970,15 +2072,31 @@ namespace ascentplot
 		}
 	}
 
+	double ReferenceSrbSeparationTime( const RefParams& p )
+	{
+		const auto m = GetMotorData( p.motor );
+		double cue = p.srbBackupCueSeconds;
+		// SRBSepSequence uses the falling chamber pressure cue (50 psi), with a time backup.
+		for (int i = 1; i < m.count; i++)
+		{
+			if (m.pc[i - 1] >= 50.0 && m.pc[i] < 50.0)
+			{
+				const double crossing = m.time[i - 1] + (m.time[i] - m.time[i - 1]) * (m.pc[i - 1] - 50.0) / (m.pc[i - 1] - m.pc[i]);
+				cue = (std::min)( cue, crossing );
+				break;
+			}
+		}
+		return cue + p.srbCommandDelaySeconds;
+	}
+
 		/**
 	 * Offline nominal reference ascent profile for a specific mission target (MECO altitude, velocity, FPA and inclination).
-	 * Computed ONLY from fixed nominal initial conditions and SSV propulsion models (RSRM tables + SSME model constants):
-	 * - stage 1: 3D point-mass integration with RSRM thrust/propellant curves, air drag and the SSV stage-1 pitch table with
+	 * Computed ONLY from fixed nominal initial conditions and SSV propulsion models (configured SRM tables + SSME model constants):
+	 * - stage 1: 3D point-mass integration with SRM thrust/propellant curves, mission throttle/separation I-loads, air drag and the SSV stage-1 pitch table with
 	 *   linear end extrapolation (same as SSV listerp) and a bounded pitch rate;
-	 * - stage 2: smooth closed-loop altitude/PD pitch guidance along the target orbit plane to the mission MECO velocity target,
+	 * - stage 2: smooth closed-loop altitude/PD pitch guidance along the target orbit plane to the mission MECO velocity target, with g limiting,
 	 *   with an outer secant refinement of a single smooth initial pitch-bias parameter so the cutoff point meets targetAlt.
-	 * The resulting reference is smooth and monotone (strictly increasing horizontal and air velocity, non-decreasing altitude,
-	 * no loops or PEG non-convergence sawtooth). The actual vehicle state is never read.
+	 * This is an approximate planning profile rather than the historical mission's I-loaded trajectory. The actual vehicle state is never read.
 	 */
 	std::vector<RefSample> BuildAscentReferenceProfile( const RefParams& p )
 	{
@@ -1990,6 +2108,8 @@ namespace ascentplot
 		const double fpaDeg = p.targetFpaRad * rad2deg;
 		const double inc = p.targetIncRad;
 		const double vHTgt = p.targetVelMps * cos( p.targetFpaRad );
+		const auto motor = GetMotorData( p.motor );
+		const double nominalSepTime = ReferenceSrbSeparationTime( p );
 
 		auto dot3 = []( const VECTOR3& a, const VECTOR3& b ) { return dotp( a, b ); };
 		auto vhMag = [&]( const VECTOR3& v, const VECTOR3& up )
@@ -2021,18 +2141,25 @@ namespace ascentplot
 		auto runPass = [&]( double targetAlt, double pitchBias, std::vector<RefSample>& out, double& tSepOut )
 		{
 			out.clear();
-			const double lat0 = 28.6086 / rad2deg;// KSC; dogleg is a steering history, not a fictitious launch-site latitude shift
-			const double azSin = std::clamp( cos( inc ) / cos( lat0 ), -1.0, 1.0 );
-			const double azN = asin( azSin );
+			const double lat0 = p.launchLatitudeDeg / rad2deg;
+			// Same nominal Earth-relative launch-heading calculation as ascent guidance.
+			double azN = PI05;
+			if (fabs( cos( inc ) ) <= fabs( cos( lat0 ) ))
+			{
+				const double azInertial = asin( cos( inc ) / cos( lat0 ) );
+				const double vHorizontal = (p.targetVelMps - 90.0 / mps2fps) * cos( p.targetFpaRad );
+				azN = atan2( vHorizontal * sin( azInertial ) - 464.581 * cos( lat0 ), vHorizontal * cos( azInertial ) );
+				if (inc * rad2deg > 65.0) azN = PI - azN;
+			}
 			const VECTOR3 zAxis = _V( 0.0, 0.0, 1.0 );
 			VECTOR3 R = _V( earthR * cos( lat0 ), 0.0, earthR * sin( lat0 ) );
 			const VECTOR3 vRot0 = crossp( _V( 0.0, 0.0, omegaE ), R );
 			VECTOR3 V = vRot0;
-			double M = 2.05e6;
+			double M = 2.05e6 + 2.0 * (motor.propKg + motor.dryKg - RSRM_MAX_PROPELLANT_MASS - RSRM_SRB_EMPTY_MASS);
 			const double ftSsme100N = 2090664.159;
 			const double vexSsme = 453.0 * 9.80665;
-			const double fSsmeTotal = 1.04 * 3.0 * ftSsme100N;
-			const double mdotSsme = fSsmeTotal / vexSsme;
+			double throttle = 100.0;
+			size_t throttleStep = 0;
 
 			double t = 0.0;
 			double sampleClock = 0.0;
@@ -2055,12 +2182,12 @@ namespace ascentplot
 			double th = 90.0;
 			pushSample( th );
 
-			// ---- Stage 1: liftoff to SRB propellant depletion ----
-			while (t < 160.0)
+			// ---- Stage 1: liftoff to SRB separation command ----
+			while (t < nominalSepTime - 1.0e-8)
 			{
-				const double p0 = Interp( K_SEQ, K_PROP_REM, 30, t );
-				const double p1 = Interp( K_SEQ, K_PROP_REM, 30, t + dt );
-				if (p0 <= 0.004) break;
+				const double step = (std::min)( dt, nominalSepTime - t );
+				const double p0 = Interp( motor.time, motor.prop, motor.count, t );
+				const double p1 = Interp( motor.time, motor.prop, motor.count, t + step );
 				const double rMag = length( R );
 				const VECTOR3 up = R / rMag;
 				const VECTOR3 east = unit( crossp( zAxis, up ) );
@@ -2069,25 +2196,35 @@ namespace ascentplot
 
 				const VECTOR3 vRel = V - crossp( _V( 0.0, 0.0, omegaE ), R );
 				const double vRelMag = length( vRel );
+				while (throttleStep < 4 && vRelMag * mps2fps >= p.throttleVelFps[throttleStep])
+				{
+					throttle = p.throttlePercent[throttleStep];
+					throttleStep++;
+				}
+				const double fSsmeVac = (throttle * 0.01) * 3.0 * ftSsme100N;
+				const double mdotSsme = fSsmeVac / vexSsme;
 				const double pitchTab = listerpExtrap( dps::DEFAULT_STAGE1_GUIDANCE_TABLE_VEL, dps::DEFAULT_STAGE1_GUIDANCE_TABLE_PITCH,
 					static_cast<int>( dps::STAGE1_GUIDANCE_TABLE_SIZE ), vRelMag );
 				const double thTgt = (vRelMag <= dps::DEFAULT_STAGE1_GUIDANCE_TABLE_VEL[1]) ? 90.0 : (std::min)( pitchTab, 85.0 );
-				const double lim = 1.0 * dt;
+				const double lim = 1.0 * step;
 				th += std::clamp( thTgt - th, -lim, lim );
 				const double thRad = th / rad2deg;
 				const VECTOR3 uDir = unit( (up * sin( thRad )) + (uAz * cos( thRad )) );
 
-				const double thrSrb = 2.0 * RSRM_THRUST_N * Interp( K_SEQ, K_THRUST_FRAC, 30, t );
-				const double mdotSrb = 2.0 * RSRM_PROP_KG * (std::max)( 0.0, p0 - p1 ) / dt;
 				const double h = rMag - earthR;
+				// Orbiter scales thrust with ambient pressure via the vacuum/sea-level Isp ratio.
+				const double pressureRatio = rhoAtm( h ) / 1.225;
+				const double fSsmeTotal = fSsmeVac * (1.0 - (1.0 - 363.0 / 453.0) * pressureRatio);
+				const double thrSrb = 2.0 * motor.thrustN * Interp( motor.time, motor.thrust, motor.count, t ) * (1.0 - (1.0 - motor.ispSL / motor.ispVac) * pressureRatio);
+				const double mdotSrb = 2.0 * motor.propKg * (std::max)( 0.0, p0 - p1 ) / step;
 				const double drag = 0.5 * rhoAtm( h ) * vRelMag * vRelMag * cdStack( vRelMag / soundAtm( h ) ) * 95.0;
 				const VECTOR3 dDir = (vRelMag > 1.0) ? (vRel / (-vRelMag)) : _V( 0.0, 0.0, 0.0 );
 				const VECTOR3 a = (uDir * ((thrSrb + fSsmeTotal) / M)) - (up * (mu / (rMag * rMag))) + (dDir * (drag / M));
-				V = V + a * dt;
-				R = R + V * dt;
-				M -= (mdotSrb + mdotSsme) * dt;
-				t += dt;
-				sampleClock += dt;
+				V = V + a * step;
+				R = R + V * step;
+				M -= (mdotSrb + mdotSsme) * step;
+				t += step;
+				sampleClock += step;
 				if (sampleClock >= 4.0 - 1.0e-6)
 				{
 					sampleClock -= 4.0;
@@ -2097,7 +2234,7 @@ namespace ascentplot
 
 			tSepOut = t;
 			const double vhSep = vhMag( V, unit( R ) );
-			M -= 2.0 * RSRM_DRY_KG;
+			M -= 2.0 * (motor.dryKg + motor.propKg * Interp( motor.time, motor.prop, motor.count, t ));
 			const VECTOR3 up0 = unit( R );
 			const VECTOR3 east0 = unit( crossp( zAxis, up0 ) );
 			const VECTOR3 north0 = crossp( up0, east0 );
@@ -2135,10 +2272,15 @@ namespace ascentplot
 					const VECTOR3 uT = unit( uHc );
 					const double thR = th / rad2deg;
 					const VECTOR3 uDir = unit( (upNow * sin( thR )) + (uT * cos( thR )) );
-					const VECTOR3 aTot = (uDir * (fSsmeTotal / M)) - (upNow * (mu / (rNow * rNow)));
+					const double fOms = (t >= tSepOut + 10.0 && t < tSepOut + 10.0 + p.omsAssistSeconds) ? 2.0 * 6087.0 * LBF : 0.0;
+					const double gLimitThrottle = 100.0 * (M * p.accelLimit / mps2fps - fOms) / (3.0 * ftSsme100N);
+					throttle = std::clamp( gLimitThrottle, static_cast<double>( p.minThrottle ), static_cast<double>( p.maxThrottle ) );
+					const double fSsmeTotal = (throttle * 0.01) * 3.0 * ftSsme100N;
+					const double mdotSsme = fSsmeTotal / vexSsme;
+					const VECTOR3 aTot = (uDir * ((fSsmeTotal + fOms) / M)) - (upNow * (mu / (rNow * rNow)));
 					V = V + aTot * dtS;
 					R = R + V * dtS;
-					M = max( 60000.0, M - mdotSsme * dtS );// never integrate below positive dry-stack mass bound
+					M = max( 60000.0, M - (mdotSsme + fOms / (316.0 * 9.80665)) * dtS );// never integrate below positive dry-stack mass bound
 					t += dtS;
 					if ((t - lastT) >= 4.0 - 1.0e-6)
 					{

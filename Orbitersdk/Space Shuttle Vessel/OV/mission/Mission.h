@@ -192,6 +192,8 @@ namespace mission
 	protected:
 		std::string strFileName;
 		std::string strOrbiter;
+		std::string strSRMMotor = "RSRM";
+		double launchLatitudeDeg = 28.608385;
 		std::string strOrbiterTexName;
 		std::string strLOMSPodTexName;
 		std::string strROMSPodTexName;
@@ -292,6 +294,8 @@ namespace mission
 		virtual double GetMECOAlt( void ) const;
 		virtual double GetMECOVel( void ) const;
 		virtual double GetMECOFPA( void ) const;
+		const std::string& GetSRMMotor() const { return strSRMMotor; }
+		double GetLaunchLatitudeDeg() const { return launchLatitudeDeg; }
 		virtual bool GetEFPLANESW( void ) const;
 		virtual double GetTGMTLOREF( void ) const;
 		virtual VECTOR3 GetIYD( void ) const;

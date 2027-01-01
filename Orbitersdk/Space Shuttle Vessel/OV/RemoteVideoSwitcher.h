@@ -49,7 +49,7 @@ class RemoteVideoSwitcher : public VideoSource
 		RemoteVideoSwitcher( const bool portside, VideoSource* Elbow, VideoSource* Wrist, Atlantis* sts );
 		virtual ~RemoteVideoSwitcher( void );
 
-		void TimeStep( void );
+		void TimeStep( bool connected = true );
 		virtual void SetCommands( const bool panleft, const bool panright, const bool tiltup, const bool tiltdown, const bool pantiltclk, const bool zoomin, const bool zoomout ) override;
 		virtual bool GetPhysicalData( VECTOR3& pos, VECTOR3& dir, VECTOR3& top, double& zoom, double& pan, double& tilt ) const override;
 

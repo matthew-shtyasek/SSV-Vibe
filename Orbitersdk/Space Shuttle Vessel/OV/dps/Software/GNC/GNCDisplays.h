@@ -104,10 +104,12 @@ namespace dps
 	class GNCDisplays:public GeneralDisplays
 	{
 		private:
+			ascentplot::RefParams ascentRefIloads{};// original mission inputs, retained after Mission::ClearILOADs()
 			mutable std::vector<ascentplot::RefSample> ascentRefProf;// cached offline mission reference profile for ASCENT TRAJ 1/2 (never from actual flight)
-			mutable ascentplot::PredictorHistory ascentTraj1Predictor, ascentTraj2Predictor;
+			ascentplot::PredictorHistory ascentTraj1Predictor, ascentTraj2Predictor;
 			mutable double ascentRefAltKey = -1.0, ascentRefVelKey = -1.0, ascentRefFpaKey = -999.0, ascentRefIncKey = -1.0, ascentRefRadiusKey = -1.0;
 			void EnsureAscentReference( const ascentplot::RefParams& p ) const;
+			void DrawAscentReference1( vc::MDU* pMDU, const ascentplot::Scale& sc ) const;
 			AscentDAP* pAscentDAP;
 			SRBSepSequence* pSRBSepSequence;
 			OMSBurnSoftware* pOMSBurnSoftware;
@@ -197,6 +199,9 @@ namespace dps
 			~GNCDisplays( void );
 
 			void Realize( void ) override;
+			void ReadILOADs( const std::map<std::string,std::string>& iloads ) override;
+			ascentplot::RefParams GetAscentReferenceParams() const;
+			ascentplot::PredictionSnapshot GetAscentPredictionSnapshot() const;
 
 			void OnPreStep( double simt, double simdt, double mjd ) override;
 

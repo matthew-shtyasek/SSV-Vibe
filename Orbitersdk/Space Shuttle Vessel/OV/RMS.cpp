@@ -59,6 +59,7 @@ Date         Developer
 ********************************************/
 #include "RMS.h"
 #include "RMSMath.h"
+#include "RMSArmPose.h"
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -85,19 +86,9 @@ const static char* MESHNAME_RMS = "SSV\\RMS_Port";
 const static char* MESHNAME_UPPER_PEDESTAL_PORT = "SSV\\MPMUpperPedestal_Port";
 const static char* MESHNAME_UPPER_PEDESTAL_STBD = "SSV\\MPMUpperPedestal_Starboard";
 
-constexpr double RMS_ROLLOUT_ANGLE = 19.48;// angle between RMS and vertical when RMS is deployed (in degrees)
-
 constexpr double RMS_SUBSYSTEM_MASS = 426.8304;// [kg] the arm (massprops::ARM_MASS) and its MPMs
 
 const VECTOR3 RMS_MESH_OFFSET = _V( 0.0, 0.0, 0.0 );
-
-// RMS joint positions (stowed, MPM deployed)
-const VECTOR3 RMS_SY_JOINT = _V( -2.641549, 0.422581, 6.9797 );// Xo+679.5, Yo-103.998, Zo+433.452
-const VECTOR3 RMS_SP_JOINT = _V( -2.7432, 0.709931, 6.9797 );// Xo+679.5, Yo-108.0, Zo+444.765
-const VECTOR3 RMS_EP_JOINT = _V( -2.692375, 0.566243, 0.60303 );// Xo+930.55, Yo-105.999, Zo+439.108
-const VECTOR3 RMS_WP_JOINT = _V( -2.7432, 0.709931, -6.4569 );// Xo+1208.5, Yo-108.0, Zo+444.765
-const VECTOR3 RMS_WY_JOINT = _V( -2.7432, 0.709931, -6.9141 );// Xo+1226.5, Yo-108.0, Zo+444.765
-const VECTOR3 RMS_EE_POS = _V( -2.7432, 0.709931, -8.3365 );// Xo+1282.5, Yo-108.0, Zo+444.765
 
 const VECTOR3 RMS_ARM_COM_STOWED = massprops::ArmCoM( RMS_SP_JOINT, RMS_EP_JOINT, RMS_WP_JOINT, RMS_EE_POS );// center of mass of the arm in its place in the default center of mass of the orbiter
 const VECTOR3 RMS_ARM_INERTIA_STOWED = massprops::ArmInertia( RMS_SP_JOINT, RMS_EP_JOINT, RMS_WP_JOINT, RMS_EE_POS );// inertia of the arm about it, stowed
@@ -111,8 +102,6 @@ const VECTOR3 RMS_WR_AXIS = _V( 0.0, 0.0, 1.0 );
 
 const VECTOR3 RMS_EE_ROT = _V( 0.0, 1.0, 0.0 );
 
-constexpr double RMS_JOINT_LIMITS[2][6] = {{-180.0, -2.0, -161.0, -121.4, -121.3, -447.0},
-					{+180.0, +145.0, +2.4, +121.4, +121.3, +447.0}};
 constexpr double RMS_JOINT_REACHLIMITS[2][6] = {{-175.4, +2.6, -155.6, -114.4, -114.6, -440.0},
 					{+175.4, +140.4, -2.4, +114.4, +114.6, +440.0}};
 
@@ -125,9 +114,6 @@ const double RMS_EXTEND_SPEED = 0.142857;// Time to extend/retract EE (1/s)
 
 constexpr double SHOULDER_BRACE_SPEED = 0.11765;// shoulder brace speed (8.5 seconds)
 
-const VECTOR3 RMS_ELBOW_PTU_POS = _V( -2.554986, 1.311276, 0.032038 );// Xo+953.03, Yo-100.59, Zo+468.44
-const VECTOR3 RMS_ELBOW_PTU_PAN_AXIS = _V( 0.422618, 0.906308, 0.0 );// 25º tilt inboard
-const VECTOR3 RMS_ELBOW_PTU_TILT_AXIS = _V( 0.906308, -0.422618, 0.0 );// 25º tilt inboard
 const VECTOR3 RMS_ELBOW_CAM_DIR = _V( 0.0, 0.0, -1.0 );
 const VECTOR3 RMS_ELBOW_CAM_ROT = _V( 0.422618, 0.906308, 0.0 );// 25º tilt inboard
 
@@ -171,6 +157,7 @@ RMS::RMS( AtlantisSubsystemDirector *_director, const std::string& _ident, bool 
 	backupPower = false;
 	for (int i = 0; i < 4; i++) bundleCut[i] = severed[i] = false;
 	jettisoned = jettMeshHidden = false;
+	mrlDeadfaced = false;
 	brakesHold = false;
 	autoBrake = false;
 	capOffsetValid = false;
@@ -299,7 +286,11 @@ void RMS::Realize()
 			pyroJett[i].Connect( pPyro, 2 * i );
 			pyroGuil[i].Connect( pPyro, (2 * i) + 1 );
 		}
-		if (portside) pyroDeadface.Connect( pPyro, 11 );
+		if (portside)
+		{
+			pyroGroundReset.Connect( pPyro, 10 );
+			pyroDeadface.Connect( pPyro, 11 );
+		}
 	}
 
 	pBundle = BundleManager()->CreateBundle( "RMS_BACKUP", 16 );
@@ -399,19 +390,20 @@ void RMS::AddMesh( void )
 {
 	VECTOR3 ofs = STS()->GetOrbiterCoGOffset();
 	mesh_index_RMS = STS()->AddMesh( hMesh_RMS, &ofs );
-	STS()->SetMeshVisibilityMode( mesh_index_RMS, MESHVIS_EXTERNAL | MESHVIS_VC | MESHVIS_EXTPASS );
+	STS()->SetMeshVisibilityMode( mesh_index_RMS, jettisoned ? MESHVIS_NEVER : MESHVIS_EXTERNAL | MESHVIS_VC | MESHVIS_EXTPASS );
+	jettMeshHidden = jettisoned;
 
 	ofs = STS()->GetOrbiterCoGOffset() + PEDESTAL_OFFSET_PORT_FORWARD;
 	mesh_index_pedestal_forward = STS()->AddMesh( hMesh_Pedestal, &ofs );
-	STS()->SetMeshVisibilityMode( mesh_index_pedestal_forward, MESHVIS_EXTERNAL | MESHVIS_VC | MESHVIS_EXTPASS );
+	STS()->SetMeshVisibilityMode( mesh_index_pedestal_forward, (jettisoned && severed[1]) ? MESHVIS_NEVER : MESHVIS_EXTERNAL | MESHVIS_VC | MESHVIS_EXTPASS );
 
 	ofs = STS()->GetOrbiterCoGOffset() + PEDESTAL_OFFSET_PORT_MID;
 	mesh_index_pedestal_mid = STS()->AddMesh( hMesh_Pedestal, &ofs );
-	STS()->SetMeshVisibilityMode( mesh_index_pedestal_mid, MESHVIS_EXTERNAL | MESHVIS_VC | MESHVIS_EXTPASS );
+	STS()->SetMeshVisibilityMode( mesh_index_pedestal_mid, (jettisoned && severed[2]) ? MESHVIS_NEVER : MESHVIS_EXTERNAL | MESHVIS_VC | MESHVIS_EXTPASS );
 
 	ofs = STS()->GetOrbiterCoGOffset() + PEDESTAL_OFFSET_PORT_AFT;
 	mesh_index_pedestal_aft = STS()->AddMesh( hMesh_Pedestal, &ofs );
-	STS()->SetMeshVisibilityMode( mesh_index_pedestal_aft, MESHVIS_EXTERNAL | MESHVIS_VC | MESHVIS_EXTPASS );
+	STS()->SetMeshVisibilityMode( mesh_index_pedestal_aft, (jettisoned && severed[3]) ? MESHVIS_NEVER : MESHVIS_EXTERNAL | MESHVIS_VC | MESHVIS_EXTPASS );
 	return;
 }
 
@@ -536,9 +528,37 @@ bool RMS::Movable( void ) const
 
 void RMS::OnPreStep(double simt, double simdt, double mjd)
 {
-	MPM::OnPreStep(simt, simdt, mjd);
 	dynDt = simdt;
-	UpdateJettison();
+	const bool free = UpdateJettison();
+	MPM::OnPreStep(simt, simdt, mjd);
+	// Allow the latch system to restore scenario attachments before transferring a grappled payload.
+	if (free && !(STS()->GetFlightStatus() & 1)) JettisonArm();
+	CheckRFL();
+	if (!ArmConnected())
+	{
+		// The shoulder guillotine cuts ABE power and data. Nothing on A8 can restore the connection.
+		epsMotorW = 0.0;
+		epsPrevValid = false;
+		memset( mailbox.toGpc, 0, sizeof( mailbox.toGpc ) );
+		memset( mailbox.fromGpc, 0, sizeof( mailbox.fromGpc ) );
+		gpcValid = false;
+		for (int i = 0; i < 6; i++)
+		{
+			jointRate[i] = jointModel[i] = 0.0;
+			jointDriven[i] = false;
+			JointAngles[i].ResetLine();
+		}
+		for (int i = 0; i < 3; i++)
+		{
+			EEPosition[i].ResetLine();
+			EEAttitude[i].ResetLine();
+		}
+		SafingActive.ResetLine();
+		BrakesApplied.ResetLine();
+		light->TimeStep( simdt, false );
+		videoswitcher->TimeStep( false );
+		return;
+	}
 
 	// the log of the flight: the joints every 10 s while the arm moves
 	{
@@ -934,8 +954,11 @@ void RMS::OnPostStep(double simt, double simdt, double mjd)
 		for(int i=0;i<3;i++) {
 			if(ee_att_output.data[i]<0.0) ee_att_output.data[i]+=PI2;
 
-			EEPosition[i].SetLine((float)(ee_pos_output.data[i]/2000.0));
-			EEAttitude[i].SetLine((float)(DEG*ee_att_output.data[i]/2000.0));
+			if (ArmConnected())
+			{
+				EEPosition[i].SetLine((float)(ee_pos_output.data[i]/2000.0));
+				EEAttitude[i].SetLine((float)(DEG*ee_att_output.data[i]/2000.0));
+			}
 		}
 		if(!bFirstStep) arm_moved=false;
 	}
@@ -1051,6 +1074,12 @@ bool RMS::OnParseLine(const char* line)
 		}
 		return true;
 	}
+	else if (!_strnicmp( line, "MRL_DEADFACE", 12 ))
+	{
+		int state = 0;
+		if (sscanf_s( line + 12, "%d", &state ) == 1) mrlDeadfaced = (state != 0);
+		return true;
+	}
 	else if (!_strnicmp( line, "JOINT_FAULT", 11 ))
 	{
 		int j = 0, f = 0, d = 1;
@@ -1135,6 +1164,7 @@ void RMS::OnSaveState(FILEHANDLE scn) const
 		joint_angle[WRIST_PITCH], joint_angle[WRIST_YAW], joint_angle[WRIST_ROLL] );
 	oapiWriteScenario_string( scn, "ANGLES", cbuf );
 	oapiWriteScenario_float(scn, "SHOULDER_BRACE", shoulder_brace);
+	if (mrlDeadfaced) oapiWriteScenario_int( scn, "MRL_DEADFACE", 1 );
 	if (jettisoned || bundleCut[0] || bundleCut[1] || bundleCut[2] || bundleCut[3] || severed[0] || severed[1] || severed[2] || severed[3])
 	{
 		sprintf_s( cbuf, 256, "%d %d %d %d %d %d %d %d %d", bundleCut[0] ? 1 : 0, bundleCut[1] ? 1 : 0, bundleCut[2] ? 1 : 0, bundleCut[3] ? 1 : 0, severed[0] ? 1 : 0, severed[1] ? 1 : 0, severed[2] ? 1 : 0, severed[3] ? 1 : 0, jettisoned ? 1 : 0 );
@@ -1360,13 +1390,13 @@ void RMS::LogPOR( void ) const
 bool RMS::PDRSItemInput( int item, const char* data )
 {
 	// the items of the PDRS CONTROL display are entered in the software of the GPC; without it nothing is accepted
-	if (UsingGpc()) return gpcLogic->ItemInput( item, data );
+	if (ArmConnected() && UsingGpc()) return gpcLogic->ItemInput( item, data );
 	return false;
 }
 
 bool RMS::Powered( void ) const
 {
-	return RMSSelect.IsSet() && !PowerOff.IsSet();
+	return ArmConnected() && RMSSelect.IsSet() && !PowerOff.IsSet();
 }
 
 bool RMS::RateCoarse( void ) const
@@ -1410,6 +1440,11 @@ void RMS::UpdateRates( double dt )
 
 void RMS::GetPDRSStatus( PDRSStatus& st ) const
 {
+	if (!ArmConnected())
+	{
+		st = {};
+		return;
+	}
 	if (UsingGpc())
 	{
 		gpcLogic->GetStatus( st );
@@ -1471,7 +1506,7 @@ bool RMS::GetGrappleHint( double& distance, double& angle ) const
 bool RMS::PDRSOverrideItem( int item, const char* data )
 {
 	// the PDRS OVERRIDE display is part of the software of the GPC
-	if (UsingGpc()) return gpcLogic->OverrideItem( item, data );
+	if (ArmConnected() && UsingGpc()) return gpcLogic->OverrideItem( item, data );
 	return false;
 }
 
@@ -1545,16 +1580,35 @@ bool RMS::PyroPowered( void ) const
 	return (pEps == NULL) || pEps->AnyMainBusPowered();
 }
 
-void RMS::UpdateJettison( void )
+void RMS::GetRetainedSupports( bool retained[3] ) const
 {
+	const bool fwdContact = Eq( joint_angle[SHOULDER_YAW], 0.0, MRL_MAX_ANGLE_ERROR ) && Eq( joint_angle[SHOULDER_PITCH], 0.0, MRL_MAX_ANGLE_ERROR );
+	const bool midContact = fwdContact && Eq( joint_angle[ELBOW_PITCH], 0.0, MRL_MAX_ANGLE_ERROR );
+	const bool aftContact = midContact && Eq( joint_angle[WRIST_PITCH], 0.0, MRL_MAX_ANGLE_ERROR ) && Eq( joint_angle[WRIST_YAW], 0.0, MRL_MAX_ANGLE_ERROR ) && Eq( joint_angle[WRIST_ROLL], 0.0, MRL_MAX_ANGLE_ERROR );
+	retained[0] = fwdContact && MRL[0] < 1.0;
+	retained[1] = midContact && MRL[1] < 1.0;
+	retained[2] = aftContact && MRL[2] < 1.0;
+}
+
+bool RMS::UpdateJettison( void )
+{
+	// NASA TD0385, section 5: retention latch deadface relays latch until a ground reset.
+	if (PyroPowered())
+	{
+		if (pyroDeadface.IsSet()) mrlDeadfaced = true;
+		else if (pyroGroundReset.IsSet() && (STS()->GetFlightStatus() & 1)) mrlDeadfaced = false;
+	}
 	if (jettisoned)
 	{
 		if (!jettMeshHidden)
 		{
 			STS()->SetMeshVisibilityMode( mesh_index_RMS, MESHVIS_NEVER );
+			if (severed[1]) STS()->SetMeshVisibilityMode( mesh_index_pedestal_forward, MESHVIS_NEVER );
+			if (severed[2]) STS()->SetMeshVisibilityMode( mesh_index_pedestal_mid, MESHVIS_NEVER );
+			if (severed[3]) STS()->SetMeshVisibilityMode( mesh_index_pedestal_aft, MESHVIS_NEVER );
 			jettMeshHidden = true;
 		}
-		return;
+		return false;
 	}
 	// the arm switch arms the guillotine circuits (GUILLOTINE) or the jettison circuits (JETT); the other switches give the commands (only with the arm switch in that position)
 	rmsdyn::Jettison j;
@@ -1572,7 +1626,9 @@ void RMS::UpdateJettison( void )
 	}
 	static const char* const NAME[4] = {"shoulder", "FWD support", "MID support", "AFT support"};
 	const bool armJett = power && pyroJett[0].IsSet();
-	const bool free = rmsdyn::JettisonStep( j, power && pyroGuil[0].IsSet(), armJett, guil, jett, stowed_and_latched );
+	bool retained[3];
+	GetRetainedSupports( retained );
+	const bool free = rmsdyn::JettisonStep( j, power && pyroGuil[0].IsSet(), armJett, guil, jett, retained );
 	for (int i = 0; i < 4; i++)
 	{
 		if (j.cut[i] && !bundleCut[i]) oapiWriteLogV( "(SSV_OV) [RMS] wire bundle cut by the guillotine: %s", NAME[i] );
@@ -1580,28 +1636,42 @@ void RMS::UpdateJettison( void )
 		bundleCut[i] = j.cut[i];
 		severed[i] = j.separated[i];
 	}
-	if (free && !(STS()->GetFlightStatus() & 1)) JettisonArm();// on the ground the arm stays (it would fall)
+	return free;
 }
 
 void RMS::JettisonArm( void )
 {
-	jettisoned = true;
-	oapiWriteLog( "(SSV_OV) [RMS] the arm is jettisoned" );
-	// a payload in the end effector is released (the arm that flies away is a fixed mesh: it cannot hold it)
-	if (attachedPayload != NULL) DetachPayload();
-	// the arm as a vessel of its own: where the mesh was, with the velocity of the orbiter and a small push away from it
-	VESSELSTATUS2 vs;
-	memset( &vs, 0, sizeof( vs ) );
+	VESSELSTATUS2 vs = {};
 	vs.version = 2;
 	STS()->GetStatusEx( &vs );
 	if (vs.status != 0) return;// only in free flight
-	VECTOR3 g0, g1, push;
-	STS()->GetGlobalPos( g0 );
-	STS()->Local2Global( STS()->GetOrbiterCoGOffset(), g1 );
-	vs.rpos = vs.rpos + (g1 - g0);
-	STS()->GlobalRot( _V( -0.25, 0.15, 0.0 ), push );// away from the port side and up [E]
-	vs.rvel = vs.rvel + push;
-	vs.vrot = _V( 0.0, 0.0, 0.0 );
+	CalcVectors();
+	ApplyAttachmentParams();
+	rmsjettison::Pose pose;
+	for (int i = 0; i < 6; i++) pose.angles[i] = joint_angle[i];
+	GetRetainedSupports( pose.supports );
+	for (int i = 0; i < 3; i++) if (pose.supports[i] && !severed[i + 1]) return;
+	pose.rollout = Rollout;
+	pose.center = posArmCoM;
+	pose.pmi = armInertia / massprops::ARM_MASS;
+	const VECTOR3 offset = STS()->GetOrbiterCoGOffset() + RMS_MESH_OFFSET + pose.center;
+	if (hAttach)
+	{
+		STS()->GetAttachmentParams( hAttach, pose.attachmentPos, pose.attachmentDir, pose.attachmentRot );
+		pose.attachmentPos -= offset;
+	}
+	char cameraState[256];
+	cameraElbow->SaveState( cameraState );
+	sscanf_s( cameraState, "%lf %lf", &pose.cameraPan, &pose.cameraTilt );
+	pose.elbowCamera = missionrms.Elbow;
+	pose.wristCamera = missionrms.Wrist;
+	pose.elbowLED = (missionrms.Elbow != 0) && missionrms.ElbowIlluminator;
+	pose.wristLED = (missionrms.Wrist != 0) && missionrms.WristIlluminator;
+	MATRIX3 rotation;
+	VECTOR3 omega;
+	STS()->GetRotationMatrix( rotation );
+	STS()->GetAngularVel( omega );
+	rmsjettison::SeparationState( vs, offset, rotation, omega );
 	vs.fuel = NULL;
 	vs.nfuel = 0;
 	vs.thruster = NULL;
@@ -1611,8 +1681,28 @@ void RMS::JettisonArm( void )
 	vs.flag = 0;
 	static int counter = 0;
 	char name[64];
-	sprintf_s( name, sizeof( name ), "SSV_RMS_Jettisoned_%d", ++counter );
-	oapiCreateVesselEx( name, "SSV_RMS_Jettisoned", &vs );
+	do { sprintf_s( name, sizeof( name ), "SSV_RMS_Jettisoned_%d", ++counter ); }
+	while (oapiGetVesselByName( name ));
+	rmsjettison::spawning = &pose;
+	const OBJHANDLE debris = oapiCreateVesselEx( name, "SSV_RMS_Jettisoned", &vs );
+	rmsjettison::spawning = nullptr;
+	if (!debris) return;
+	if (attachedPayload != NULL)
+	{
+		// The end effector has no power, so an already-grappled free payload goes with it.
+		const OBJHANDLE payload = STS()->GetAttachmentStatus( hAttach );
+		const ATTACHMENTHANDLE fixture = hPayloadAttachment;
+		DetachPayload();
+		VESSEL* arm = oapiGetVesselInterface( debris );
+		if (payload && fixture && arm) arm->AttachChild( payload, arm->GetAttachmentHandle( false, 0 ), fixture );
+	}
+	jettisoned = true;
+	STS()->SetMeshVisibilityMode( mesh_index_RMS, MESHVIS_NEVER );
+	if (severed[1]) STS()->SetMeshVisibilityMode( mesh_index_pedestal_forward, MESHVIS_NEVER );
+	if (severed[2]) STS()->SetMeshVisibilityMode( mesh_index_pedestal_mid, MESHVIS_NEVER );
+	if (severed[3]) STS()->SetMeshVisibilityMode( mesh_index_pedestal_aft, MESHVIS_NEVER );
+	jettMeshHidden = true;
+	oapiWriteLog( "(SSV_OV) [RMS] the arm is jettisoned" );
 }
 
 void RMS::FailJoint( int joint, int fault, int dir )
@@ -1701,7 +1791,7 @@ void RMS::SetJointAngle(RMS_JOINT joint, double angle)
 	{
 		STS()->SetAnimation(anim_joint[joint], pos);
 		joint_angle[joint]=angle;
-		JointAngles[joint].SetLine(static_cast<float>(5.0*joint_angle[joint]/9999.0));
+		if (ArmConnected()) JointAngles[joint].SetLine(static_cast<float>(5.0*joint_angle[joint]/9999.0));
 		arm_moved=true;
 	}
 }
@@ -1824,7 +1914,7 @@ void RMS::CheckRFL( void )
 		}
 	}
 
-	SetRFL( fwd, mid, aft );
+	SetRFL( fwd && !jettisoned && !MrlDeadface( 0 ), mid && !jettisoned && !MrlDeadface( 1 ), aft && !jettisoned && !MrlDeadface( 2 ) );
 	return;
 }
 
@@ -1989,7 +2079,9 @@ void RMS::GetMassPoints( massprops::Point& arm, massprops::Point& armStowed, mas
 	arm.m = jettisoned ? 0.0 : massprops::ARM_MASS;
 	arm.r = posArmCoM + RMS_MESH_OFFSET;
 	arm.I = jettisoned ? _V( 0.0, 0.0, 0.0 ) : armInertia;// the stowed arm takes away its own inertia: nothing is left of the arm after the jettison
-	armStowed.m = jettisoned ? 0.0 : -massprops::ARM_MASS;// after the jettison the mass of the arm is no longer in the mass of the subsystem (GetSubsystemMass)
+	// The nominal orbiter geometry includes the stowed arm. Subtract it even after
+	// separation; UpdateMassAndCoG compensates for its already reduced subsystem mass.
+	armStowed.m = -massprops::ARM_MASS;
 	armStowed.r = RMS_ARM_COM_STOWED + RMS_MESH_OFFSET;
 	armStowed.I = RMS_ARM_INERTIA_STOWED * -1.0;
 	payload.I = _V( 0.0, 0.0, 0.0 );
@@ -2031,6 +2123,26 @@ void RMS::SetGpcLogic( pdrs::Logic* logic )
 	logic->GetOverride() = ovr;
 	logic->SetAutoSequences( autoseq );
 	oapiWriteLog( "(SSV_OV) [INFO] RMS: the software of the GPC runs the computer supported modes" );
+}
+
+void RMS::ResetGpcImage( void )
+{
+	// This is an actual SM GPC memory-image replacement, not a normal handover.
+	// Detach before the old PDRS SOP is destroyed so its data cannot be copied back.
+	gpcLogic = nullptr;
+	acceptedMode = -2;
+	pdrs = pdrs::DefaultControl();
+	ovr = pdrs::DefaultOverride();
+	mailbox = pdrs::Mailbox();
+	gpcOut = {};
+	gpcOut.effMode = -1;
+	gpcValid = false;
+	lastCounterOut = lastCounterRead = 0;
+	lastAnswerTime = -1.0e9;
+	enterLatch = rateHoldLatch = false;
+	effMode = -1;
+	autoState = AUTO_IDLE;
+	bSoftStop = false;
 }
 
 void RMS::GpcReceive( double simt )

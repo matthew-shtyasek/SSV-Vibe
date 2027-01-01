@@ -211,6 +211,7 @@ namespace fake
 	struct Created
 	{
 		std::string name, classname;
+		VESSELSTATUS2 status = {};
 	};
 	const std::vector<Created>& CreatedVessels( void );
 }

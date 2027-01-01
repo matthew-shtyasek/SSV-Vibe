@@ -11,6 +11,7 @@ Date         Developer
 2022/09/29   GLS
 ********************************************/
 #include "ElectronicsAssembly2.h"
+#include "DeployedAssembly.h"
 #include "../Atlantis.h"
 #include <MathSSV.h>
 
@@ -56,8 +57,10 @@ namespace comm
 
 	void ElectronicsAssembly2::OnPostStep( double simt, double simdt, double mjd )
 	{
-		if (pPower_Off || RADSTB)
+		const auto* da = dynamic_cast<const DeployedAssembly*>(director->GetSubsystemByName( "DeployedAssembly" ));
+		if (pPower_Off || RADSTB || !RADON.IsSet() || (da == NULL) || !da->ElectronicsPowered())
 		{
+			target = NULL;
 			Detect.ResetLine();
 			Range.ResetLine();
 			RangeRate.ResetLine();

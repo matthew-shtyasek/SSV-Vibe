@@ -239,10 +239,17 @@ namespace mission
 			return false;
 		}
 
-		char* missionfilestr = new char[filesize];
+		char* missionfilestr = new char[static_cast<size_t>(filesize) + 1];
 		rewind( hF );
-		fread( missionfilestr, sizeof(char), filesize, hF );
+		const size_t bytesRead = fread( missionfilestr, sizeof(char), filesize, hF );
+		const bool readFailed = ferror( hF ) != 0;
 		fclose( hF );
+		missionfilestr[bytesRead] = '\0';
+		if (readFailed)
+		{
+			delete[] missionfilestr;
+			return false;
+		}
 
 		cJSON* root = cJSON_Parse( missionfilestr );
 		if (!root)
@@ -253,13 +260,20 @@ namespace mission
 		}
 
 		cJSON* version = cJSON_GetObjectItemCaseSensitive( root, "Version" );
+		if (!cJSON_IsNumber( version ))
+		{
+			oapiWriteLog( "(SSV_OV) [ERROR] Mission file has no numeric Version" );
+			cJSON_Delete( root );
+			delete[] missionfilestr;
+			return false;
+		}
 		switch (version->valueint)
 		{
 			case 1:
 				LoadMissionV1( root );
 				break;
 			default:
-				oapiWriteLogV( "(SSV_OV) [ERROR] Unknown mission file version %s", version->valueint );
+			oapiWriteLogV( "(SSV_OV) [ERROR] Unknown mission file version %d", version->valueint );
 				cJSON_Delete( root );
 				delete[] missionfilestr;
 				return false;
@@ -706,6 +720,17 @@ namespace mission
 				}
 			}
 		}
+
+		// Propulsion and launch site for the nominal ascent reference profile.
+		cJSON* srbs = cJSON_GetObjectItemCaseSensitive( root, "Solid Rocket Boosters" );
+		cJSON* motor = cJSON_GetObjectItemCaseSensitive( srbs, "SRM" );
+		if (cJSON_IsString( motor )) strSRMMotor = motor->valuestring;
+		cJSON* site = cJSON_GetObjectItemCaseSensitive( root, "Launch Site" );
+		cJSON* ksc = cJSON_GetObjectItemCaseSensitive( site, "KSC" );
+		cJSON* pad = cJSON_GetObjectItemCaseSensitive( ksc, "Pad" );
+		// Geodetic latitudes from the corresponding SSV launch scenarios.
+		if (cJSON_GetObjectItemCaseSensitive( site, "VAFB" )) launchLatitudeDeg = 34.580847;
+		else if (cJSON_IsString( pad ) && strcmp( pad->valuestring, "LC-39B" ) == 0) launchLatitudeDeg = 28.627215;
 
 		// Legacy Launch Parameters
 		cJSON* legacymeco = cJSON_GetObjectItemCaseSensitive( root, "Legacy Launch Parameters" );

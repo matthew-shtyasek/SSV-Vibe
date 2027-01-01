@@ -667,7 +667,7 @@ namespace vc
 		// TV MON 1 from MNA and TV MON 2 from MNB (panel R14).
 		if (!STS()->D3D9()) return;
 
-		bool new_power = requested && (eps ? eps->BusPowered( epsmodel::N_MNA + id - 1 ) : STS()->DcPowerAvailable());
+		bool new_power = requested && (eps ? (eps->BusElectronicsPowered( epsmodel::N_MNA + id - 1 ) && eps->CctvBranchAvailable( id - 1 )) : STS()->DcPowerAvailable());
 		if (new_power != power)
 		{
 			power = new_power;

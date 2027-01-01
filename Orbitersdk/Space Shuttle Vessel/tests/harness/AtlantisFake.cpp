@@ -323,6 +323,11 @@ dps::IDP* Atlantis::GetIDP( unsigned short usIDPNumber ) const
 	return pIDP[usIDPNumber - 1];
 }
 
+void Atlantis::RefreshGncSoftwareBindings()
+{
+	// The fake vessel doesn't use the cached RSLS/SSME/ATVC callbacks.
+}
+
 vc::MDU* Atlantis::GetMDU( unsigned short ) const
 {
 	return NULL;

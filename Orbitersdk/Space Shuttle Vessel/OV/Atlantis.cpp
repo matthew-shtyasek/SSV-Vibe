@@ -270,6 +270,8 @@ Date         Developer
 #include "AMC3.h"
 #include "ActiveLatchGroup.h"
 #include "RMS.h"
+#include "RMSDetached.h"
+#include <limits>
 #include "HandControllers.h"
 #include "ControllerMath.h"
 #include "vc/BasicSwitch.h"
@@ -555,6 +557,8 @@ DLLCLBK VESSEL* ovcInit( OBJHANDLE hvessel, int flightmodel )
 {
 	try
 	{
+		const VESSEL vessel( hvessel, flightmodel );
+		if (!_stricmp( vessel.GetClassName(), "SSV_RMS_Jettisoned" )) return new RMSDetached( hvessel, flightmodel );
 		return new Atlantis(hvessel, flightmodel);
 	}
 	catch (std::exception &e)
@@ -573,7 +577,11 @@ DLLCLBK void ovcExit( VESSEL* vessel )
 {
 	try
 	{
-		if (vessel) delete static_cast<Atlantis*>(vessel);
+		if (vessel)
+		{
+			if (!_stricmp( vessel->GetClassName(), "SSV_RMS_Jettisoned" )) delete static_cast<RMSDetached*>(vessel);
+			else delete static_cast<Atlantis*>(vessel);
+		}
 	}
 	catch (std::exception &e)
 	{
@@ -1116,8 +1124,12 @@ void Atlantis::LogAlarm( const char* kind )
 void Atlantis::LogLanding( bool nlg, bool lmg, bool rmg )
 {
 	const bool wow = nlg || lmg || rmg;
+	dps::SimpleGPCSystem* src = flightdiag::ActiveLoop( pSimpleGPC, pSimpleGPC5 );
+	const unsigned int mm = src ? src->GetMajorMode() : 0;
+	const bool entry = (mm == 304) || (mm == 305) || (mm == 602) || (mm == 603);
+	const bool contact = wow || (entry && GroundContact());// include hull/terrain collisions with gear still stowed
 	const double simt = oapiGetSimTime();
-	if (!wow)
+	if (!contact)
 	{
 		// in the air again for a time (a go-around; a bounce of the touchdown is not): a new touchdown is a new landing
 		if ((simt - lastWheelsOnTime) > GO_AROUND_AIR_TIME)
@@ -1130,28 +1142,87 @@ void Atlantis::LogLanding( bool nlg, bool lmg, bool rmg )
 	lastWheelsOnTime = simt;
 	flightlog::Writer* w = NavLog();
 	if (w == NULL) return;
-	double lng, lat, rad;
-	GetEquPos( lng, lat, rad );
+	double lng = 0.0, lat = 0.0, rad = 0.0;
+	const OBJHANDLE contactRef = GetEquPos( lng, lat, rad );
 	double heading = 0.0;
 	oapiGetHeading( GetHandle(), &heading );
+	auto contactRunway = [&]( char* rwy, size_t size, double& rx, double& ry, const char*& footprintReason ) -> double
+	{
+		double rz;
+		footprintReason = NULL;
+		RunwayPosition( rwy, size, rx, ry, rz, src );
+		if (!src || !rwy[0] || !contactRef || (contactRef != GetSurfaceRef())) return 0.0;
+		// Use simulator position at contact rather than possibly stale GPC navigation after loss of control.
+		const bool sec = src->ReadCOMPOOL_IS( SCP_RWID ) == 2;
+		const VECTOR3 runwayPos = src->ReadCOMPOOL_VS( sec ? SCP_SEC_POS : SCP_PRI_POS );
+		const MATRIX3 g2r = src->ReadCOMPOOL_MS( sec ? SCP_SEC_G2R : SCP_PRI_G2R );
+		if (!(length( runwayPos ) > 1.0e6)) return 0.0;
+		VECTOR3 pos;
+		oapiEquToLocal( contactRef, lng, lat, rad, &pos );
+		const VECTOR3 actual = mul( g2r, (_V( pos.x, pos.z, pos.y ) * MPS2FPS) - runwayPos );
+		rx = actual.x; ry = actual.y;
+		const double runwayLength = src->ReadCOMPOOL_IS( sec ? SCP_SEC_LEN : SCP_PRI_LEN );
+		const double runwayWidth = flightdiag::KnownRunwayWidthFt( rwy );
+		if (runwayLength > 0.0 && runwayWidth > 0.0 && aerosurfaces.LandingGear == 98.0)
+		{
+			// Use the very wheel vertices installed in the Orbiter physics model, including real attitude and CoG offset.
+			for (DWORD idx = 0; idx < 3; idx++)
+			{
+				if (idx == 0 && !nlg) continue;
+				TOUCHDOWNVTX wheel;
+				if (!GetTouchdownPoint( wheel, idx ))
+				{
+					footprintReason = "unverified_contact_geometry";
+					break;
+				}
+				VECTOR3 global, local;
+				Local2Global( wheel.pos, global );
+				oapiGlobalToLocal( contactRef, &global, &local );
+				const VECTOR3 wheelRwy = mul( g2r, (_V( local.x, local.z, local.y ) * MPS2FPS) - runwayPos );
+				if (!std::isfinite( wheelRwy.x ) || !std::isfinite( wheelRwy.y )) footprintReason = "unverified_contact_geometry";
+				else if (wheelRwy.x < 0.0 || wheelRwy.x > runwayLength || std::fabs( wheelRwy.y ) > runwayWidth * 0.5) footprintReason = "off_selected_runway";
+				if (footprintReason != NULL) break;
+			}
+		}
+		return runwayLength;
+	};
+	const bool mainGear = (lmg || rmg) && aerosurfaces.LandingGear == 98.0;
 	if (!touchedDown)
 	{
 		touchedDown = true;
 		// the speeds are those of the step before the contact: the contact takes them away
 		char rwy[8];
-		double rx, ry, rz;
-		RunwayPosition( rwy, sizeof( rwy ), rx, ry, rz );
-		w->Line( "TOUCHDOWN simt=%.2f met=%.1f lat=%.5f lon=%.5f heading=%.2f pitch=%.2f bank=%.2f gs=%.2f tas=%.2f sink=%.2f mass=%.0f wow=%d%d%d rwy=%s x_ft=%.0f y_ft=%.0f",
+		double rx, ry;
+		const char* footprintReason;
+		const double runwayLength = contactRunway( rwy, sizeof( rwy ), rx, ry, footprintReason );
+		const double runwayWidth = flightdiag::KnownRunwayWidthFt( rwy );
+		const char* reason = flightdiag::GroundContactReason( navLogMM != 0xFFFFFFFFu, mainGear, lastSinkRate, lastGroundSpeed, GetPitch() * DEG, GetBank() * DEG, runwayLength, runwayWidth, rx, ry );
+		if (reason == NULL) reason = footprintReason;
+		if (reason) rolloutEnded = true;// an unverified/out-of-envelope contact must never produce a successful rollout event
+		w->Line( "%s simt=%.2f met=%.1f lat=%.5f lon=%.5f heading=%.2f pitch=%.2f bank=%.2f gs=%.2f tas=%.2f sink=%.2f mass=%.0f wow=%d%d%d rwy=%s x_ft=%.0f y_ft=%.0f rwy_len_ft=%.0f rwy_width_ft=%.0f reason=%s",
+			reason ? "GROUND_CONTACT" : "TOUCHDOWN",
 			oapiGetSimTime(), GetMET(), lat * DEG, lng * DEG, heading * DEG, GetPitch() * DEG, GetBank() * DEG, lastGroundSpeed, lastAirspeed, lastSinkRate, GetMass(), nlg ? 1 : 0, lmg ? 1 : 0, rmg ? 1 : 0,
-			rwy, rx, ry );
+			rwy[0] ? rwy : "UNKNOWN", rx, ry, runwayLength, runwayWidth, reason ? reason : "nominal_contact" );
 	}
-	else if (!rolloutEnded && (GetGroundspeed() < 0.5))
+	else if (!rolloutEnded)
 	{
-		rolloutEnded = true;
 		char rwy[8];
-		double rx, ry, rz;
-		RunwayPosition( rwy, sizeof( rwy ), rx, ry, rz );
-		w->Line( "STOP simt=%.2f met=%.1f lat=%.5f lon=%.5f heading=%.2f mass=%.0f x_ft=%.0f y_ft=%.0f", oapiGetSimTime(), GetMET(), lat * DEG, lng * DEG, heading * DEG, GetMass(), rx, ry );
+		double rx, ry;
+		const char* footprintReason;
+		const double runwayLength = contactRunway( rwy, sizeof( rwy ), rx, ry, footprintReason );
+		const double runwayWidth = flightdiag::KnownRunwayWidthFt( rwy );
+		const char* reason = flightdiag::RolloutContactReason( mainGear, GetBank() * DEG, runwayLength, runwayWidth, rx, ry );
+		if (reason == NULL) reason = footprintReason;
+		if (reason)
+		{
+			rolloutEnded = true;
+			w->Line( "ROLLOUT_INCOMPLETE simt=%.2f met=%.1f lat=%.5f lon=%.5f heading=%.2f mass=%.0f rwy=%s x_ft=%.0f y_ft=%.0f reason=%s", oapiGetSimTime(), GetMET(), lat * DEG, lng * DEG, heading * DEG, GetMass(), rwy[0] ? rwy : "UNKNOWN", rx, ry, reason );
+		}
+		else if (GetGroundspeed() < 0.5)
+		{
+			rolloutEnded = true;
+			w->Line( "STOP simt=%.2f met=%.1f lat=%.5f lon=%.5f heading=%.2f mass=%.0f rwy=%s x_ft=%.0f y_ft=%.0f", oapiGetSimTime(), GetMET(), lat * DEG, lng * DEG, heading * DEG, GetMass(), rwy, rx, ry );
+		}
 	}
 }
 
@@ -1179,7 +1250,8 @@ void Atlantis::LogFlightData( double simt )
 	const unsigned int mm = activeGpc ? activeGpc->GetMajorMode() : 0;
 	VECTOR3 hv;
 	GetHorizonAirspeedVector( hv );// x east, y up, z north
-	lastSinkRate = -hv.y;
+	VECTOR3 groundVelocity = _V( 0.0, 0.0, 0.0 );
+	lastSinkRate = GetGroundspeedVector( FRAME_HORIZON, groundVelocity ) ? -groundVelocity.y : std::numeric_limits<double>::quiet_NaN();
 	lastGroundSpeed = GetGroundspeed();
 	lastAirspeed = GetAirspeed();
 	const double alt = GetAltitude();
@@ -1246,6 +1318,49 @@ void Atlantis::LogFlightData( double simt )
 		tr.pitchDeg = GetPitch() * DEG; tr.bankDeg = GetBank() * DEG; tr.aoaDeg = GetAOA() * DEG;
 		tr.mach = GetMachNumber(); tr.qPa = q; tr.tasMs = GetAirspeed(); tr.gsMs = GetGroundspeed(); tr.hdotMs = hv.y;
 		tr.load = flightlog::LoadFactor( length( specForce ), GetMass() ); tr.massKg = GetMass();
+		if (flightdiag::IsAscentMode( mm ))
+		{
+			// Engine level is cheap to obtain every step so zero thrust is an edge event, not an interpolation of NAV samples.
+			tr.ssmeLevelsValid = (status <= STATE_STAGE2) && th_ssme[0] && th_ssme[1] && th_ssme[2];
+			if (tr.ssmeLevelsValid)
+				for (unsigned short i = 0; i < 3; i++) tr.ssmeLevels[i] = GetSSMEThrustLevel( i + 1 );
+			const bool mecoCommand = activeGpc->ReadCOMPOOL_IS( SCP_MECO_CMD ) != 0;
+			const bool previousCommand = (activeGpc == pSimpleGPC5) ? flightDiag->b.mecoCmd : flightDiag->p.mecoCmd;
+			const bool zeroThrust = tr.ssmeLevelsValid && flightDiag->ssmeWasPowered && tr.ssmeLevels[0] <= 0.001 && tr.ssmeLevels[1] <= 0.001 && tr.ssmeLevels[2] <= 0.001;
+			tr.ascForced = (mecoCommand && !previousCommand) || zeroThrust;
+			if (flightdiag::PeriodicDue( simt, acc, *flightDiag ) || tr.ascForced)
+			{
+				const OBJHANDLE ref = GetSurfaceRef();
+				if (ref != NULL)
+				{
+					VECTOR3 position, velocity;
+					GetRelativePos( ref, position );
+					GetRelativeVel( ref, velocity );
+					const double radius = length( position );
+					const double vi = length( velocity );
+					const double vrel = length( GetVelocity_ECEF( this, ref ) );
+					if (std::isfinite( radius ) && radius > 0.0 && std::isfinite( vi ) && std::isfinite( vrel ))
+					{
+						tr.ascValid = true;
+						tr.ascViFps = vi * MPS2FPS;
+						tr.ascVrelFps = vrel * MPS2FPS;
+						tr.ascRadiusM = radius;
+						tr.ascRadialRateMs = dotp( position, velocity ) / radius;
+						tr.ascFpaDeg = (vi > 0.0) ? asin( (std::clamp)( tr.ascRadialRateMs / vi, -1.0, 1.0 ) ) * DEG : std::numeric_limits<double>::quiet_NaN();
+						ELEMENTS el;
+						ORBITPARAM prm;
+						if (GetElements( ref, el, &prm, 0, FRAME_ECL ) && el.e < 1.0)
+						{
+							const double referenceRadius = oapiGetSize( ref );
+							tr.apsidesValid = std::isfinite( prm.ApD ) && std::isfinite( prm.PeD );
+							tr.apoM = prm.ApD - referenceRadius;
+							tr.perM = prm.PeD - referenceRadius;
+						}
+					}
+				}
+				if (tr.ssmeLevelsValid) tr.ssmeThrustN = CalcNetSSMEThrust();
+			}
+		}
 		VECTOR3 av;
 		GetAngularVel( av );
 		tr.ratePitchDps = av.x * DEG; tr.rateYawDps = av.y * DEG; tr.rateRollDps = av.z * DEG;
@@ -3617,9 +3732,11 @@ flightlog::Writer* Atlantis::NavLog( void )
 		navLogFile.Line( "# GUID: entry guidance (major modes 3xx and 6xx): commanded angle of attack and bank [deg], normal load factor and its command [g], energy over weight [ft], range to go [nmi], azimuth error [deg], altitude rate [ft/s]," );
 		navLogFile.Line( "#       rwy = the runway of the guidance, x_ft/y_ft/z_ft = the position in the runway coordinates [ft] (x along the runway, y to the right of the axis, z down), keas = the equivalent airspeed [kt]" );
 		navLogFile.Line( "# MM: change of the major mode; MSG: fault message of the software (class 2: C/W alarm, class 3: SM ALERT); CW: rising edge of the master alarm (PRI), of the back up (BU) or of the SM tone (SM)" );
+		navLogFile.Line( "# LP: per-GPC entry/TAEM/A-L state; vi_fps inertial velocity, veas_fps equivalent airspeed (the legacy vi field was equivalent airspeed)." );
+		navLogFile.Line( "# ASC: per-GPC raw predictor and guidance sample, native chart coordinates in ft/s and ft; sample/clock_met in that GPC's seconds. ASC_TRUTH: simulator state, actual levels in percent/RPL, thrust in N. ASC_EVENT: MECO state and zero SSME thrust edges." );
 		navLogFile.Line( "# PAYLOAD: a latch system takes a payload in (op=attach) or lets it go (op=release): latch = the arm (RMS), the latches of the bay, mass of the payload [kg]; ARM: the joints of the arm [deg] every 10 s while it moves" );
 		navLogFile.Line( "# DOCK: an event of the docking port: ring-out / ring-in (the ring of the mechanism), capture (soft dock), hard-mate (latches and hooks closed), unlatch, undock; target = the name of the other vessel" );
-		navLogFile.Line( "# TOUCHDOWN: first weight on the wheels (gs, tas, sink: the speeds of the step before the contact); STOP: the end of the rollout (the ground speed under 0.5 m/s)" );
+		navLogFile.Line( "# TOUCHDOWN: first in-envelope main gear contact; GROUND_CONTACT: other contact (reason); gs, tas, sink: speeds of the step before contact; STOP: end of rollout on runway (ground speed under 0.5 m/s); ROLLOUT_INCOMPLETE: stopping outside the valid envelope" );
 	}
 	return &navLogFile;
 }
@@ -6110,6 +6227,16 @@ dps::IDP* Atlantis::GetIDP(unsigned short usIDPNumber) const
 	return pIDP[usIDPNumber - 1];
 }
 
+void Atlantis::RefreshGncSoftwareBindings()
+{
+	pRSLS = dynamic_cast<dps::RSLS*>(pSimpleGPC->FindSoftware( "RSLS" ));
+	assert( (pRSLS != NULL) && "Atlantis::RefreshGncSoftwareBindings.pRSLS" );
+	pMPS_ATVC_CMD_SOP = dynamic_cast<dps::MPS_ATVC_CMD_SOP*>(pSimpleGPC->FindSoftware( "MPS_ATVC_CMD_SOP" ));
+	assert( (pMPS_ATVC_CMD_SOP != NULL) && "Atlantis::RefreshGncSoftwareBindings.pMPS_ATVC_CMD_SOP" );
+	pSSME_SOP = dynamic_cast<dps::SSME_SOP*>(pSimpleGPC->FindSoftware( "SSME_SOP" ));
+	assert( (pSSME_SOP != NULL) && "Atlantis::RefreshGncSoftwareBindings.pSSME_SOP" );
+}
+
 int Atlantis::clbkGeneric( int msgid, int prm, void* context )
 {
 	if (msgid == ssvapi::MSG_KEYBOARD_STATE)
@@ -7062,6 +7189,9 @@ void Atlantis::UpdateMassAndCoG( bool bUpdateAttachedVessels )
 	if (rmsCoG)
 	{
 		shuttleMass -= rmsPayloadMass;
+		// The nominal stowed RMS correction has negative net mass after separation;
+		// the current subsystem mass already excludes it.
+		shuttleMass -= rmsArm.m + rmsArmStowed.m;
 		masses.push_back( rmsPayloadMass );
 		positions.push_back( rmsPayload.r );
 
@@ -7186,7 +7316,7 @@ void Atlantis::UpdateMassAndCoG( bool bUpdateAttachedVessels )
 			if (rmsCoG)
 			{
 				// the vessel without the arm displaced and without its payload, and these added
-				const double baseMass = totalMass - rmsPayload.m;
+				const double baseMass = totalMass - rmsPayload.m - rmsArm.m - rmsArmStowed.m;
 				const VECTOR3 baseCoG = ((newCoG * totalMass) - (rmsPayload.r * rmsPayload.m) - (rmsArm.r * rmsArm.m) - (rmsArmStowed.r * rmsArmStowed.m)) / baseMass;
 				VECTOR3 cog;
 				double mass;
@@ -7195,7 +7325,8 @@ void Atlantis::UpdateMassAndCoG( bool bUpdateAttachedVessels )
 			else
 			{
 				// the c.g. is not changed by the arm: the payload (already in the mass) and the arm displaced add inertia about it
-				newPMI = basePMI + massprops::AddedPMI( rmsPoints, 3, currentCoG, totalMass );
+				const double nominalMass = totalMass - rmsArm.m - rmsArmStowed.m;
+				newPMI = (basePMI * (nominalMass / totalMass)) + massprops::AddedPMI( rmsPoints, 3, currentCoG, totalMass );
 			}
 		}
 		if ((fabs( newPMI.x - appliedPMI.x ) > (0.002 * appliedPMI.x)) || (fabs( newPMI.y - appliedPMI.y ) > (0.002 * appliedPMI.y)) || (fabs( newPMI.z - appliedPMI.z ) > (0.002 * appliedPMI.z)))
@@ -7527,12 +7658,7 @@ void Atlantis::CreateSubsystems( void )
 
 	psubsystems->AddSubsystem( new dps::GPCHardware( psubsystems ) );// before the computers: their units are stepped first
 	psubsystems->AddSubsystem( pSimpleGPC = new dps::SimpleGPCSystem( psubsystems, "SimpleGPC1", true ) );
-	pRSLS = dynamic_cast<dps::RSLS*>(pSimpleGPC->FindSoftware( "RSLS" ));
-	assert( (pRSLS != NULL) && "Atlantis::CreateSubsystems.pRSLS" );
-	pMPS_ATVC_CMD_SOP = dynamic_cast<dps::MPS_ATVC_CMD_SOP*>(pSimpleGPC->FindSoftware( "MPS_ATVC_CMD_SOP" ));
-	assert( (pMPS_ATVC_CMD_SOP != NULL) && "Atlantis::CreateSubsystems.pMPS_ATVC_CMD_SOP" );
-	pSSME_SOP = dynamic_cast<dps::SSME_SOP*>(pSimpleGPC->FindSoftware( "SSME_SOP" ));
-	assert( (pSSME_SOP != NULL) && "Atlantis::CreateSubsystems.pSSME_SOP" );
+	RefreshGncSoftwareBindings();
 	psubsystems->AddSubsystem( pSimpleGPC2 = new dps::SimpleGPCSystem( psubsystems, "SimpleGPC2", false ) );
 	psubsystems->AddSubsystem( pSimpleGPC5 = new dps::SimpleGPCSystem( psubsystems, "SimpleGPC5", true, 5 ) );
 

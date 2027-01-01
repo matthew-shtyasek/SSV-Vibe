@@ -133,15 +133,21 @@ namespace rmsdyn
 	}
 
 	/** One step of the logic; returns true when the arm is free. */
-	inline bool JettisonStep( Jettison& j, bool armGuil, bool armJett, const bool guil[4], const bool jett[4], bool stowedLatched )
+	inline bool JettisonStep( Jettison& j, bool armGuil, bool armJett, const bool guil[4], const bool jett[4], const bool retained[3] )
 	{
 		for (int i = 0; i < 4; i++)
 		{
 			if (armGuil && guil[i]) j.cut[i] = true;
 			if (armJett && jett[i] && j.cut[i]) j.separated[i] = true;
 		}
-		const bool supports = j.separated[1] && j.separated[2] && j.separated[3];
-		return j.separated[0] && (supports || !stowedLatched);
+		for (int i = 0; i < 3; i++) if (retained[i] && !j.separated[i + 1]) return false;
+		return j.separated[0];
+	}
+
+	inline bool JettisonStep( Jettison& j, bool armGuil, bool armJett, const bool guil[4], const bool jett[4], bool stowedLatched )
+	{
+		const bool retained[3] = {stowedLatched, stowedLatched, stowedLatched};
+		return JettisonStep( j, armGuil, armJett, guil, jett, retained );
 	}
 
 	/** Distance that a joint covers while it stops from a rate [deg/s] with the acceleration limit [deg/s^2]. */

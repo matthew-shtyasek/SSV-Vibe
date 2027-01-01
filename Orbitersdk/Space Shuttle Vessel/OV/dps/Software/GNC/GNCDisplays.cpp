@@ -61,9 +61,6 @@ Date         Developer
 
 namespace dps
 {
-	inline constexpr double DROOP_ALT = 265000;// ft
-
-
 	inline constexpr double ENTRYTRAJ12_X = 17000.0;// [fps]
 	inline constexpr double ENTRYTRAJ23_X = 14000.0;// [fps]
 	inline constexpr double ENTRYTRAJ34_X = 10500.0;// [fps]
@@ -204,6 +201,29 @@ namespace dps
 
 	void GNCDisplays::OnPreStep( double simt, double simdt, double mjd )
 	{
+		// Sample navigation in the simulation/GPC task, independent of which MDU is painting.
+		const unsigned int mode = GetMajorMode();
+		if (mode == 102 || mode == 103)
+		{
+			VECTOR3 lvlhVel;
+			if (GetGPCLVLHVel( lvlhVel ) == 0)
+			{
+				const double displayTime = GetGPC()->IsBFS() ? GetGPC()->BfsClockSeconds() : STS()->GetMET();
+				const double altitude = STS()->GetAltitude() * MPS2FPS;
+				if (mode == 102)
+				{
+					const double vr = length( GetVelocity_ECEF( STS(), STS()->GetSurfaceRef() ) ) * MPS2FPS;
+					ascentTraj1Predictor.Update( mode, displayTime, vr, altitude, -lvlhVel.z );
+				}
+				else
+				{
+					VECTOR3 inertialVel;
+					STS()->GetRelativeVel( STS()->GetSurfaceRef(), inertialVel );
+					ascentTraj2Predictor.Update( mode, displayTime, length( inertialVel ) * MPS2FPS, altitude, -lvlhVel.z );
+				}
+			}
+		}
+
 		// calculate He dP/dT (psia/3sec) for BFS DISP 18
 		if ((simt - He_T) >= 3)
 		{
@@ -350,6 +370,8 @@ namespace dps
 
 	bool GNCDisplays::OnMajorModeChange( unsigned int newMajorMode )
 	{
+		if (newMajorMode == 102) ascentTraj1Predictor = ascentplot::PredictorHistory{};
+		if (newMajorMode == 103) ascentTraj2Predictor = ascentplot::PredictorHistory{};
 		// always running
 		return true;
 	}
@@ -4138,24 +4160,8 @@ namespace dps
 		pMDU->mvprint( 38, 17, "THROT" );
 		pMDU->mvprint( 18, 22, "7 INH DRP 1EO" );
 
-		pMDU->mvprint( 31, 15, "40" );
-		pMDU->mvprint( 24, 18, "50" );
-		pMDU->mvprint( 19, 20, "60" );
-		pMDU->mvprint( 11, 23, "70" );
-
-		// static parts (lines)
-		pMDU->Line( 78, 324, 116, 317 );
-		pMDU->Line( 116, 317, 159, 302 );
-		pMDU->Line( 159, 302, 217, 257 );
-		pMDU->Line( 217, 257, 355, 174 );
-		pMDU->Line( 355, 174, 438, 119 );
-		pMDU->Line( 438, 119, 455, 97 );
-		pMDU->Line( 455, 97, 471, 58 );
-
-		pMDU->Line( 322, 189, 322, 200 );
-		pMDU->Line( 254, 230, 254, 241 );
-		pMDU->Line( 196, 267, 196, 278 );
-		pMDU->Line( 116, 313, 116, 324 );
+		// MM101 shows the same mission background as MM102, with no flight-state symbols.
+		DrawAscentReference1( pMDU, ascentplot::MakeScale( true, 78.0, 482.0, 56.0, 324.0 ) );
 		return;
 	}
 
@@ -4167,25 +4173,72 @@ namespace dps
 		ascentRefIncKey = p.targetIncRad; ascentRefRadiusKey = p.earthRadiusM;
 	}
 
-	void GNCDisplays::OnPaint_ASCENTTRAJ1_PASS( vc::MDU* pMDU ) const// OI-32 PASS ASCENT TRAJ 1
+	void GNCDisplays::ReadILOADs( const std::map<std::string,std::string>& iloads )
 	{
-		PrintCommonHeader( "  ASCENT TRAJ 1", pMDU );
+		// Atlantis clears the mission I-load map after loading both GPCs. Retain the immutable
+		// planning inputs here, independently of the live throttle table modified by AGT.
+		ascentplot::RefParams p{};
+		GetValILOAD( "QPOLY", iloads, 4, p.throttleVelFps );
+		GetValILOAD( "THROT", iloads, 4, p.throttlePercent );
+		GetValILOAD( "KMAX_NOM", iloads, p.maxThrottle );
+		GetValILOAD( "KMIN", iloads, p.minThrottle );
+		GetValILOAD( "ALIM_1", iloads, p.accelLimit );
+		int omsAssist = 1;
+		GetValILOAD( "OMSASS", iloads, omsAssist );
+		GetValILOAD( "NOMTM", iloads, p.omsAssistSeconds );
+		GetValILOAD( "SRB_SEP_BACKUP_CUE_T", iloads, p.srbBackupCueSeconds );
+		GetValILOAD( "SRB_SEP_COMMAND_T_DELAY", iloads, p.srbCommandDelaySeconds );
+		if (omsAssist != 1) p.omsAssistSeconds = 0.0;
+		ascentRefIloads = p;
+		ascentRefProf.clear();
+	}
 
-		// static parts (labels)
-		pMDU->mvprint( 7, 5, "CONT ABORT" );
-		pMDU->mvprint( 8, 6, "3EO BLUE" );
-		pMDU->mvprint( 1, 7, "2  ARM 2EO BLUE" );
-		pMDU->mvprint( 1, 8, "4  ABORT" );
-		pMDU->mvprint( 1, 10, "5 INH YAW STEER" );
-		pMDU->mvprint( 1, 12, "6  SERC" );
-		pMDU->mvprint( 38, 17, "THROT" );
-		pMDU->mvprint( 18, 22, "7 INH DRP 1EO" );
+	ascentplot::RefParams GNCDisplays::GetAscentReferenceParams() const
+	{
+		const auto* mission = STS()->GetMissionData();
+		ascentplot::RefParams p = ascentRefIloads;
+		p.earthRadiusM = oapiGetSize( STS()->GetSurfaceRef() );
+		p.targetAltM = mission->GetMECOAlt();
+		p.targetVelMps = mission->GetMECOVel();
+		p.targetFpaRad = mission->GetMECOFPA();
+		p.targetIncRad = mission->GetMECOInc();
+		p.launchLatitudeDeg = mission->GetLaunchLatitudeDeg();
+		const auto& motor = mission->GetSRMMotor();
+		if (motor == "SPM") p.motor = ascentplot::MotorType::SPM;
+		else if (motor == "HPM") p.motor = ascentplot::MotorType::HPM;
+		else if (motor == "FWC") p.motor = ascentplot::MotorType::FWC;
+		return p;
+	}
 
-		// Mission-specific nominal reference profile from mission MECO targets + SSV propulsion/PEG models (never from actual flight).
-		const ascentplot::RefParams refP = {oapiGetSize( STS()->GetSurfaceRef() ),
-			STS()->GetMissionData()->GetMECOAlt(), STS()->GetMissionData()->GetMECOVel(), STS()->GetMissionData()->GetMECOFPA(), STS()->GetMissionData()->GetMECOInc()};
-		EnsureAscentReference( refP );
-		const ascentplot::Scale sc = ascentplot::MakeScale( true, 78.0, 482.0, 56.0, 324.0 );
+	ascentplot::PredictionSnapshot GNCDisplays::GetAscentPredictionSnapshot() const
+	{
+		ascentplot::PredictionSnapshot result;
+		result.majorMode = GetMajorMode();
+		if (result.majorMode != 102 && result.majorMode != 103) return result;
+		const bool traj1 = result.majorMode == 102;
+		const auto& history = traj1 ? ascentTraj1Predictor : ascentTraj2Predictor;
+		result.sampleValid = history.IsInitialized();
+		result.historyReady = history.HasPrediction();
+		result.sampleMET = history.LastSampleTime();
+		result.sample = history.LastSample();
+		result.markerCount = traj1 ? 1u : 2u;
+		result.markers[0].horizonSeconds = traj1 ? 20.0 : 30.0;
+		result.markers[1].horizonSeconds = 60.0;
+		const auto scale = ascentplot::MakeScale( traj1, 0.0, 1.0, 0.0, 1.0 );
+		for (unsigned int i = 0; i < result.markerCount; i++)
+		{
+			auto& marker = result.markers[i];
+			marker.position = history.Predict( marker.horizonSeconds );
+			marker.visible = result.historyReady && (traj1 || ReadCOMPOOL_IS( SCP_MECO_CMD ) == 0) &&
+				scale.Contains( marker.position.velocityFps, marker.position.altFt );
+		}
+		return result;
+	}
+
+	void GNCDisplays::DrawAscentReference1( vc::MDU* pMDU, const ascentplot::Scale& sc ) const
+	{
+		// Approximate nominal mission profile from MECO targets and propulsion I-loads.
+		EnsureAscentReference( GetAscentReferenceParams() );
 		if (!ascentRefProf.empty())
 		{
 			for (size_t i = 1; i < ascentRefProf.size(); i++)
@@ -4217,6 +4270,24 @@ namespace dps
 					}
 			}
 		}
+	}
+
+	void GNCDisplays::OnPaint_ASCENTTRAJ1_PASS( vc::MDU* pMDU ) const// OI-32 PASS ASCENT TRAJ 1
+	{
+		PrintCommonHeader( "  ASCENT TRAJ 1", pMDU );
+
+		// static parts (labels)
+		pMDU->mvprint( 7, 5, "CONT ABORT" );
+		pMDU->mvprint( 8, 6, "3EO BLUE" );
+		pMDU->mvprint( 1, 7, "2  ARM 2EO BLUE" );
+		pMDU->mvprint( 1, 8, "4  ABORT" );
+		pMDU->mvprint( 1, 10, "5 INH YAW STEER" );
+		pMDU->mvprint( 1, 12, "6  SERC" );
+		pMDU->mvprint( 38, 17, "THROT" );
+		pMDU->mvprint( 18, 22, "7 INH DRP 1EO" );
+
+		const ascentplot::Scale sc = ascentplot::MakeScale( true, 78.0, 482.0, 56.0, 324.0 );
+		DrawAscentReference1( pMDU, sc );
 
 		// dynamic parts
 		char cbuf[64];
@@ -4241,7 +4312,7 @@ namespace dps
 			pMDU->mvprint( 34, 23, cbuf, dps::DEUATT_OVERBRIGHT );
 		}
 
-		const double VR = STS()->GetAirspeed() * MPS2FPS;
+		const double VR = length( GetVelocity_ECEF( STS(), STS()->GetSurfaceRef() ) ) * MPS2FPS;
 		const double Altitude = STS()->GetAltitude() * MPS2FPS;
 
 		// vehicle state triangle on the exact same scale as the mission reference profile
@@ -4251,14 +4322,11 @@ namespace dps
 		pMDU->Line( stX - 6, stY + 6, stX + 6, stY + 6, dps::DEUATT_OVERBRIGHT );
 		pMDU->Line( stX + 6, stY + 6, stX, stY - 6, dps::DEUATT_OVERBRIGHT );
 
-		VECTOR3 LVLH_Vel;
-		GetGPCLVLHVel( LVLH_Vel );
-		const double displayTime = GetGPC()->IsBFS() ? GetGPC()->BfsClockSeconds() : STS()->GetMET();
-		ascentTraj1Predictor.Update( GetMajorMode(), displayTime, VR, Altitude, -LVLH_Vel.z );
-		if (ascentTraj1Predictor.IsInitialized())
+		const auto prediction = GetAscentPredictionSnapshot();
+		if (prediction.markers[0].visible)
 		{
-			const auto pred = ascentTraj1Predictor.Predict( 20.0 );
-			const short px = static_cast<short>( sc.SymbolX( pred.velocityFps ) ), py = static_cast<short>( sc.SymbolY( pred.altFt ) );
+			const auto& pred = prediction.markers[0].position;
+			const int px = Round( sc.ToX( pred.velocityFps ) ), py = Round( sc.ToY( pred.altFt ) );
 			pMDU->Ellipse( px - 6, py - 6, px + 6, py + 6, dps::DEUATT_OVERBRIGHT );
 		}
 		return;
@@ -4283,10 +4351,8 @@ namespace dps
 		pMDU->mvprint( 18, 22, "7     DRP 1EO" );
 
 
-		// Mission-specific reference ascent profile (from mission MECO targets and SSV propulsion/PEG models, never actual trajectory)
-		const ascentplot::RefParams refP = {oapiGetSize( STS()->GetSurfaceRef() ),
-			STS()->GetMissionData()->GetMECOAlt(), STS()->GetMissionData()->GetMECOVel(), STS()->GetMissionData()->GetMECOFPA(), STS()->GetMissionData()->GetMECOInc()};
-		EnsureAscentReference( refP );
+		// Approximate nominal mission profile from MECO targets and propulsion I-loads.
+		EnsureAscentReference( GetAscentReferenceParams() );
 		const ascentplot::Scale sc = ascentplot::MakeScale( false, 100.0, 496.0, 56.0, 324.0 );
 		if (!ascentRefProf.empty())
 			for (size_t i = 1; i < ascentRefProf.size(); i++)
@@ -4297,9 +4363,7 @@ namespace dps
 					pMDU->Line( Round( ax ), Round( ay ), Round( bx ), Round( by ) );
 			}
 
-		pMDU->Line( 270, 151, 322, 159 );
-		pMDU->Line( 322, 159, 388, 166 );
-		pMDU->Line( 388, 166, 468, 166 );
+		// TAL, RTLS and GO require actual mission abort profile I-loads, absent from the mission format.
 
 		// Vr line
 		pMDU->Line( 100, 48, 498, 48 );
@@ -4369,36 +4433,26 @@ namespace dps
 
 		if ((ReadCOMPOOL_IS( SCP_MECO_CONFIRMED ) == 0) && (ReadCOMPOOL_IS( SCP_MECO_CMD ) == 0))
 		{
-			// TGO
-			double timeRemaining = pAscentDAP->GetTimeRemaining();
-			tmp = Round( timeRemaining );
-			sprintf_s( cbuf, 64, "%2d", (tmp - (tmp % 60)) / 60 );
-			pMDU->mvprint( 42, 5, cbuf );
-			sprintf_s( cbuf, 64, "%02d", (tmp % 60) );
-			pMDU->mvprint( 45, 5, cbuf );
-			// TMECO
-			tmp = Round( (GetGPC()->IsBFS() ? GetGPC()->BfsClockSeconds() : STS()->GetMET()) + timeRemaining );
-			sprintf_s( cbuf, 64, "%2d", (tmp - (tmp % 60)) / 60 );
-			pMDU->mvprint( 44, 20, cbuf );
-			sprintf_s( cbuf, 64, "%02d", (tmp % 60) );
-			pMDU->mvprint( 47, 20, cbuf );
-
-			// Droop floor of the mission reference profile (minimum reference altitude over the second-stage sag section) and flash when below it
-			double droopH = 0.0;
-			if (!ascentRefProf.empty())
+			if (pAscentDAP->HasTimeRemainingEstimate())
 			{
-				const size_t i0 = ascentRefProf.size() / 4, i1 = ascentRefProf.size();
-				droopH = ascentRefProf[i0].altFt;
-				for (size_t i = i0; i < i1; i++) if (ascentRefProf[i].altFt < droopH) droopH = ascentRefProf[i].altFt;
+				// Leave the numerical fields blank until the first valid PEG/fine-count estimate.
+				const double timeRemaining = pAscentDAP->GetTimeRemaining();
+				tmp = Round( timeRemaining );
+				sprintf_s( cbuf, 64, "%2d", (tmp - (tmp % 60)) / 60 );
+				pMDU->mvprint( 42, 5, cbuf );
+				sprintf_s( cbuf, 64, "%02d", (tmp % 60) );
+				pMDU->mvprint( 45, 5, cbuf );
+				tmp = Round( (GetGPC()->IsBFS() ? GetGPC()->BfsClockSeconds() : STS()->GetMET()) + timeRemaining );
+				sprintf_s( cbuf, 64, "%2d", (tmp - (tmp % 60)) / 60 );
+				pMDU->mvprint( 44, 20, cbuf );
+				sprintf_s( cbuf, 64, "%02d", (tmp % 60) );
+				pMDU->mvprint( 47, 20, cbuf );
 			}
-			char att = 0;
-			if (STS()->GetAltitude() * MPS2FPS < droopH) att = dps::DEUATT_FLASHING;
-			sprintf_s( cbuf, 64, "DROOP ALT %3.0f", droopH * 0.001 );
-			pMDU->mvprint( 19, 19, cbuf, att );
-		}
 
-		VECTOR3 LVLH_Vel;
-		GetGPCLVLHVel( LVLH_Vel );
+			// USA005671 2.4: DROOP ALT is the predicted minimum altitude with two engines lost (or actual
+			// droop guidance active), not the nominal trajectory's minimum altitude. This abort model is absent.
+			pMDU->mvprint( 19, 19, "DROOP ALT ---" );
+		}
 
 		// FSSR B.4.160.2/B.4.206.2: the central TRAJ 2 X coordinate is inertial velocity magnitude.
 		const double VI = inertialVelocity;
@@ -4409,17 +4463,15 @@ namespace dps
 		pMDU->Line( stX - 6, stY - 6, stX - 6, stY + 6, dps::DEUATT_OVERBRIGHT );
 		pMDU->Line( stX - 6, stY + 6, stX + 6, stY, dps::DEUATT_OVERBRIGHT );
 
-		const double displayTime = GetGPC()->IsBFS() ? GetGPC()->BfsClockSeconds() : STS()->GetMET();
-		ascentTraj2Predictor.Update( GetMajorMode(), displayTime, VI, Altitude, -LVLH_Vel.z );
-		if (ascentTraj2Predictor.IsInitialized())
+		const auto prediction = GetAscentPredictionSnapshot();
+		for (unsigned int i = 0; i < prediction.markerCount; i++)
 		{
-			const auto pred30 = ascentTraj2Predictor.Predict( 30.0 );
-			const int p30x = Round( sc.SymbolX( pred30.velocityFps ) ), p30y = Round( sc.SymbolY( pred30.altFt ) );
-			pMDU->Ellipse( p30x - 6, p30y - 6, p30x + 6, p30y + 6, dps::DEUATT_OVERBRIGHT );
-
-			const auto pred60 = ascentTraj2Predictor.Predict( 60.0 );
-			const int p60x = Round( sc.SymbolX( pred60.velocityFps ) ), p60y = Round( sc.SymbolY( pred60.altFt ) );
-			pMDU->Ellipse( p60x - 6, p60y - 6, p60x + 6, p60y + 6, dps::DEUATT_OVERBRIGHT );
+			const auto& marker = prediction.markers[i];
+			if (marker.visible)
+			{
+				const int px = Round( sc.ToX( marker.position.velocityFps ) ), py = Round( sc.ToY( marker.position.altFt ) );
+				pMDU->Ellipse( px - 6, py - 6, px + 6, py + 6, dps::DEUATT_OVERBRIGHT );
+			}
 		}
 		return;
 	}

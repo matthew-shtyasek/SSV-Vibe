@@ -131,6 +131,8 @@ namespace comm
 
 			/** The deployed assembly has been jettisoned (panel A14): nothing is left of it that could be in the way of the doors. */
 			bool IsJettisoned( void ) const {return jettisoned;}
+			/** MNB Ku electronics supply and intact DA cable (USA006030, Fig. 4-1). */
+			bool ElectronicsPowered( void ) const;
 
 			bool SingleParamParseLine() const override {return true;};
 			bool OnParseLine( const char* line ) override;

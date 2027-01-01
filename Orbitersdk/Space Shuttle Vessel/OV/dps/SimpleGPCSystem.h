@@ -165,6 +165,8 @@ private:
 
 	/** The unit starts the processing in OPS 0 (after an IPL, or after STBY or HALT): the software begins again in OPS 0 with no commfaults, the ports of its strings are primary again. */
 	void RestartInOPS0( void );
+	void BuildSoftwareImage();
+	void DiscardSoftwareImage();
 	/** Builds the active software list of a resident major mode without starting a transition (scenario load). */
 	void SetActiveSoftwareForMM( unsigned int mm );
 	/** Another unit of the common set has left it without an orderly STBY (power lost, RUN directly to HALT): this computer votes it out: class 2 "GPC X * Y" and the master alarm. */
@@ -173,7 +175,8 @@ private:
 
 	std::vector<SimpleGPCSoftware*> vSoftware; // all software
 	std::vector<SimpleGPCSoftware*> vActiveSoftware; // software used in current major mode
-	std::vector<SimpleGPCSoftware*> bfsLoadedSoftware;// scenario blocks retained until first BFS software activation
+	std::vector<SimpleGPCSoftware*> loadedSoftware;// scenario software blocks retained until first activation
+	std::map<std::string,std::string> loadedILOADs;// mission image parameters retained across RAM erasure
 
 	SimpleFCOS_IO* pFCOS_IO;
 	GeneralDisplays* pSystemDisplays;

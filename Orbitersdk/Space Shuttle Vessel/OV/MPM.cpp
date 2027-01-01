@@ -332,19 +332,19 @@ void MPM::OnPreStep( double simt, double simdt, double mjd )
 		else mpm_moved = false;
 	}
 
-	const double dead = MrlDeadface() ? 0.0 : 1.0;
+	const double enabled[3] = {MrlDeadface( 0 ) ? 0.0 : 1.0, MrlDeadface( 1 ) ? 0.0 : 1.0, MrlDeadface( 2 ) ? 0.0 : 1.0};
 	const double oldMRL[3] = {MRL[0], MRL[1], MRL[2]};
-	MRL[0] = range( 0.0, MRL[0] + (simdt * MRL_LATCH_SPEED * (dead * (FWD_MRL_MOTOR_1_PWR.GetVoltage() + FWD_MRL_MOTOR_2_PWR.GetVoltage()))), 1.0 );
-	MRL[1] = range( 0.0, MRL[1] + (simdt * MRL_LATCH_SPEED * (dead * (MID_MRL_MOTOR_1_PWR.GetVoltage() + MID_MRL_MOTOR_2_PWR.GetVoltage()))), 1.0 );
-	MRL[2] = range( 0.0, MRL[2] + (simdt * MRL_LATCH_SPEED * (dead * (AFT_MRL_MOTOR_1_PWR.GetVoltage() + AFT_MRL_MOTOR_2_PWR.GetVoltage()))), 1.0 );
+	MRL[0] = range( 0.0, MRL[0] + (simdt * MRL_LATCH_SPEED * (enabled[0] * (FWD_MRL_MOTOR_1_PWR.GetVoltage() + FWD_MRL_MOTOR_2_PWR.GetVoltage()))), 1.0 );
+	MRL[1] = range( 0.0, MRL[1] + (simdt * MRL_LATCH_SPEED * (enabled[1] * (MID_MRL_MOTOR_1_PWR.GetVoltage() + MID_MRL_MOTOR_2_PWR.GetVoltage()))), 1.0 );
+	MRL[2] = range( 0.0, MRL[2] + (simdt * MRL_LATCH_SPEED * (enabled[2] * (AFT_MRL_MOTOR_1_PWR.GetVoltage() + AFT_MRL_MOTOR_2_PWR.GetVoltage()))), 1.0 );
 
 	// per-motor running flags (the sign of the relay command is direction, not which motor is energized)
-	epsMrlMotor[0][0] = (MRL[0] != oldMRL[0] && FWD_MRL_MOTOR_1_PWR.GetVoltage() != 0.0) ? dead : 0.0;
-	epsMrlMotor[0][1] = (MRL[0] != oldMRL[0] && FWD_MRL_MOTOR_2_PWR.GetVoltage() != 0.0) ? dead : 0.0;
-	epsMrlMotor[1][0] = (MRL[1] != oldMRL[1] && MID_MRL_MOTOR_1_PWR.GetVoltage() != 0.0) ? dead : 0.0;
-	epsMrlMotor[1][1] = (MRL[1] != oldMRL[1] && MID_MRL_MOTOR_2_PWR.GetVoltage() != 0.0) ? dead : 0.0;
-	epsMrlMotor[2][0] = (MRL[2] != oldMRL[2] && AFT_MRL_MOTOR_1_PWR.GetVoltage() != 0.0) ? dead : 0.0;
-	epsMrlMotor[2][1] = (MRL[2] != oldMRL[2] && AFT_MRL_MOTOR_2_PWR.GetVoltage() != 0.0) ? dead : 0.0;
+	epsMrlMotor[0][0] = (MRL[0] != oldMRL[0] && FWD_MRL_MOTOR_1_PWR.GetVoltage() != 0.0) ? enabled[0] : 0.0;
+	epsMrlMotor[0][1] = (MRL[0] != oldMRL[0] && FWD_MRL_MOTOR_2_PWR.GetVoltage() != 0.0) ? enabled[0] : 0.0;
+	epsMrlMotor[1][0] = (MRL[1] != oldMRL[1] && MID_MRL_MOTOR_1_PWR.GetVoltage() != 0.0) ? enabled[1] : 0.0;
+	epsMrlMotor[1][1] = (MRL[1] != oldMRL[1] && MID_MRL_MOTOR_2_PWR.GetVoltage() != 0.0) ? enabled[1] : 0.0;
+	epsMrlMotor[2][0] = (MRL[2] != oldMRL[2] && AFT_MRL_MOTOR_1_PWR.GetVoltage() != 0.0) ? enabled[2] : 0.0;
+	epsMrlMotor[2][1] = (MRL[2] != oldMRL[2] && AFT_MRL_MOTOR_2_PWR.GetVoltage() != 0.0) ? enabled[2] : 0.0;
 	for (int k = 0; k < 3; k++) epsMrl[k] = epsMrlMotor[k][0] + epsMrlMotor[k][1];
 
 	// handle attachment
@@ -721,7 +721,7 @@ void MPM::RunMicroswitches( void )
 		FWD_MRL_LATCH_IND_1_TB.ResetLine();
 		FWD_MRL_LATCH_IND_1_TM.ResetLine();
 
-		if (FWD_MRL_IND_1_PWR && !MrlDeadface())
+		if (FWD_MRL_IND_1_PWR && !MrlDeadface( 0 ))
 		{
 			FWD_MRL_RELEASE_IND_1.SetLine();
 			FWD_MRL_RELEASE_IND_1_TB.SetLine();
@@ -737,7 +737,7 @@ void MPM::RunMicroswitches( void )
 		FWD_MRL_LATCH_IND_2.ResetLine();
 		FWD_MRL_LATCH_IND_2_TM.ResetLine();
 
-		if (FWD_MRL_IND_2_PWR && !MrlDeadface())
+		if (FWD_MRL_IND_2_PWR && !MrlDeadface( 0 ))
 		{
 			FWD_MRL_RELEASE_IND_2.SetLine();
 			FWD_MRL_RELEASE_IND_2_TM.SetLine();
@@ -750,7 +750,7 @@ void MPM::RunMicroswitches( void )
 	}
 	else if (MRL[0] == 0.0)
 	{
-		if (FWD_MRL_IND_1_PWR && !MrlDeadface())
+		if (FWD_MRL_IND_1_PWR && !MrlDeadface( 0 ))
 		{
 			FWD_MRL_LATCH_IND_1.SetLine();
 			FWD_MRL_LATCH_IND_1_TB.SetLine();
@@ -767,7 +767,7 @@ void MPM::RunMicroswitches( void )
 		FWD_MRL_RELEASE_IND_1_TB.ResetLine();
 		FWD_MRL_RELEASE_IND_1_TM.ResetLine();
 
-		if (FWD_MRL_IND_2_PWR && !MrlDeadface())
+		if (FWD_MRL_IND_2_PWR && !MrlDeadface( 0 ))
 		{
 			FWD_MRL_LATCH_IND_2.SetLine();
 			FWD_MRL_LATCH_IND_2_TM.SetLine();
@@ -801,7 +801,7 @@ void MPM::RunMicroswitches( void )
 		MID_MRL_LATCH_IND_1_TB.ResetLine();
 		MID_MRL_LATCH_IND_1_TM.ResetLine();
 
-		if (MID_MRL_IND_1_PWR && !MrlDeadface())
+		if (MID_MRL_IND_1_PWR && !MrlDeadface( 1 ))
 		{
 			MID_MRL_RELEASE_IND_1.SetLine();
 			MID_MRL_RELEASE_IND_1_TB.SetLine();
@@ -817,7 +817,7 @@ void MPM::RunMicroswitches( void )
 		MID_MRL_LATCH_IND_2.ResetLine();
 		MID_MRL_LATCH_IND_2_TM.ResetLine();
 
-		if (MID_MRL_IND_2_PWR && !MrlDeadface())
+		if (MID_MRL_IND_2_PWR && !MrlDeadface( 1 ))
 		{
 			MID_MRL_RELEASE_IND_2.SetLine();
 			MID_MRL_RELEASE_IND_2_TM.SetLine();
@@ -830,7 +830,7 @@ void MPM::RunMicroswitches( void )
 	}
 	else if (MRL[1] == 0.0)
 	{
-		if (MID_MRL_IND_1_PWR && !MrlDeadface())
+		if (MID_MRL_IND_1_PWR && !MrlDeadface( 1 ))
 		{
 			MID_MRL_LATCH_IND_1.SetLine();
 			MID_MRL_LATCH_IND_1_TB.SetLine();
@@ -847,7 +847,7 @@ void MPM::RunMicroswitches( void )
 		MID_MRL_RELEASE_IND_1_TB.ResetLine();
 		MID_MRL_RELEASE_IND_1_TM.ResetLine();
 
-		if (MID_MRL_IND_2_PWR && !MrlDeadface())
+		if (MID_MRL_IND_2_PWR && !MrlDeadface( 1 ))
 		{
 			MID_MRL_LATCH_IND_2.SetLine();
 			MID_MRL_LATCH_IND_2_TM.SetLine();
@@ -881,7 +881,7 @@ void MPM::RunMicroswitches( void )
 		AFT_MRL_LATCH_IND_1_TB.ResetLine();
 		AFT_MRL_LATCH_IND_1_TM.ResetLine();
 
-		if (AFT_MRL_IND_1_PWR && !MrlDeadface())
+		if (AFT_MRL_IND_1_PWR && !MrlDeadface( 2 ))
 		{
 			AFT_MRL_RELEASE_IND_1.SetLine();
 			AFT_MRL_RELEASE_IND_1_TB.SetLine();
@@ -897,7 +897,7 @@ void MPM::RunMicroswitches( void )
 		AFT_MRL_LATCH_IND_2.ResetLine();
 		AFT_MRL_LATCH_IND_2_TM.ResetLine();
 
-		if (AFT_MRL_IND_2_PWR && !MrlDeadface())
+		if (AFT_MRL_IND_2_PWR && !MrlDeadface( 2 ))
 		{
 			AFT_MRL_RELEASE_IND_2.SetLine();
 			AFT_MRL_RELEASE_IND_2_TM.SetLine();
@@ -910,7 +910,7 @@ void MPM::RunMicroswitches( void )
 	}
 	else if (MRL[2] == 0.0)
 	{
-		if (AFT_MRL_IND_1_PWR && !MrlDeadface())
+		if (AFT_MRL_IND_1_PWR && !MrlDeadface( 2 ))
 		{
 			AFT_MRL_LATCH_IND_1.SetLine();
 			AFT_MRL_LATCH_IND_1_TB.SetLine();
@@ -927,7 +927,7 @@ void MPM::RunMicroswitches( void )
 		AFT_MRL_RELEASE_IND_1_TB.ResetLine();
 		AFT_MRL_RELEASE_IND_1_TM.ResetLine();
 
-		if (AFT_MRL_IND_2_PWR && !MrlDeadface())
+		if (AFT_MRL_IND_2_PWR && !MrlDeadface( 2 ))
 		{
 			AFT_MRL_LATCH_IND_2.SetLine();
 			AFT_MRL_LATCH_IND_2_TM.SetLine();

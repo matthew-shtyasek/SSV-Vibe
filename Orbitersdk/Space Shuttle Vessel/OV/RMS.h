@@ -143,6 +143,7 @@ public:
 	 * to the software and gets the commands of rate of the joints through the mailbox (the bus).
 	 */
 	void SetGpcLogic( pdrs::Logic* logic );
+	void ResetGpcImage( void );
 	pdrs::Logic* GetGpcLogic( void ) const {return gpcLogic;}
 	pdrs::Mailbox& GetMailbox( void ) {return mailbox;}
 
@@ -399,11 +400,14 @@ private:
 	bool severed[4];
 	bool jettisoned;
 	bool jettMeshHidden;
-	DiscInPort pyroDeadface;// RMS LATCHES switch in DEADFACE
+	DiscInPort pyroDeadface, pyroGroundReset;// RMS LATCHES switch
+	bool mrlDeadfaced;
 	bool PyroPowered( void ) const;
-	void UpdateJettison( void );
+	bool UpdateJettison( void );
 	void JettisonArm( void );
-	bool MrlDeadface( void ) const override {return pyroDeadface.IsSet();}
+	void GetRetainedSupports( bool retained[3] ) const;
+	bool MrlDeadface( int latch ) const override {return mrlDeadfaced || bundleCut[latch + 1] || severed[latch + 1];}
+	bool ArmConnected( void ) const {return !bundleCut[0] && !severed[0] && !jettisoned;}
 	bool autoBrake;// the auto brakes were set by the MCIU (consistency check, AUTO BRAKE CK of SPEC 94): the BRAKES switch has to be cycled ON and OFF
 	bool epsPrevValid;
 	bool capOffsetValid;

@@ -17,6 +17,8 @@ Date         Developer
 #include "MasterTimingUnit.h"
 #include <DiscreteBundleManager.h>
 #include "../GPCPower.h"
+#include "../eps/PowerSystem.h"
+#include "../Atlantis.h"
 #include "MathSSV.h"
 
 //////////////////////////////////////////////////////////////////////
@@ -130,8 +132,9 @@ void MasterTimingUnit::OnPreStep(double simt, double simdt, double mjd)
 {
 	if (!mtuPortsBound) BindPowerInputs();
 	// redundant feeds: ESS 1BC MTU A or ESS 2CA MTU B (COM 2.6); with both lost the accumulators stop and hold their value
-	const bool feedA = mtuCb[0].IsSet() && !mtuEssLost[0].IsSet();
-	const bool feedB = mtuCb[1].IsSet() && !mtuEssLost[1].IsSet();
+	const eps::PowerSystem* eps = STS()->GetPowerSystem();
+	const bool feedA = mtuCb[0].IsSet() && !mtuEssLost[0].IsSet() && ((eps == NULL) || eps->MtuBranchAvailable( 0 ));
+	const bool feedB = mtuCb[1].IsSet() && !mtuEssLost[1].IsSet() && ((eps == NULL) || eps->MtuBranchAvailable( 1 ));
 	mtuPowered = feedA || feedB;
 	const double dt = mtuPowered ? simdt : 0.0;
 

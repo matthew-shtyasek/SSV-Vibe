@@ -11,13 +11,14 @@ namespace ascentplot
 	/** One point of the mission reference profile. Y is altitude above oapiGetSize (same base as STS()->GetAltitude()). */
 	struct RefSample
 	{
-		double airspeedRelFps;   // TRAJ 1 X: magnitude of velocity relative to the rotating atmosphere [ft/s]
+		double airspeedRelFps;   // TRAJ 1 X: Earth-relative velocity magnitude [ft/s]; nominal no-wind atmosphere
 		double vhiRelFps;        // retained by the [E] offline profile; not the TRAJ 2 chart coordinate
 		double inertialMagFps;   // TRAJ 2 main plot and Vr bar X: magnitude of inertial velocity [ft/s]
 		double altFt;            // altitude above mean reference radius [ft]
 		double pitchDeg;         // reference thrust direction angle above local horizon [deg]
 	};
 
+	enum class MotorType { SPM, HPM, FWC, RSRM };
 	struct RefParams
 	{
 		double earthRadiusM;     // mean radius oapiGetSize [m]
@@ -25,11 +26,22 @@ namespace ascentplot
 		double targetVelMps;     // mission MECOVel [m/s]
 		double targetFpaRad;     // mission MECOFPA [rad]
 		double targetIncRad;     // mission MECOInc [rad]
+		double throttleVelFps[4] = {60.0, 383.0, 617.0, 1397.0};
+		unsigned short throttlePercent[4] = {104, 104, 72, 104};
+		unsigned short maxThrottle = 104;
+		unsigned short minThrottle = 67;
+		double accelLimit = 96.2; // second-stage g-limiting acceleration [ft/s²]
+		double omsAssistSeconds = 59.0; // 0 when OMSASS I-LOAD is disabled
+		MotorType motor = MotorType::RSRM;
+		double launchLatitudeDeg = 28.608385;
+		double srbBackupCueSeconds = 131.28;
+		double srbCommandDelaySeconds = 4.9;
 	};
 
 	/** Reference profile computed offline from fixed nominal SSV propulsion models and mission targets (never from actual flight state). */
-	/** Implemented in AscentDAP.cpp using AscentGuidance and the RSRM/SSME propulsion constants. */
+	/** Implemented in AscentDAP.cpp using AscentGuidance and the configured SRM/SSME propulsion constants. */
 	std::vector<RefSample> BuildAscentReferenceProfile( const RefParams& p );
+	double ReferenceSrbSeparationTime( const RefParams& p );
 
 	/** Linear axis mapping of a chart rectangle. Both the reference polyline and the state/predictor symbols use ToX/ToY. */
 	struct Scale
@@ -43,6 +55,10 @@ namespace ascentplot
 		double ClampY( double y ) const { return (std::clamp)( y, yTop, yBottom ); }
 		double SymbolX( double v ) const { return ClampX( ToX( v ) ); }
 		double SymbolY( double h ) const { return ClampY( ToY( h ) ); }
+		bool Contains( double v, double h ) const
+		{
+			return v >= vMin && v <= vMax && h >= hMin && h <= hMax;
+		}
 
 		/** Liang-Barsky clipping in MDU pixels; off-chart reference segments are not drawn. */
 		bool ClipSegment( double& ax, double& ay, double& bx, double& by ) const
@@ -153,17 +169,37 @@ namespace ascentplot
 		double velocityFps = 0.0, altFt = 0.0;
 	};
 
+	/** The exact native coordinates supplied to the trajectory display, including hidden out-of-range markers. */
+	struct PredictionMarker
+	{
+		double horizonSeconds = 0.0;
+		PredState position;
+		bool visible = false;
+	};
+
+	struct PredictionSnapshot
+	{
+		unsigned int majorMode = 0, markerCount = 0;
+		bool sampleValid = false, historyReady = false;
+		double sampleMET = 0.0;
+		PredState sample;
+		PredictionMarker markers[2];
+	};
+
 	/**
 	 * FSSR ascent display predictor history (STS 83-0020V3-34, B.4.160.1/.2 and B.4.206.1/.2).
-	 * Four samples are retained at 0.96 s intervals. The median of the three successive deltas rejects
-	 * a single sample spike; the 20/30/60 s prediction is linear in V and quadratic in altitude.
+	 * Retain four navigation samples at nominal 0.96 s intervals. Use the actual elapsed time for
+	 * each difference because simulator steps need not coincide with a sampling epoch.
+	 * The 20/30/60 s prediction is linear in V and quadratic in altitude.
 	 */
 	class PredictorHistory
 	{
 		static constexpr double SAMPLE_INTERVAL = 0.96;
 		unsigned int activeGate = 0;
 		bool initialized = false;
+		int sampleCount = 0;
 		double lastSampleTime = 0.0;
+		double T[4] = {0.0, 0.0, 0.0, 0.0};
 		double V[4] = {0.0, 0.0, 0.0, 0.0};
 		double H[4] = {0.0, 0.0, 0.0, 0.0};
 		double HDOT[4] = {0.0, 0.0, 0.0, 0.0};
@@ -174,8 +210,14 @@ namespace ascentplot
 		}
 		void Initialize( unsigned int gate, double sampleTime, double velocityFps, double altFt, double hDotFps )
 		{
-			activeGate = gate; initialized = true; lastSampleTime = sampleTime;
-			for (int i = 0; i < 4; i++) { V[i] = velocityFps; H[i] = altFt; HDOT[i] = hDotFps; }
+			activeGate = gate; initialized = true; lastSampleTime = sampleTime; sampleCount = 1;
+			for (int i = 0; i < 4; i++) { T[i] = sampleTime; V[i] = velocityFps; H[i] = altFt; HDOT[i] = hDotFps; }
+		}
+		double MedianRate( const double (&samples)[4] ) const
+		{
+			return Median3( (samples[3] - samples[2]) / (T[3] - T[2]),
+				(samples[2] - samples[1]) / (T[2] - T[1]),
+				(samples[1] - samples[0]) / (T[1] - T[0]) );
 		}
 	public:
 		/** Returns true only when a new history sample was accepted. A gate/time discontinuity reinitializes all four samples. */
@@ -183,27 +225,29 @@ namespace ascentplot
 		{
 			if (!std::isfinite( sampleTime ) || !std::isfinite( velocityFps ) || !std::isfinite( altFt ) || !std::isfinite( hDotFps )) return false;
 			const double elapsed = sampleTime - lastSampleTime;
-			if (!initialized || activeGate != gate || elapsed < -1.0e-9 || elapsed > (2.0 * SAMPLE_INTERVAL + 1.0e-9))
+			if (!initialized || activeGate != gate || elapsed < -1.0e-9 || elapsed > (4.0 * SAMPLE_INTERVAL + 1.0e-9))
 			{
 				Initialize( gate, sampleTime, velocityFps, altFt, hDotFps );
 				return true;
 			}
 			if (elapsed < (SAMPLE_INTERVAL - 1.0e-9)) return false;
-			for (int i = 0; i < 3; i++) { V[i] = V[i + 1]; H[i] = H[i + 1]; HDOT[i] = HDOT[i + 1]; }
+			for (int i = 0; i < 3; i++) { T[i] = T[i + 1]; V[i] = V[i + 1]; H[i] = H[i + 1]; HDOT[i] = HDOT[i + 1]; }
+			T[3] = sampleTime;
 			V[3] = velocityFps; H[3] = altFt; HDOT[3] = hDotFps;
 			lastSampleTime = sampleTime;
+			if (sampleCount < 4) sampleCount++;
 			return true;
 		}
 		bool IsInitialized() const { return initialized; }
+		bool HasPrediction() const { return sampleCount == 4; }
+		double LastSampleTime() const { return lastSampleTime; }
+		PredState LastSample() const { return {V[3], H[3]}; }
 		PredState Predict( double seconds ) const
 		{
 			PredState s = {V[3], H[3]};
-			if (!initialized || !(seconds > 0.0)) return s;
-			const double deltaV = Median3( V[3] - V[2], V[2] - V[1], V[1] - V[0] );
-			const double deltaH = Median3( H[3] - H[2], H[2] - H[1], H[1] - H[0] );
-			const double deltaHDOT = Median3( HDOT[3] - HDOT[2], HDOT[2] - HDOT[1], HDOT[1] - HDOT[0] );
-			s.velocityFps = V[3] + (deltaV / SAMPLE_INTERVAL) * seconds;
-			s.altFt = H[3] + (deltaH / SAMPLE_INTERVAL) * seconds + 0.5 * (deltaHDOT / SAMPLE_INTERVAL) * seconds * seconds;
+			if (!HasPrediction() || !(seconds > 0.0)) return s;
+			s.velocityFps = V[3] + MedianRate( V ) * seconds;
+			s.altFt = H[3] + MedianRate( H ) * seconds + 0.5 * MedianRate( HDOT ) * seconds * seconds;
 			return s;
 		}
 	};

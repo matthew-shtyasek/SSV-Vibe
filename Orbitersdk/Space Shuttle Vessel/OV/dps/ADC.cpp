@@ -1,5 +1,7 @@
 #include "ADC.h"
 #include "../DisplayPower.h"
+#include "../eps/PowerSystem.h"
+#include "../Atlantis.h"
 #include <DiscreteBundleManager.h>
 #include <MathSSV.h>
 #include "../APU.h"
@@ -114,6 +116,12 @@ namespace dps
 				break;
 		}
 		return;
+	}
+
+	bool ADC::IsPowered( void ) const
+	{
+		const eps::PowerSystem* eps = STS()->GetPowerSystem();
+		return cbPower.IsSet() && !mainLost.IsSet() && ((eps == NULL) || eps->AdcBranchAvailable( (id & 1) ? 0 : 1 ));
 	}
 
 	unsigned short ADC::GetData( const unsigned short idx ) const

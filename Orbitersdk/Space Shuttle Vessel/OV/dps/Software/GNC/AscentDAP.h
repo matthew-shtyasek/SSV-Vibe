@@ -326,8 +326,12 @@ public:
 	double GetInertialVelocity( void ) const;
 	double GetThrustAcceleration( void ) const;
 	double GetTimeRemaining( void ) const;
+	bool HasTimeRemainingEstimate( void ) const;
 	bool GetPegConverged( void ) const { return pegConverged; }
 	bool GetFineCount( void ) const { return finecount; }
+	double GetSRBSeparationMET( void ) const { return tSRBSep; }
+	VECTOR3 GetInsertionPlane( void ) const { return guid.GetIYVector(); }
+	void AdoptStagingForBfsSync( const AscentDAP& source );
 	double GetPegVgoMagnitude( void ) const { return guid.GetVgoMagnitude(); }
 	double GetPegVmissMagnitude( void ) const { return guid.GetVmissMagnitude(); }
 	double GetPegDvsMagnitude( void ) const { return guid.GetDvsMagnitude(); }
@@ -441,6 +445,9 @@ private:
 	//bool bAutopilot, bThrottle;
 	double tSRBSep; //time(MET)
 	double tLastMajorCycle;
+	VECTOR3 restoredAscentPlane = _V( 0.0, 0.0, 0.0 );
+	bool restoreFineCount = false;
+	unsigned short restoredFineThrottle = 0;
 
 	double target_pitch; // target second stage pitch in degrees
 	double CmdPDot; // commanded second stage pitch rate in deg/sec
@@ -448,7 +455,8 @@ private:
 
 	double thrustAcceleration; // a0
 	double ThrAngleP, ThrAngleY;
-	double timeRemaining; // timeRemaining - T
+	double timeRemaining; // PEG TGO at last completed major cycle
+	double pegPredictionMET;
 	VECTOR3 VS, VSP, DVS; // Sensed velocity change
 
 	SSME_SOP* pSSME_SOP;

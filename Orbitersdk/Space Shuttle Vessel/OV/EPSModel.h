@@ -1004,22 +1004,33 @@ class Eps
 		 */
 		void Step( double dt )
 		{
+			Step( dt, []() {return false;} );
+		}
+
+		template<typename RouteLoads>
+		void Step( double dt, RouteLoads routeLoads )
+		{
 			SyncAuxInputs();
-			double left = dt;
-			for (int n = 0; (n < MAX_SUBSTEPS) && (left > 1.0e-9); n++)
+			auto solveAndRoute = [&]()
 			{
 				UpdateInverters();
 				converged = Solve();
+				// Transfer redundant equipment feeds using the current solution before
+				// advancing undervoltage protection or integrating current and energy.
+				if (routeLoads()) converged = Solve();
 				SolveAuxVoltages();
+			};
+			double left = dt;
+			for (int n = 0; (n < MAX_SUBSTEPS) && (left > 1.0e-9); n++)
+			{
+				solveAndRoute();
 				const double h = NextEvent( left );
 				Update( h );
 				left -= h;
 			}
 			if (left > 1.0e-9)
 			{
-				UpdateInverters();
-				converged = Solve();
-				SolveAuxVoltages();
+				solveAndRoute();
 				Update( left );
 			}
 			SolveAuxVoltages();

@@ -2,6 +2,7 @@
 #include "OrbiterFake.h"
 #include <MFDAPI.h>
 #include "../../OV/FlightLog.h"
+#include "../../OV/RMSArmPose.h"
 #include <algorithm>
 #include <direct.h>
 #include <filesystem>
@@ -18,6 +19,7 @@ namespace fake
 	static std::vector<std::unique_ptr<VesselData>> g_bodies;// the celestial bodies (the Earth) that oapiGetObjectByName finds
 	static std::vector<std::string> g_log;
 	static std::vector<Created> g_createdInfo;
+	static std::vector<rmsjettison::Pose> g_rmsCreated;
 	static double g_timeAcc = 1.0;
 	static double g_simt = 0.0, g_dt = 0.05;
 	static bool g_timeAccChanged = false;
@@ -67,6 +69,7 @@ namespace fake
 		g_bodies.back()->mass = 5.97e24;
 		g_log.clear();
 		g_createdInfo.clear();
+		g_rmsCreated.clear();
 		g_timeAcc = 1.0;
 		g_timeAccChanged = false;
 		g_simt = 0.0;
@@ -164,6 +167,11 @@ namespace fake
 	const std::vector<Created>& CreatedVessels( void )
 	{
 		return g_createdInfo;
+	}
+
+	const std::vector<rmsjettison::Pose>& CreatedRmsPoses( void )
+	{
+		return g_rmsCreated;
 	}
 
 	static VesselData* Vd( OBJHANDLE h )
@@ -324,11 +332,12 @@ OBJHANDLE oapiGetVesselByName( char* name )
 	return NULL;
 }
 
-OBJHANDLE oapiCreateVesselEx( const char* name, const char* classname, const void* )
+OBJHANDLE oapiCreateVesselEx( const char* name, const char* classname, const void* status )
 {
 	fake::g_created.emplace_back( new fake::VesselData() );
 	fake::g_created.back()->name = name;
-	fake::g_createdInfo.push_back( {name, classname} );
+	fake::g_createdInfo.push_back( {name, classname, *static_cast<const VESSELSTATUS2*>(status)} );
+	if (rmsjettison::spawning && !_stricmp( classname, "SSV_RMS_Jettisoned" )) fake::g_rmsCreated.push_back( *rmsjettison::spawning );
 	return fake::g_created.back().get();
 }
 
@@ -395,8 +404,14 @@ bool VESSEL::GroundContact( void ) const
 	return fake::Data( this ).groundContact;
 }
 
-void VESSEL::GetStatusEx( void* ) const
+void VESSEL::GetStatusEx( void* status ) const
 {
+	auto* vs = static_cast<VESSELSTATUS2*>(status);
+	const auto& data = fake::Data( this );
+	vs->rpos = data.gpos;
+	vs->rvel = data.gvel;
+	vs->vrot = data.angularVel;
+	vs->status = data.flightStatus;
 }
 
 void VESSEL::GetGlobalPos( VECTOR3& pos ) const

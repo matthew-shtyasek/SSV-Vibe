@@ -47,6 +47,12 @@ namespace comm
 	{
 	}
 
+	bool DeployedAssembly::ElectronicsPowered( void ) const
+	{
+		const eps::PowerSystem* eps = STS()->GetPowerSystem();
+		return !jettisoned && ((eps == NULL) || (eps->BusElectronicsPowered( epsmodel::N_MNB ) && !eps->PowerdownGroup( 2 )));
+	}
+
 	void DeployedAssembly::Realize( void )
 	{
 		DiscreteBundle* pBundle = BundleManager()->CreateBundle( "KuBandAntennaControl", 16 );
@@ -74,15 +80,25 @@ namespace comm
 	{
 		// the jettison: the ARM and JETT switches of panel A14 on, with the pyro circuits powered [E]: a guillotine cuts the cables to the assembly and a clamp that holds it to the pivot is released; no force
 		// separates it (the orbiter maneuvers away from it, the model has the assembly gone after the time of the operation)
-		if (jettisoned) return;
 		const eps::PowerSystem* pEps = STS()->GetPowerSystem();
-		if (PyroArm.IsSet() && PyroJett.IsSet() && ((pEps == NULL) || pEps->AnyMainBusPowered())) jettisonTimer += simdt;
-		else jettisonTimer = 0.0;
-		if (jettisonTimer >= JETTISON_TIME)
+		if (!jettisoned)
 		{
-			jettisoned = true;
-			STS()->SetMeshVisibilityMode( mesh_idx, MESHVIS_NEVER );
-			oapiWriteLog( "(SSV_OV) [KU] the deployed assembly of the Ku-band antenna is jettisoned" );
+			if (PyroArm.IsSet() && PyroJett.IsSet() && ((pEps == NULL) || pEps->AnyMainBusPowered())) jettisonTimer += simdt;
+			else jettisonTimer = 0.0;
+			if (jettisonTimer >= JETTISON_TIME)
+			{
+				jettisoned = true;
+				STS()->SetMeshVisibilityMode( mesh_idx, MESHVIS_NEVER );
+				oapiWriteLog( "(SSV_OV) [KU] the deployed assembly of the Ku-band antenna is jettisoned" );
+			}
+		}
+		if (!ElectronicsPowered())
+		{
+			BoomStowEnableII.ResetLine();
+			AlphaMIP.ResetLine();
+			BetaMIP.ResetLine();
+			AlphaEncoder.ResetLine();
+			BetaEncoder.ResetLine();
 			return;
 		}
 
@@ -170,6 +186,12 @@ namespace comm
 			jettisoned = true;
 			return true;
 		}
+		else if (!_strnicmp( line, "JETTISON_TIMER", 14 ))
+		{
+			sscanf_s( line + 14, "%lf", &jettisonTimer );
+			if (!(jettisonTimer >= 0.0 && jettisonTimer < JETTISON_TIME)) jettisonTimer = 0.0;
+			return true;
+		}
 		else if (!_strnicmp( line, "LOCKINGPIN1", 11 ))
 		{
 			sscanf_s( line + 11, "%lf", &LockingPin1 );
@@ -188,6 +210,7 @@ namespace comm
 		oapiWriteScenario_float( scn, "ALPHA", alpha );
 		oapiWriteScenario_float( scn, "BETA", beta );
 		if (jettisoned) oapiWriteScenario_string( scn, "JETTISONED", "" );
+		else if (jettisonTimer > 0) oapiWriteScenario_float( scn, "JETTISON_TIMER", jettisonTimer );
 		if (LockingPin1 < 1) oapiWriteScenario_float( scn, "LOCKINGPIN1", LockingPin1 );
 		if (LockingPin2 < 1) oapiWriteScenario_float( scn, "LOCKINGPIN2", LockingPin2 );
 		return;

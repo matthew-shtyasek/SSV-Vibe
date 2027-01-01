@@ -443,7 +443,7 @@ namespace vc
 			const discsignals::DiscreteBundle* pBreakers = STS()->BundleManager()->FindBundle( MDU_BREAKER_BUNDLE );
 			breakerVolts = (pBreakers != NULL) ? pBreakers->GetVoltage( static_cast<unsigned short>(usMDUID) ) : 0.0;
 		}
-		const bool busOk = (ps == NULL) || ps->BusElectronicsPowered( epsmodel::N_MNA + MDU_MAIN_BUS[usMDUID] );
+	const bool busOk = (ps == NULL) || (ps->BusElectronicsPowered( epsmodel::N_MNA + MDU_MAIN_BUS[usMDUID] ) && ps->MduBranchAvailable( usMDUID ));
 		const bool idpOk = (driver != NULL) && driver->IsPowered();
 		// any loss of supply (knob, R14 breaker, main bus, driving IDP) gives a dark black screen (never Orbiter's blue default MFD background)
 		return displaypower::MduSupplyState( bPowerKnob, isCrt, breakerVolts, busOk, idpOk ) == displaypower::MDU_SUPPLY_OK;

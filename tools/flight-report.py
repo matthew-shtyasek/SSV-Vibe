@@ -56,6 +56,17 @@ TOUCHDOWN_X_RANGE_FT = (1000.0, 4000.0)  # the aim point is 2500 ft down the run
 TOUCHDOWN_MIN_KEAS = ((200000.0, 185.0), (220000.0, 195.0), (1e9, 205.0))  # the lowest touchdown speed at 1000 ft by the weight, lb to KEAS (JSC-23266 appendix B)
 TOUCHDOWN_SPEED_EXCESS_KEAS = 15.0  # a touchdown this much over the speed of its weight is called fast [E]
 TOUCHDOWN_Y_LIMIT_FT = 50.0  # a touchdown further from the centerline is called off-center [E]
+# Known individual landing strips in the SSV runway database (length, width in ft).
+# NASA ALT, KSC SLF and White Sands HAER; EDWARDSAFBI13-100 tables 4.1/4.4.
+LANDING_STRIPS_FT = {
+    'KSC15': (15000, 300), 'KSC33': (15000, 300),
+    'EDW04': (14013, 300), 'EDW22': (15013, 300),
+    'EDW05': (15000, 300), 'EDW23': (15000, 300),
+    'EDW15': (16300, 300), 'EDW33': (16300, 300),
+    'EDW17': (15000, 300), 'EDW35': (15000, 300),
+    'EDW18': (15000, 300), 'EDW36': (15000, 300),
+    'NOR05': (15000, 300), 'NOR17': (15000, 300), 'NOR23': (15000, 300), 'NOR35': (15000, 300),
+}
 LANDING_CAUSES = {'td_sink': ('speed', 'pitch', 'range', 'wind'), 'td_speed': ('speed', 'wind'), 'td_pitch': ('pitch', 'speed'), 'td_range': ('speed', 'range', 'wind'), 'td_lateral': ('lateral', 'wind')}  # the causes that are checked for a landing anomaly
 CAUSE_LOOKBACK_S = 120.0  # the log is searched this far back from an anomaly for what led to it
 LARGE_LOAD_STEP_KW = 2.0  # a rise of the electrical load of this much within the lookback is a large load switched on [E]
@@ -1136,6 +1147,9 @@ class Run:
     def analyse_brakes(self):
         self.touchdown = None
         if self.td is not None:
+            if self.td['reason']:
+                self.event(self.td['t'], 'LANDING', 'Ground contact outside landing criteria: ' + self.td['reason'].replace('_', ' '), key=True)
+                return
             self.touchdown = self.td['t']
             self.event(self.touchdown, 'LANDING', 'Touchdown (weight on wheels NLG/LMG/RMG = %s)' % self.td['wow'], key=True)
             if self.stop is not None:
@@ -1156,11 +1170,14 @@ class Run:
         return '%.0f m (%.0f ft) in %s' % (distance_m(self.td['lat'], self.td['lon'], self.stop['lat'], self.stop['lon']),
                                            distance_m(self.td['lat'], self.td['lon'], self.stop['lat'], self.stop['lon']) * FT_PER_M, hms(self.stop['t'] - self.td['t']))
 
-    # ---- the log of the flight: NAV, GUID, MM, MSG, CW, TOUCHDOWN, STOP
+    # ---- the log of the flight: NAV, GUID, ASC, ASC_TRUTH, ASC_EVENT, MM, MSG, CW, BEV, TOUCHDOWN, GROUND_CONTACT, STOP
     def analyse_flight_data(self):
         self.nav, self.guid, self.mms, self.msgs, self.alarms = [], [], [], [], []
         self.payload_ops, self.arm, self.dock_ops = [], [], []
+        self.authority = []
+        self.asc_guidance, self.asc_truth, self.asc_events = [], [], []
         self.td = self.stop = None
+        rollout_failed = False
         self.entry_t = None
         for ln in self.nav_lines:
             tag = ln.split(' ', 1)[0]
@@ -1177,10 +1194,22 @@ class Run:
             elif tag == 'GUID':
                 d['t'] = t
                 self.guid.append(d)
+            elif tag in ('ASC', 'ASC_TRUTH', 'ASC_EVENT'):
+                d['t'] = t
+                if tag == 'ASC':
+                    self.asc_guidance.append(d)
+                elif tag == 'ASC_TRUTH':
+                    self.asc_truth.append(d)
+                else:
+                    self.asc_events.append(d)
             elif tag == 'MM':
                 self.mms.append(dict(t=t, frm=int(num(d, 'from')), to=int(num(d, 'to')), stage=d.get('stage', '')))
             elif tag == 'CW':
                 self.alarms.append(dict(t=t, kind=d.get('kind', '')))
+            elif tag == 'BEV' and d.get('kind') == 'AUTH':
+                state = dict(t=t, engaged=d.get('eng') == '1', tracking=d.get('trk') == '1',
+                             pass_command=d.get('can_p') == '1', bfs_command=d.get('can_b') == '1')
+                self.authority.append(state)
             elif tag == 'PAYLOAD':
                 self.payload_ops.append(dict(t=t, op=d.get('op', ''), latch=d.get('latch', ''), name=d.get('name', ''), mass=num(d, 'mass')))
             elif tag == 'ARM':
@@ -1188,13 +1217,50 @@ class Run:
                 self.arm.append(d)
             elif tag == 'DOCK':
                 self.dock_ops.append(dict(t=t, event=d.get('event', ''), target=d.get('target', '').replace('_', ' ')))
-            elif tag == 'TOUCHDOWN' and self.td is None:
+            elif tag in ('TOUCHDOWN', 'GROUND_CONTACT') and self.td is None:
                 self.td = dict(t=t, lat=num(d, 'lat'), lon=num(d, 'lon'), heading=num(d, 'heading'), pitch=num(d, 'pitch'), bank=num(d, 'bank'), gs=num(d, 'gs'), tas=num(d, 'tas'),
                                sink=num(d, 'sink'), mass=num(d, 'mass'), wow=d.get('wow', '000'), rwy=d.get('rwy', ''), x_ft=num(d, 'x_ft', None) if 'x_ft' in d else None,
-                               y_ft=num(d, 'y_ft', None) if 'y_ft' in d else None)
-            elif tag == 'STOP' and self.td is not None and self.stop is None:
-                self.stop = dict(t=t, lat=num(d, 'lat'), lon=num(d, 'lon'), heading=num(d, 'heading'), x_ft=num(d, 'x_ft', None) if 'x_ft' in d else None,
-                                 y_ft=num(d, 'y_ft', None) if 'y_ft' in d else None)
+                               y_ft=num(d, 'y_ft', None) if 'y_ft' in d else None, reason=d.get('reason', 'unverified_contact') if tag == 'GROUND_CONTACT' else '')
+                strip = self.td['rwy'].replace('_', '').upper()[:5]
+                legacy_length, legacy_width = LANDING_STRIPS_FT.get(strip, (0.0, 0.0))
+                self.td['runway_length'] = num(d, 'rwy_len_ft', legacy_length)
+                self.td['runway_width'] = num(d, 'rwy_width_ft', legacy_width)
+                # Legacy logs classified all ground contacts as touchdown. Keep the measurements for the anomaly analysis.
+                if not self.td['reason']:
+                    td = self.td
+                    if td['wow'][1:] == '00':
+                        td['reason'] = 'no_main_gear'
+                    elif td['sink'] * FT_PER_M > TOUCHDOWN_SINK_LIMIT_FT_S:
+                        td['reason'] = 'sink_rate'
+                    elif td['gs'] * KT_PER_MS > TOUCHDOWN_GS_LIMIT_KT:
+                        td['reason'] = 'ground_speed'
+                    elif not all(math.isfinite(td[k]) for k in ('sink', 'gs', 'pitch', 'bank')):
+                        td['reason'] = 'unobserved_contact'
+                    elif not -3.5 <= td['pitch'] <= TOUCHDOWN_PITCH_LIMIT_DEG:
+                        td['reason'] = 'pitch'
+                    elif abs(td['bank']) > 5.0:
+                        td['reason'] = 'bank'
+                    elif not td['rwy'] or not all(td[k] is not None and math.isfinite(td[k]) for k in ('x_ft', 'y_ft')):
+                        td['reason'] = 'unverified_runway'
+                    elif (td['x_ft'] < 0 or (td['runway_length'] > 0 and td['x_ft'] > td['runway_length'])
+                          or abs(td['y_ft']) > (td['runway_width'] * 0.5 if td['runway_width'] > 0 else 1000)):
+                        td['reason'] = 'off_selected_runway'
+                    elif not all(math.isfinite(td[k]) and td[k] > 0 for k in ('runway_length', 'runway_width')):
+                        td['reason'] = 'unverified_runway_width'
+            elif tag == 'STOP' and self.td is not None and not self.td['reason'] and self.stop is None and not rollout_failed:
+                x, y = num(d, 'x_ft', float('nan')), num(d, 'y_ft', float('nan'))
+                same_runway = d.get('rwy', self.td['rwy']).replace('_', '').upper()[:5] == self.td['rwy'].replace('_', '').upper()[:5]
+                if same_runway and 0 <= x <= self.td['runway_length'] and abs(y) <= self.td['runway_width'] * 0.5:
+                    self.stop = dict(t=t, lat=num(d, 'lat'), lon=num(d, 'lon'), heading=num(d, 'heading'), x_ft=x, y_ft=y)
+                else:
+                    rollout_failed = True
+                    self.event(t, 'LANDING', 'Rollout incomplete: unverified or off-runway wheel stop', key=True)
+                    self.anomaly(t, 'LANDING', 'Rollout incomplete', 'Unverified or off-runway wheel stop', severity='Major', kind='rollout_incomplete')
+            elif tag == 'ROLLOUT_INCOMPLETE':
+                rollout_failed = True
+                reason = d.get('reason', 'unverified_contact').replace('_', ' ')
+                self.event(t, 'LANDING', 'Rollout incomplete: ' + reason, key=True)
+                self.anomaly(t, 'LANDING', 'Rollout incomplete', reason, severity='Major', kind='rollout_incomplete')
         # the entry begins at the first major mode of the deorbit and entry
         for m in self.mms:
             if m['to'] // 100 in ENTRY_MM_STAGES and (self.entry_t is None):
@@ -1208,6 +1274,22 @@ class Run:
             self.event(m['t'], 'C/W', 'Fault message, class %d: %s' % (m['cls'], m['text']), key=m['cls'] in (2, 3))
         for a in self.alarms:
             self.event(a['t'], 'C/W', {'PRI': 'Master alarm (primary C/W)', 'BU': 'Backup C/W alarm', 'SM': 'SM ALERT tone'}.get(a['kind'], 'Alarm ' + a['kind']), key=True)
+        for i, state in enumerate(self.authority):
+            prev = self.authority[i - 1] if i else None
+            if prev is None:
+                self.event(state['t'], 'DPS', 'Initial BFS state: %s, tracking %s' % ('engaged' if state['engaged'] else 'disengaged', 'PASS' if state['tracking'] else 'inactive'))
+            else:
+                if state['engaged'] != prev['engaged']:
+                    self.event(state['t'], 'DPS', 'BFS ' + ('engaged' if state['engaged'] else 'disengaged'), key=True)
+                if state['tracking'] != prev['tracking']:
+                    self.event(state['t'], 'DPS', 'BFS ' + ('tracking PASS' if state['tracking'] else 'tracking ended'), key=True)
+            if prev is None or any(state[k] != prev[k] for k in ('pass_command', 'bfs_command')):
+                self.event(state['t'], 'DPS', 'Flight command authority: PASS=%d BFS=%d' % (state['pass_command'], state['bfs_command']), key=True)
+        for a in self.asc_events:
+            if a.get('kind') == 'SSME_ZERO':
+                self.event(a['t'], 'ASCENT', 'All three SSME thrust levels reached zero', key=True)
+            elif a.get('kind') == 'MECO_STATE' and a.get('init') != '1':
+                self.event(a['t'], 'ASCENT', 'GPC %s MECO command=%s confirmed=%s' % (a.get('gpc', '?'), a.get('cmd', '?'), a.get('confirmed', '?')), key=a.get('can') == '1')
         self.rcs_min = [kv(ln) for ln in self.rcs_lines if ln.startswith('RCS ')]
         self.rcs_sampled = None
         if len(self.rcs_min) >= 2:
@@ -1240,6 +1322,67 @@ class Run:
             self.ascent.update(t1=cut, m1=m1, dm=self.ascent['m0'] - m1, dur=dur, flow=(self.ascent['m0'] - m1) / dur)
         self.check_flight_data()
 
+    def ascent_prediction_diagnostics(self):
+        """Retrospective prediction errors in native chart units, excluding phase changes and reloads."""
+        truth = sorted(self.asc_truth, key=lambda a: a['t'])
+        times = [a['t'] for a in truth]
+        load_times = [d['met_t'] for d in self.loads_by_kind.get('nav', [])[1:]]
+        commands = {}
+        for e in self.asc_events:
+            if e.get('kind') == 'MECO_STATE' and e.get('init') != '1' and e.get('cmd') == '1':
+                commands.setdefault(e.get('gpc'), e['t'])
+        actual_cutoff = next((e['t'] for e in self.asc_events if e.get('kind') == 'MECO_STATE' and e.get('init') != '1'
+                              and e.get('cmd') == '1' and e.get('can') == '1'), None)
+        groups, tgo_errors = {}, collections.defaultdict(list)
+        seen = set()
+        missing = float('nan')
+
+        for row in self.asc_guidance:
+            gpc, mm = row.get('gpc'), row.get('mm')
+            cutoff = commands.get(gpc)
+            if cutoff is not None and row.get('tgo_valid') == '1' and row['t'] <= cutoff:
+                tgo = num(row, 'tgo_s', missing)
+                if math.isfinite(tgo) and not any(row['t'] < x <= cutoff for x in load_times):
+                    tgo_errors[gpc].append(abs(tgo - (cutoff - row['t'])))
+            if mm not in ('102', '103') or row.get('sample_valid') != '1' or row.get('history_ready') != '1':
+                continue
+            sample_t = row['t'] + num(row, 'sample_met', missing) - num(row, 'clock_met', missing)
+            if not math.isfinite(sample_t) or sample_t > row['t'] + 0.1:
+                continue
+            for prefix in ('pred1', 'pred2'):
+                horizon = num(row, prefix + '_horizon_s', 0)
+                if horizon not in (20, 30, 60):
+                    continue
+                key = (gpc, mm, horizon)
+                sample_key = key + (round(sample_t, 1),)
+                if sample_key in seen:
+                    continue
+                seen.add(sample_key)
+                group = groups.setdefault(key, dict(v=[], h=[], hidden=0, skipped=0))
+                group['hidden'] += int(row.get(prefix + '_visible') != '1')
+                target = sample_t + horizon
+                j = bisect.bisect_left(times, target)
+                if (j == len(truth) or (j == 0 and times[0] != target)
+                        or any(sample_t < x <= target for x in load_times)
+                        or (mm == '103' and actual_cutoff is not None and target > actual_cutoff)):
+                    group['skipped'] += 1
+                    continue
+                before, after = (truth[j], truth[j]) if times[j] == target else (truth[j - 1], truth[j])
+                if before.get('mm') != mm or after.get('mm') != mm or after['t'] - before['t'] > 2.0:
+                    group['skipped'] += 1
+                    continue
+                f = (target - before['t']) / (after['t'] - before['t']) if after['t'] > before['t'] else 0.0
+                vkey = 'vrel_fps' if mm == '102' else 'vi_fps'
+                values = [num(before, vkey, missing), num(after, vkey, missing), num(before, 'alt_ft', missing),
+                          num(after, 'alt_ft', missing), num(row, prefix + '_v_fps', missing), num(row, prefix + '_h_ft', missing)]
+                if not all(math.isfinite(x) for x in values):
+                    group['skipped'] += 1
+                    continue
+                v0, v1, h0, h1, vp, hp = values
+                group['v'].append(abs(vp - (v0 + f * (v1 - v0))))
+                group['h'].append(abs(hp - (h0 + f * (h1 - h0))))
+        return groups, tgo_errors
+
     def check_flight_data(self):
         """The anomalies that the flight data show: a load factor over its limit, a hard touchdown."""
         ascent, entry = self.ascent_window(), self.entry_window()
@@ -1249,6 +1392,8 @@ class Run:
                 self.anomaly(over[0]['t'], 'GNC', '%s load factor above the limit' % name, 'Load factor %.2f g (limit %.1f g) in %d samples.' % (max(num(d, 'load') for d in over), limit, len(over)), severity='Moderate', kind='load_factor')
         td = self.td
         if td is not None:
+            if td['reason']:
+                self.anomaly(td['t'], 'LANDING', 'Ground contact outside landing criteria', td['reason'].replace('_', ' '), severity='Major', kind='ground_contact')
             if td['sink'] * FT_PER_M > TOUCHDOWN_SINK_LIMIT_FT_S:
                 self.anomaly(td['t'], 'LANDING', 'High sink rate at touchdown', 'Sink rate %.1f ft/s (limit %.1f ft/s).' % (td['sink'] * FT_PER_M, TOUCHDOWN_SINK_LIMIT_FT_S), severity='Major', kind='td_sink')
             if td['gs'] * KT_PER_MS > TOUCHDOWN_GS_LIMIT_KT:
@@ -2101,7 +2246,9 @@ def section_payload(run, mission):
             rows.append((esc(objective), '<span class="v-low">Not in the record</span>', '-', 'no operation of the arm and no step of the mass of that kind in the log'))
     if run.td is not None:
         name, _ = site_name(run.td['lat'], run.td['lon'])
-        rows.append(('Land', '<span class="v-ok">Landed</span>', esc(run.met(run.td['t'])), esc(name) + ', %.0f kt' % (run.td['gs'] * KT_PER_MS)))
+        status = '<span class="v-low">Ground contact outside landing criteria</span>' if run.td['reason'] else (
+            '<span class="v-ok">Landed and stopped</span>' if run.stop is not None else '<span class="v-low">Touchdown recorded; wheel stop unverified</span>')
+        rows.append(('Land', status, esc(run.met(run.td['t'])), esc(name) + ', %.0f kt' % (run.td['gs'] * KT_PER_MS)))
     payloads = []
     for sdict in (run.states if has_payload_content(run, mission) else []):
         name = sdict.get('payload')
@@ -2344,11 +2491,52 @@ def nav_series(rows, key, scale=1.0, t0=None):
     return [(d['t'], num(d, key) * scale) for d in rows]
 
 
+def section_ascent_telemetry(run):
+    if not (run.asc_guidance or run.asc_truth or run.asc_events):
+        return ''
+    h = ['<h4>Ascent guidance and cutoff telemetry</h4>']
+    rows = []
+    for event in run.asc_events:
+        if event.get('kind') == 'SSME_ZERO':
+            rows.append(('All SSME thrust levels zero', esc(run.met(event['t'])), 'Physical engine-level observation'))
+            after = next((d for d in run.asc_truth if event['t'] <= d['t'] <= event['t'] + 2.0), None)
+            if after is not None:
+                description = 'Inertial velocity %.2f m/s; radius %.1f m; FPA %.3f deg' % (
+                    num(after, 'vi_fps') / FT_PER_M, num(after, 'radius_m'), num(after, 'fpa_deg'))
+                if after.get('apsides_valid') == '1':
+                    description += '; HA %.2f nmi, HP %.2f nmi' % (num(after, 'apo_m') / NMI_M, num(after, 'per_m') / NMI_M)
+                rows.append(('First physical sample after zero thrust', esc(run.met(after['t'])), esc(description)))
+        elif event.get('kind') == 'MECO_STATE' and event.get('init') != '1':
+            rows.append(('GPC %s MECO command / confirmed' % esc(event.get('gpc', '?')), esc(run.met(event['t'])),
+                         '%s / %s (commands flight: %s)' % (esc(event.get('cmd', '?')), esc(event.get('confirmed', '?')), esc(event.get('can', '?')))))
+    if rows:
+        h.append(table(['Event', 'MET', 'Observation'], rows))
+
+    def p90(values):
+        return sorted(values)[math.ceil(len(values) * 0.9) - 1] if values else None
+
+    groups, tgo = run.ascent_prediction_diagnostics()
+    if groups:
+        rows = []
+        for (gpc, mm, horizon), stats in sorted(groups.items()):
+            n = len(stats['v'])
+            rows.append((esc(gpc), esc(mm), '%.0f s' % horizon, str(n), str(stats['hidden']), str(stats['skipped']),
+                         '%.1f' % p90(stats['v']) if n else '—', '%.1f' % p90(stats['h']) if n else '—'))
+        h.append(table(['GPC', 'MM', 'Horizon', 'Compared', 'Hidden', 'Skipped', 'p90 |ΔV|, ft/s', 'p90 |ΔH|, ft'], rows))
+        h.append('<p>Each distinct predictor sample is compared once with recorded physical truth at its own future epoch. Comparisons spanning a scenario reload, stage change, cutoff or a truth sampling gap over 2 s are skipped. Hidden counts include out-of-scale markers.</p>')
+    if tgo:
+        h.append(table(['GPC', 'Samples', 'p90 |TGO error|, s', 'Maximum, s'],
+                       [(esc(gpc), str(len(errors)), '%.3f' % p90(errors), '%.3f' % max(errors)) for gpc, errors in sorted(tgo.items())]))
+        h.append('<p>Time-to-go errors use the observed GPC MECO command epoch. Zero engine thrust is recorded separately.</p>')
+    return ''.join(h)
+
+
 def section_ascent(run):
     w = run.ascent_window()
     rows = run.nav_between(*w) if w else []
     if len(rows) < 5:
-        return ''
+        telemetry = section_ascent_telemetry(run)
+        return '<h3><span class="n">3.6</span>Ascent</h3>' + telemetry if telemetry else ''
     h = ['<h3><span class="n">3.6</span>Ascent</h3>']
     qmax = max(rows, key=lambda d: num(d, 'q'))
     gmax = max(rows, key=lambda d: num(d, 'load'))
@@ -2366,6 +2554,7 @@ def section_ascent(run):
         h.append(assessment('The load factor exceeded the %.1f g limit of the ascent (peak %.2f g): the throttle did not hold it.' % (ASCENT_LOAD_LIMIT_G, max(num(d, 'load') for d in over))))
     else:
         h.append(assessment('The load factor stayed under the %.1f g limit of the ascent (peak %.2f g); the maximum dynamic pressure was %.0f psf.' % (ASCENT_LOAD_LIMIT_G, num(gmax, 'load'), num(qmax, 'q') * 0.0208854)))
+    h.append(section_ascent_telemetry(run))
     return ''.join(h)
 
 
@@ -2426,7 +2615,7 @@ def section_entry(run):
     marks = []
     if run.td is not None:
         name, dist = site_name(run.td['lat'], run.td['lon'])
-        marks.append((run.td['lon'], run.td['lat'], 'touchdown', RED))
+        marks.append((run.td['lon'], run.td['lat'], 'ground contact' if run.td['reason'] else 'touchdown', RED))
         marks += [(lon, lat, nm.split(',')[0], STEEL) for nm, lat, lon in SITES if min(pts[0][0], pts[-1][0]) - 3 <= lon <= max(pts[0][0], pts[-1][0]) + 3 and min(p[1] for p in pts) - 3 <= lat <= max(p[1] for p in pts) + 3]
     h.append(track_chart('Ground track of the entry', pts, marks))
     over = [d for d in rows if num(d, 'load') > ENTRY_LOAD_LIMIT_G + 0.05]
@@ -2447,25 +2636,30 @@ def section_landing(run):
     before = [d for d in run.nav if d['t'] <= td['t']]
     keas_td = keas(num(before[-1], 'q')) if before else 0.0
     ke = 0.5 * td['mass'] * td['gs'] ** 2
-    rows = [('Site', esc(name) + ('' if dist <= SITE_MAX_DISTANCE_M else '')), ('Touchdown at MET', '<span class="mono">%s</span>' % esc(run.met(td['t']))), ('Position', '%.4f, %.4f' % (td['lat'], td['lon'])),
+    contact = 'Ground contact' if td['reason'] else 'Touchdown'
+    rows = [('Site', esc(name) + ('' if dist <= SITE_MAX_DISTANCE_M else '')), (contact + ' at MET', '<span class="mono">%s</span>' % esc(run.met(td['t']))), ('Position', '%.4f, %.4f' % (td['lat'], td['lon'])),
             ('Ground speed', '%.0f kt (%.1f m/s)' % (td['gs'] * KT_PER_MS, td['gs'])), ('Equivalent airspeed', '%.0f kt' % keas_td), ('Sink rate', '%.1f ft/s (%.2f m/s)' % (td['sink'] * FT_PER_M, td['sink'])),
             ('Pitch / bank / heading', '%.1f / %.1f / %.1f deg' % (td['pitch'], td['bank'], td['heading'])), ('Landing mass', '%.0f kg (%.0f lb)' % (td['mass'], td['mass'] * KG2LB)),
             ('Kinetic energy to dissipate', '%.0f MJ' % (ke / 1.0e6)), ('Weight on wheels at first contact (NLG/LMG/RMG)', esc(td['wow']))]
     if td.get('x_ft') is not None:
         rows.insert(1, ('Runway', esc(td['rwy'].replace('_', ' ') or 'not known')))
-        rows.insert(3, ('Touchdown point in runway coordinates', 'X %.0f ft, Y %.0f ft (%.0f m along the runway axis, %.1f m %s of the centerline)' % (
+        rows.insert(3, (contact + ' point in runway coordinates', 'X %.0f ft, Y %.0f ft (%.0f m along the runway axis, %.1f m %s of the centerline)' % (
             td['x_ft'], td['y_ft'], td['x_ft'] / FT_PER_M, abs(td['y_ft']) / FT_PER_M, 'right' if td['y_ft'] > 0 else 'left') + ' [E: Y positive to the right]'))
     if run.stop is not None:
         rows.append(('Wheel stop', '%s after the touchdown, rollout %s' % (hms(run.stop['t'] - td['t']), esc(run.rollout_text()))))
         rows.append(('Mean deceleration', '%.2f m/s2 (%.3f g)' % (td['gs'] / max(run.stop['t'] - td['t'], 1e-6), td['gs'] / max(run.stop['t'] - td['t'], 1e-6) / 9.80665)))
-    else:
+    elif not td['reason']:
         rows.append(('Wheel stop', 'not reached in the record'))
+    if td['reason']:
+        rows.append(('Contact classification', esc(td['reason'].replace('_', ' '))))
     h.append(table(['Item', 'Value'], rows))
     # the rollout: the ground speed after the touchdown
     roll = [d for d in run.nav if d['t'] >= td['t'] - 20.0 and (run.stop is None or d['t'] <= run.stop['t'] + 5.0)]
     if len(roll) >= 3:
-        _Annex(run).append(chart(run, 'Ground speed on the approach and the rollout', [('Ground speed, kt', NAVY, [(d['t'], num(d, 'vgnd') * KT_PER_MS) for d in roll])], 'kt', [(td['t'], td['t'] + 0.5, 'touchdown', RED)]))
+        _Annex(run).append(chart(run, 'Ground speed on the approach and after contact', [('Ground speed, kt', NAVY, [(d['t'], num(d, 'vgnd') * KT_PER_MS) for d in roll])], 'kt', [(td['t'], td['t'] + 0.5, contact.lower(), RED)]))
     notes = []
+    if td['reason']:
+        notes.append('Ground contact outside landing criteria: %s.' % td['reason'].replace('_', ' '))
     if td['sink'] * FT_PER_M > TOUCHDOWN_SINK_LIMIT_FT_S:
         notes.append('The sink rate at the touchdown (%.1f ft/s) is above the %.0f ft/s limit of a normal landing.' % (td['sink'] * FT_PER_M, TOUCHDOWN_SINK_LIMIT_FT_S))
     if keas_td and not (170.0 <= keas_td <= 230.0):
@@ -2475,11 +2669,13 @@ def section_landing(run):
 
 
 def section_messages(run):
-    if not (run.mms or run.msgs or run.alarms):
+    if not (run.mms or run.msgs or run.alarms or run.authority):
         return ''
     h = ['<h3><span class="n">3.10</span>Major modes, caution and warning</h3>']
     if run.mms:
         h.append(table(['MET', 'Major mode', 'Stage'], [('<span class="mono">%s</span>' % esc(run.met(m['t'])), ('%d to %d' % (m['frm'], m['to'])) if m['frm'] else ('%d (at the beginning of the record)' % m['to']), esc(m['stage'].replace('-', ' '))) for m in run.mms]))
+    if run.authority:
+        h.append(table(['MET', 'BFS engaged', 'BFS tracking', 'Flight command authority'], [('<span class="mono">%s</span>' % esc(run.met(a['t'])), 'Yes' if a['engaged'] else 'No', 'Yes' if a['tracking'] else 'No', 'PASS=%d BFS=%d' % (a['pass_command'], a['bfs_command'])) for a in run.authority]))
     items = sorted([(m['t'], 'Message class %d' % m['cls'], m['text']) for m in run.msgs] + [(a['t'], 'Alarm', {'PRI': 'Master alarm (primary C/W)', 'BU': 'Backup C/W alarm', 'SM': 'SM ALERT tone'}.get(a['kind'], a['kind'])) for a in run.alarms])
     if items:
         shown = items[:MESSAGES_STANDARD_MAX]
@@ -2714,6 +2910,23 @@ def self_test():
     check(regression.ascent is not None and abs(regression.ascent['dur'] - 543.22) < 0.01 and not regression.payload_steps,
           'MM transitions bound ascent and exclude staging from payload steps')
     # The full acceptance dataset is local and is not redistributed with the repository.
+    ascent_telemetry = os.path.join(ascent_dir, 'Columbia_ascent_telemetry.log')
+    put(ascent_telemetry, [
+        'ASC simt=10.5 met=10.5 gpc=5 mm=103 clock_met=15.5 can=1 sample_valid=1 history_ready=1 sample_met=15.0 pred1_horizon_s=30 pred1_v_fps=2040 pred1_h_ft=3090 pred1_visible=1 pred2_horizon_s=60 pred2_v_fps=4000 pred2_h_ft=5000 pred2_visible=0 tgo_valid=1 tgo_s=34.0',
+        'ASC simt=11.0 met=11.0 gpc=5 mm=103 clock_met=16.0 can=1 sample_valid=1 history_ready=1 sample_met=15.0 pred1_horizon_s=30 pred1_v_fps=2040 pred1_h_ft=3090 pred1_visible=1 pred2_horizon_s=60 pred2_v_fps=4000 pred2_h_ft=5000 pred2_visible=0 tgo_valid=1 tgo_s=34.0',
+        'ASC_TRUTH simt=39.5 met=39.5 mm=103 vi_fps=1980 alt_ft=2980',
+        'ASC_TRUTH simt=40.5 met=40.5 mm=103 vi_fps=2020 alt_ft=3020',
+        'ASC_EVENT simt=45.0 met=45.0 gpc=5 kind=MECO_STATE can=1 cmd=1 confirmed=0 init=0',
+        'ASC_EVENT simt=46.0 met=46.0 kind=SSME_ZERO levels_pct=0,0,0',
+        'ASC_TRUTH simt=46.5 met=46.5 mm=103 vi_fps=25000 alt_ft=300000 radius_m=6400000 fpa_deg=0.5 apsides_valid=1 apo_m=500000 per_m=100000'])
+    guidance = Run('Columbia', {'id': 'ascent-telemetry', 'files': {'nav': ascent_telemetry}}, '', '')
+    groups, tgo = guidance.ascent_prediction_diagnostics()
+    check(groups[('5', '103', 30)]['v'] == [40.0] and groups[('5', '103', 30)]['h'] == [90.0],
+          'distinct predictor epoch, BFS clock offset, and interpolation of physical truth')
+    check(groups[('5', '103', 60)]['hidden'] == 1 and groups[('5', '103', 60)]['skipped'] == 1,
+          'hidden marker whose horizon crosses cutoff is excluded from error statistics')
+    check(tgo['5'] == [0.5, 0.0] and 'First physical sample after zero thrust' in section_ascent_telemetry(guidance),
+          'TGO checked against command, physical tailoff reported separately')
     acceptance_dir = os.environ.get('SSV_STS1_REGRESSION_DIR')
     if acceptance_dir:
         files = {k: os.path.join(acceptance_dir, 'Columbia_' + k + '.log') for k in ('rot', 'nav', 'dap', 'hyd', 'eps', 'rcs', 'oms')}
@@ -2872,6 +3085,32 @@ def self_test():
     sink = next(a for a in run2.anomalies if a['kind'] == 'td_sink')
     check(any(c['supported'] and 'High airspeed' in c['cause'] for c in sink['causes']) and any((not c['supported']) and c['cause'] == 'Wind' for c in sink['causes']), 'the fast touchdown is a supported cause, the wind is not known')
     check(sink['causes'][0]['supported'], 'the causes that the logs support come first')
+    check('ground_contact' in kinds and run2.stop is None and 'Ground contact outside landing criteria' in text2 and '>Landed' not in text2,
+          'legacy ground impact is not a successful landing')
+    land[-2] = land[-2].replace('TOUCHDOWN', 'GROUND_CONTACT') + ' reason=off_selected_runway'
+    land[-1:-1] = ['BEV simt=990.00 met=0 kind=AUTH can_p=1 can_b=0 eng=0 trk=1 active_gpc=1',
+                   'BEV simt=991.00 met=0 kind=AUTH can_p=1 can_b=0 eng=0 trk=0 active_gpc=1',
+                   'BEV simt=992.00 met=0 kind=AUTH can_p=0 can_b=1 eng=1 trk=0 active_gpc=5',
+                   'STOP simt=1001.00 met=0 lat=28.621 lon=-80.692']
+    put(os.path.join(dock_dir, 'Atlantis_nav.log'), land)
+    text3, run3 = make_report(info2, 'Atlantis', Args, '', assumed_mission_ok=False)
+    check(run3.td['reason'] == 'off_selected_runway' and run3.stop is None and run3.touchdown is None and '>Landed' not in text3,
+          'explicit ground contact cannot turn into a touchdown or completed rollout')
+    check(len(run3.authority) == 3 and any(e['text'] == 'BFS tracking ended' for e in run3.events) and any(e['text'] == 'BFS engaged' for e in run3.events),
+          'tracking loss and engage transitions are present in the report')
+    land = [line for line in land if not line.startswith(('GROUND_CONTACT ', 'STOP '))]
+    land[-1:-1] = ['TOUCHDOWN simt=995.0 met=0 lat=28.621 lon=-80.692 heading=330 pitch=8 bank=0 gs=105 tas=105 sink=1 mass=100000 wow=011 rwy=KSC_15 x_ft=2000 y_ft=0',
+                   'ROLLOUT_INCOMPLETE simt=999.0 met=0 reason=off_selected_runway']
+    put(os.path.join(dock_dir, 'Atlantis_nav.log'), land)
+    text4, run4 = make_report(info2, 'Atlantis', Args, '', assumed_mission_ok=False)
+    check(run4.touchdown is not None and run4.stop is None and any(a['kind'] == 'rollout_incomplete' for a in run4.anomalies) and '>Landed and stopped' not in text4,
+          'incomplete rollout cannot be reported as a successful stop')
+    land = [line.replace('x_ft=2000 y_ft=0', 'x_ft=nan y_ft=0') for line in land if not line.startswith('ROLLOUT_INCOMPLETE ')]
+    land[-1:-1] = ['STOP simt=999.0 met=0 lat=28.621 lon=-80.692 rwy=KSC_15 x_ft=3000 y_ft=0']
+    put(os.path.join(dock_dir, 'Atlantis_nav.log'), land)
+    text5, run5 = make_report(info2, 'Atlantis', Args, '', assumed_mission_ok=False)
+    check(run5.td['reason'] == 'unverified_runway' and run5.stop is None and run5.touchdown is None,
+          'non-finite legacy touchdown coordinates cannot establish a landing')
     shutil.rmtree(root, ignore_errors=True)
     print('flight-report self test: %s' % ('passed' if ok else 'FAILED'))
     return 0 if ok else 1

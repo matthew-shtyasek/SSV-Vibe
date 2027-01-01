@@ -57,7 +57,7 @@ namespace dps
 			void Realize( void ) override;
 
 		/** Powered by its R14 breaker (ADC 1A/2A from main A, ADC 1B/2B from main B, COM 2.6) and its main bus not lost. */
-		bool IsPowered( void ) const { return cbPower.IsSet() && !mainLost.IsSet(); }
+		bool IsPowered( void ) const;
 			
 			unsigned short GetData( const unsigned short idx ) const;
 	};

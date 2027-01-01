@@ -16,6 +16,8 @@ Date         Developer
 #include "SimpleMDM.h"
 #include "SimpleShuttleBus.h"
 #include "../gnc/RA.h"
+#include "../eps/PowerSystem.h"
+#include "../Atlantis.h"
 #include "MathSSV.h"
 #include <cassert>
 
@@ -50,7 +52,10 @@ namespace dps
 
 	bool SimpleMDM::Powered( void ) const
 	{
-		return (Power1.IsSet() && !lostA.IsSet()) || (Power2.IsSet() && (!lostB.IsSet() || (hasBusC && !lostC.IsSet())));
+		const eps::PowerSystem* eps = STS()->GetPowerSystem();
+		const bool feed1 = (eps == NULL) || eps->MdmBranchAvailable( this, 0 );
+		const bool feed2 = (eps == NULL) || eps->MdmBranchAvailable( this, 1 );
+		return (Power1.IsSet() && !lostA.IsSet() && feed1) || (Power2.IsSet() && (!lostB.IsSet() || (hasBusC && !lostC.IsSet())) && feed2);
 	}
 
 	void SimpleMDM::busCommand( const SIMPLEBUS_COMMAND_WORD& cw, SIMPLEBUS_COMMANDDATA_WORD* cdw )

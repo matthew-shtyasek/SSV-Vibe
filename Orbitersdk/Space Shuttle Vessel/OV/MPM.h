@@ -137,7 +137,7 @@ class MPM : public LatchSystem, public MPM_Base
 
 	protected:
 		/** The electronics of the retention latches have no power (RMS LATCHES switch in DEADFACE): the motors and the indications are out. */
-		virtual bool MrlDeadface( void ) const {return false;}
+		virtual bool MrlDeadface( int latch ) const {return false;}
 
 		/**
 		 * Called to signal Manipulator Restraint Latches have latched.

@@ -197,6 +197,7 @@ namespace dps
 		IDP( AtlantisSubsystemDirector* _director, const string& _ident, unsigned short _usIDPID );
 		virtual ~IDP();
 		void Realize() override;
+		void RefreshGncSoftwareBindings();
 		void OnPreStep( double simt, double simdt, double mjd ) override;
 		void ConnectToMDU(vc::MDU* pMDU, bool bPrimary = true);
 		/** @return true if the IDP has power: its switch IDP/CRT POWER is on and its main bus has its voltage (IDP 1: main A, 2: B, 3 and 4: C; DPS Workbook USA005350, 2.5.2). Without power it

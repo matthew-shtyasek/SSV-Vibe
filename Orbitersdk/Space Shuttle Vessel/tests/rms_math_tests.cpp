@@ -6797,6 +6797,9 @@ static void test_dev6_ascent_traj_plot_math( void )
 	CHECK( fabs( t2.ToX( 5000.0 ) - 100.0 ) < 1e-12 && fabs( t2.ToX( 26000.0 ) - 500.0 ) < 1e-12 );
 	CHECK( fabs( t2.ToY( 140000.0 ) - 300.0 ) < 1e-12 && fabs( t2.ToY( 525000.0 ) - 50.0 ) < 1e-12 );
 	CHECK( t2.SymbolX( 4000.0 ) == 100.0 && t2.SymbolY( 100000.0 ) == 300.0 );
+	CHECK( t2.Contains( 25000.0, 400000.0 ) );
+	CHECK( !t2.Contains( 26500.0, 400000.0 ) && !t2.Contains( 25000.0, 530000.0 ) );
+	CHECK( !t2.Contains( std::numeric_limits<double>::quiet_NaN(), 400000.0 ) );
 
 	// Liang-Barsky clipping: retain only the in-chart part, reject wholly external and non-finite segments.
 	double ax = t1.ToX( -1000.0 ), ay = t1.ToY( 85000.0 ), bx = t1.ToX( 1000.0 ), by = t1.ToY( 85000.0 );
@@ -6813,6 +6816,7 @@ static void test_dev6_ascent_traj_plot_math( void )
 	CHECK( !hist.IsInitialized() );
 	CHECK( hist.Update( 102, 0.0, 1000.0, 20000.0, 100.0 ) );
 	CHECK( hist.IsInitialized() );
+	CHECK( !hist.HasPrediction() );// do not render duplicate circles during startup
 	auto initial = hist.Predict( 20.0 );
 	CHECK( initial.velocityFps == 1000.0 && initial.altFt == 20000.0 );
 	CHECK( !hist.Update( 102, 0.5, 5000.0, 50000.0, 500.0 ) );// too early: no history shift
@@ -6827,6 +6831,16 @@ static void test_dev6_ascent_traj_plot_math( void )
 		CHECK( fabs( p.velocityFps - (1288.0 + 100.0 * seconds) ) < 1e-9 );
 		CHECK( fabs( p.altFt - (20329.472 + 114.4 * seconds + 5.0 * seconds * seconds) ) < 1e-9 );
 	}
+	CHECK( hist.HasPrediction() );
+
+	// Nonuniform accepted observations: a longer simulation frame must not multiply the inferred acceleration.
+	ascentplot::PredictorHistory variable;
+	for (double t : {0.0, 1.0, 2.4, 5.0})
+		CHECK( variable.Update( 103, t, 1000.0 + 100.0 * t, 20000.0 + 125.0 * t, 125.0 ) );
+	CHECK( variable.HasPrediction() );
+	const auto var60 = variable.Predict( 60.0 );
+	CHECK( fabs( var60.velocityFps - 7500.0 ) < 1e-9 );
+	CHECK( fabs( var60.altFt - 28125.0 ) < 1e-9 );
 
 	// A single bad middle sample is rejected by the median of the three deltas.
 	ascentplot::PredictorHistory spike;
@@ -6839,12 +6853,15 @@ static void test_dev6_ascent_traj_plot_math( void )
 
 	// Gate changes, clock rollback and a long sampling gap reinitialize all four stack entries.
 	CHECK( spike.Update( 102, 3.84, 2000.0, 20000.0, 200.0 ) );
+	CHECK( !spike.HasPrediction() );
 	const auto gated = spike.Predict( 60.0 );
 	CHECK( gated.velocityFps == 2000.0 && gated.altFt == 20000.0 );
 	CHECK( spike.Update( 102, 3.0, 3000.0, 30000.0, 300.0 ) );
+	CHECK( !spike.HasPrediction() );
 	const auto rolledBack = spike.Predict( 30.0 );
 	CHECK( rolledBack.velocityFps == 3000.0 && rolledBack.altFt == 30000.0 );
 	CHECK( spike.Update( 102, 10.0, 4000.0, 40000.0, 400.0 ) );
+	CHECK( !spike.HasPrediction() );
 	const auto gapReset = spike.Predict( 20.0 );
 	CHECK( gapReset.velocityFps == 4000.0 && gapReset.altFt == 40000.0 );
 

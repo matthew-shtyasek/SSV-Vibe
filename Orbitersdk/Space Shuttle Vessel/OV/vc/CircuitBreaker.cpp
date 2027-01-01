@@ -73,6 +73,9 @@ namespace vc
 	void CircuitBreaker::Connect( DiscreteBundle* pBundle, unsigned short usLine )
 	{
 		output.Connect( pBundle, usLine );
+		// Scenario parsing can change CBin after the animation initialized the
+		// cached output. Publish the actual breaker state before the first step.
+		SetOutput();
 		return;
 	}
 
@@ -80,6 +83,7 @@ namespace vc
 	{
 		input.Connect( pBundle, usLine );
 		hasinput = true;
+		SetOutput();
 		return;
 	}
 

@@ -436,22 +436,38 @@ namespace dps
 		}
 		if (!phaseInitialized || (RESET == 1))
 		{
-			// Equivalent to the A/L initialization side effects, but preserve the valid sequenced PMODE/FMODE rather than jumping to 1.
-			fltrA13->SetSteadyState( ReadCOMPOOL_SS( SCP_V_T ) );
-			TGMER = 0.0;
-			SB_FIRSTPASS = 1;
-			finalFlareInitialized = false;
-			RESET = 0;
-			phaseInitialized = true;
-			WriteCOMPOOL_IS( SCP_RETRACT_BF, 1 );
+			// AL_UPP has not necessarily run yet. Initialize the speed filter in ALGEXEC from live airspeed.
+			RESET = 1;
 		}
 	}
 
 	void AutolandGuidance::ALGEXEC( double dt )
 	{
 		if (PMODE == 0) RESET = 1;
-		if (RESET == 1) ALGINIT();
+		if (RESET == 1)
+		{
+			const unsigned short syncedPmode = PMODE;
+			const unsigned short syncedFmode = FMODE;
+			ALGINIT();
+			if (GetGPC()->IsBFS() && (syncedPmode >= 1) && (syncedPmode <= 4))
+			{
+				PMODE = syncedPmode;
+				if ((syncedFmode >= 1) && (syncedFmode <= 3)) FMODE = syncedFmode;
+			}
+		}
 
+		// The circular reference exists only inside its radius. An out-of-range
+		// approach (including a low-altitude hull impact far from the runway)
+		// must use the existing open-loop pull-up, not poison the NZ integrator.
+		const bool circleValid = std::isfinite( X ) && std::isfinite( X_K ) && std::isfinite( R ) &&
+			(R > 0.0) && (fabs( X - X_K ) < R);
+		const bool expValid = std::isfinite( X ) && std::isfinite( X_EXP ) && std::isfinite( SIGMA ) &&
+			(SIGMA > 0.0) && (X >= X_EXP);
+		if (PMODE == 3)
+		{
+			if ((FMODE == 2) && !circleValid) FMODE = expValid ? 3 : 1;
+			if ((FMODE == 3) && !expValid) FMODE = 1;
+		}
 		ALGREF( dt );
 
 		// transition tests
@@ -473,10 +489,10 @@ namespace dps
 				switch (FMODE)
 				{
 					case 1:
-						if (H <= H_CLOOP) FMODE = 2;
+						if ((H <= H_CLOOP) && circleValid) FMODE = 2;
 						break;
 					case 2:
-						if (X > X_EXP) FMODE = 3;
+						if ((X > X_EXP) && expValid) FMODE = 3;
 						break;
 					case 3:
 						// HACK using newer transition test (no solid data), original test commented below

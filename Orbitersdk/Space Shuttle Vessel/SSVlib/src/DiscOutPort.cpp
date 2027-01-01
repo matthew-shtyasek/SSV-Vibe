@@ -64,7 +64,7 @@ bool DiscOutPort::Connect( DiscreteBundle *pBundle, unsigned short iLine )
 {
 	DiscretePort::Connect( pBundle, iLine );// connect
 
-	pBundle->SetDiscrete( iLine, initval );// set inital value (or whatever value was set before the connection was made)
+	if (!ScopedDiscreteOutputInhibit::Active()) pBundle->SetDiscrete( iLine, initval );// do not drive a shared line while binding passive software
 	return true;
 }
 

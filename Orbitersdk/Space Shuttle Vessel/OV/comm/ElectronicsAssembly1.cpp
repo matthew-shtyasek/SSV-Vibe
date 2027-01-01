@@ -11,6 +11,7 @@ Date         Developer
 2022/09/29   GLS
 ********************************************/
 #include "ElectronicsAssembly1.h"
+#include "DeployedAssembly.h"
 #include "../Atlantis.h"
 #include <MathSSV.h>
 
@@ -187,9 +188,11 @@ namespace comm
 
 	void ElectronicsAssembly1::OnPostStep( double simt, double simdt, double mjd )
 	{
-		if (pPower_Off.IsSet())
+		const auto* da = dynamic_cast<const DeployedAssembly*>(director->GetSubsystemByName( "DeployedAssembly" ));
+		if (pPower_Off.IsSet() || (da == NULL) || !da->ElectronicsPowered())
 		{
 			timer = -1;
+			deploy = 1;
 			ValidDeploy = false;
 			AlphaMIPdone = false;
 			BetaMIPdone = false;
@@ -198,6 +201,10 @@ namespace comm
 			BOOMST.ResetLine();
 			bBOOMST = false;
 			GimbalLockMotors.ResetLine();
+			GimbalLockMotorsENA = false;
+			GimbalLockMotorsPower = 0;
+			GimbalMotorAlpha.ResetLine();
+			GimbalMotorBeta.ResetLine();
 
 			KUaz_EA2.ResetLine();
 			KUel_EA2.ResetLine();
@@ -209,6 +216,24 @@ namespace comm
 			pTrackTB.ResetLine();
 			pSearchTB.ResetLine();
 			GncValid.ResetLine();
+			GncRange.ResetLine();
+			GncRate.ResetLine();
+			GncAz.ResetLine();
+			GncEl.ResetLine();
+			GncActEl.ResetLine();
+			GncActAz.ResetLine();
+			pRange.ResetLine();
+			pRangeRate.ResetLine();
+			pElevation.ResetLine();
+			pAzimuth.ResetLine();
+			pELrate0_20.ResetLine();
+			pELrate0_2.ResetLine();
+			pAZrate0_20.ResetLine();
+			pAZrate0_2.ResetLine();
+			gncValid = false;
+			target = false;
+			scan = false;
+			scan_in = false;
 			return;
 		}
 
@@ -386,7 +411,7 @@ namespace comm
 		KUaz_EA2.SetLine( (float)cur_az );
 		KUel_EA2.SetLine( (float)cur_el );
 		RADSTB_EA2.SetLine( RADSTB.GetVoltage() );
-		RADON_EA2.SetLine( RADON.GetVoltage() );
+		RADON_EA2.SetLine( 5.0f * (int)(RADON && XMIT && ValidDeploy && !BOOM) );
 		RADARPOWERLOW_EA2.SetLine( pRadarOutput_Low.GetVoltage() );
 		RADARPOWERMEDIUM_EA2.SetLine( 5.0f * (int)(!pRadarOutput_Low.IsSet() && !pRadarOutput_High.IsSet()) );
 		return;

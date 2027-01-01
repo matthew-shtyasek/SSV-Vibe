@@ -189,6 +189,7 @@ namespace dps
 
 		VECTOR3 ECEF_vel = GetVelocity_ECEF( STS(), hEarth ) * MPS2FPS;
 		WriteCOMPOOL_VS( SCP_ECEF_VEL, ECEF_vel );
+		WriteCOMPOOL_SS( SCP_VI, static_cast<float>(length( GetVelocity_ECI( STS(), hEarth ) ) * MPS2FPS) );
 
 		double VE = length( ECEF_vel );
 		WriteCOMPOOL_SS( SCP_VE, static_cast<float>(VE) );

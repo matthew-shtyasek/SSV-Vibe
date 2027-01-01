@@ -969,6 +969,7 @@ class Atlantis: public VESSEL4
 		virtual void RecordLaunch( double launchMjd );
 		virtual double GetMET() const;
 		virtual dps::IDP* GetIDP(unsigned short usIDPNumber) const;
+		void RefreshGncSoftwareBindings();
 		/** The messages of the plugins that work with the orbiter from outside (the external keyboard): see SSV_ExternalAPI.h. */
 		int clbkGeneric( int msgid = 0, int prm = 0, void* context = 0 ) override;
 		virtual vc::MDU* GetMDU(unsigned short usMDUID) const;

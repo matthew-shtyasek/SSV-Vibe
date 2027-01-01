@@ -11,6 +11,8 @@ Date         Developer
 ********************************************/
 #include "Landing_SOP.h"
 #include <cassert>
+#include <algorithm>
+#include <cmath>
 
 
 namespace dps
@@ -49,7 +51,6 @@ namespace dps
 		if (ReadCOMPOOL_IS( SCP_TG_END ) == 0) return;// only run from A/L
 
 		bool THETA = (ReadCOMPOOL_SS( SCP_THETA ) < ATT_WONG);
-		bool WOWDELAY = (WOWLON_timecounter > T_WOW);
 		WOWINITIATE = (ReadCOMPOOL_IS( SCP_ET_SEPARATION_INITIATE_CMD ) || ReadCOMPOOL_IS( SCP_SRB_SEPARATION_INITIATE_CMD )) || WOWINITIATE;
 
 		if (ReadCOMPOOL_IS( SCP_WOWLON ) == 0)
@@ -62,11 +63,11 @@ namespace dps
 				WOWLON_timecounter = 0.0;
 			}
 		}
-		else WOWLON_timecounter += simdt;
+		else WOWLON_timecounter = (std::min)( T_WOW, WOWLON_timecounter + simdt );
 
 		if (ReadCOMPOOL_IS( SCP_ROLLOUT ) == 0)
 		{
-			if ((!dipNLG_NO_WOW.IsSet() || WOWINITIATE) && THETA && WOWDELAY)
+			if ((!dipNLG_NO_WOW.IsSet() || WOWINITIATE) && THETA && (WOWLON_timecounter >= T_WOW))
 			{
 				WriteCOMPOOL_IS( SCP_HUD_ROLLOUT, 1 );
 				WriteCOMPOOL_IS( SCP_GSENBL, 1 );
@@ -81,12 +82,26 @@ namespace dps
 
 	bool Landing_SOP::OnParseLine( const char* keyword, const char* value )
 	{
+		if (!_stricmp( keyword, "WOWLON_TIMER" ))
+		{
+			double timer;
+			if (value && (sscanf_s( value, "%lf", &timer ) == 1) && std::isfinite( timer ) && (timer >= 0.0))
+				WOWLON_timecounter = (std::min)( T_WOW, timer );
+			return true;
+		}
+		if (!_stricmp( keyword, "WOWINITIATE" ))
+		{
+			int flag;
+			if (value && (sscanf_s( value, "%d", &flag ) == 1)) WOWINITIATE = (flag == 1);
+			return true;
+		}
 		return false;
 	}
 
 	void Landing_SOP::OnSaveState( FILEHANDLE scn ) const
 	{
-		return;
+		oapiWriteScenario_float( scn, "WOWLON_TIMER", WOWLON_timecounter );
+		oapiWriteScenario_int( scn, "WOWINITIATE", WOWINITIATE ? 1 : 0 );
 	}
 
 	bool Landing_SOP::OnMajorModeChange( unsigned int newMajorMode )

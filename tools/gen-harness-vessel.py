@@ -54,6 +54,9 @@ def body_of_create_subsystems():
     body = body[body.index('{') + 1: body.rindex('return;')]
     out = []
     for line in body.split('\n'):
+        # The fake vessel doesn't use Atlantis's cached launch/ATVC callbacks.
+        if re.fullmatch(r'\s*RefreshGncSoftwareBindings\(\);', line):
+            continue
         if re.match(r'\s*(pRSLS|pMPS_ATVC_CMD_SOP|pSSME_SOP) = ', line) or re.match(r'\s*assert\(', line):
             continue
         line = line.replace('psubsystems', 'director').replace('pMission->', 'missionData->')

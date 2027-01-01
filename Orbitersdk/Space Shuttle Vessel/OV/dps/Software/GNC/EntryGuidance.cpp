@@ -782,9 +782,10 @@ namespace dps
 			DLRDOT = ReadCOMPOOL_SS( SCP_DLRDOT );
 			ISLECT = ReadCOMPOOL_IS( SCP_ISLECT );
 
-			// Guard against a partial manual START block (START != 0 saved without V0/VX/DX/CQ arrays): run EGINIT to build
-			// the temperature-control polynomials and schedule, while keeping the current COMPOOL entry phase (and START=1 so CQ* are computed on first EGRP).
-			if ((START != 0) && !stateReady)
+			// A partial saved START block or cold tracking BFS must initialize after this cycle's own Entry_UPP/EGRT data.
+			// EGINIT selects the initial roll direction from DELAZ, so running it before reading the current azimuth is unsafe.
+			// Retain the sequenced COMPOOL phase while regenerating the reference polynomials.
+			if (((START != 0) && !stateReady) || ((START == 0) && GetGPC()->IsBFS()))
 			{
 				const unsigned short savedPhase = ISLECT;
 				EGINIT();
@@ -840,15 +841,9 @@ namespace dps
 
 	void EntryGuidance::AdoptPhaseForBfsSync( void )
 	{
-		// Called on full BFS status sync (track acquisition / MM entry). COMPOOL ISLECT was already copied from PASS by
-		// SyncBfsStatusInputsFromPass; initialize uninitialized internal polynomials while preserving that synced phase.
-		if (!stateReady || (START == 0))
-		{
-			const unsigned short phase = ReadCOMPOOL_IS( SCP_ISLECT );
-			EGINIT();
-			if ((phase >= 1) && (phase <= 5)) ISLECT = phase;
-			WriteCOMPOOL_IS( SCP_ISLECT, ISLECT );
-		}
+		// Sync can occur before OPS 3, or before the fresh navigation cycle during MM 304. Do not initialize on stale inputs.
+		// The next EntryGuidance cycle rebuilds the cold state from its own data and preserves the transferred COMPOOL phase.
+		if (!stateReady) START = 0;
 	}
 
 	void EntryGuidance::EGEXEC( double dt )

@@ -195,11 +195,20 @@ namespace
 
 	void PressEdgeKey( Slot& s, int key )
 	{
-		if ((key < 0) || (key >= ssvapi::MDU_BUTTON_COUNT) || (s.vessel == NULL)) return;
+		if ((key < 0) || (key >= ssvapi::MDU_BUTTON_COUNT)) return;
+		const OBJHANDLE previous = s.vessel;
+		Refresh( s );
+		// A scenario reload or vessel deletion can invalidate the window's cache
+		// between timer ticks. Do not send a key to another newly selected ship.
+		if ((s.vessel != previous) || !s.haveVessel || !s.info.available || !s.info.powered) return;
+		VESSEL* vessel = oapiGetVesselInterface( s.vessel );
+		if (vessel == NULL) return;
 		ssvapi::MduButton b = {s.mdu, key, 0};
-		static_cast<VESSEL3*>(oapiGetVesselInterface( s.vessel ))->clbkGeneric( ssvapi::MSG_MDU_BUTTON, 0, &b );
-		s.pressedKey = key;
-		s.pressTicks = PRESS_TICKS;
+		if ((static_cast<VESSEL3*>(vessel)->clbkGeneric( ssvapi::MSG_MDU_BUTTON, 0, &b ) == 1) && b.accepted)
+		{
+			s.pressedKey = key;
+			s.pressTicks = PRESS_TICKS;
+		}
 		Refresh( s );
 	}
 

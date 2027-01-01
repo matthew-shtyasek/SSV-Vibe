@@ -65,6 +65,17 @@ namespace eps
 	void SetCCTVMonitorDemand( unsigned int monitor, bool switchedOn, double brightness );
 		/** The bus (epsmodel::Node) that the consumer of that name is on now (-1: no consumer of that name); for the tests. */
 		int ConsumerBus( const std::string& name ) const;
+		int ConsumerLoadIndex( const std::string& name ) const;
+		// A branch that has tripped or dropped out cannot supply its device even
+		// while the parent bus is healthy. Requests remain controlled by switches.
+		bool GpcBranchAvailable( int unit ) const {return BranchAvailable( LK_GPC, unit );}
+		bool MmuBranchAvailable( int unit ) const {return BranchAvailable( LK_MMU, unit );}
+		bool IdpBranchAvailable( int unit ) const {return BranchAvailable( LK_IDP, unit );}
+		bool MduBranchAvailable( int unit ) const {return BranchAvailable( LK_MDU, unit );}
+		bool AdcBranchAvailable( int unit ) const {return BranchAvailable( LK_ADC, unit );}
+		bool MtuBranchAvailable( int unit ) const {return BranchAvailable( LK_MTU, unit );}
+		bool CctvBranchAvailable( int unit ) const {return BranchAvailable( LK_CCTV, unit );}
+		bool MdmBranchAvailable( const dps::SimpleMDM* device, int input ) const;
 		/** Voltage of a bus [V] (epsmodel::Node). */
 		double BusVoltage( int node ) const {return model.volt[node];}
 		bool ReacOpen( int cell ) const {return reacO2[cell].IsSet() && reacH2[cell].IsSet();}
@@ -92,7 +103,7 @@ namespace eps
 		 *  necessary to restore power to a failed main DC or AC bus and to essential electrical loads"). */
 		bool AnyEssentialBusPowered( void ) const {return BusPowered( epsmodel::N_ESS1BC ) || BusPowered( epsmodel::N_ESS2CA ) || BusPowered( epsmodel::N_ESS3AB );}
 		/** The master timing unit is powered by ESS 1BC (the cb MTU A) and by ESS 2CA (the cb MTU B): either of them keeps it (COM 2.6). */
-		bool MtuPowered( void ) const {return (mtuCb[0].IsSet() && !essSupply[0].lost && BusPowered( epsmodel::N_ESS1BC )) || (mtuCb[1].IsSet() && !essSupply[1].lost && BusPowered( epsmodel::N_ESS2CA ));}
+		bool MtuPowered( void ) const {return (mtuCb[0].IsSet() && BusElectronicsPowered( epsmodel::N_ESS1BC ) && MtuBranchAvailable( 0 )) || (mtuCb[1].IsSet() && BusElectronicsPowered( epsmodel::N_ESS2CA ) && MtuBranchAvailable( 1 ));}
 		/** The electronics unit of a fuel cell (0-2) has power: its essential bus (ESS 1BC, 2CA, 3AB for the cells 1, 2, 3 [E]); without it the cell runs but cannot be started, stopped or read (COM 2.8). */
 		bool EcuPowered( int cell ) const {return BusPowered( epsmodel::N_ESS1BC + cell );}
 		/** A fuel cell (0-2) fails: epsmodel::FC_FAULT_H2PUMP (flooded in about 7 minutes) or epsmodel::FC_FAULT_COOLANT (overheated in 6 minutes). For the scenarios and the training. */
@@ -103,7 +114,7 @@ namespace eps
 		bool ControlBusPowered( int index ) const {return model.ControlBusPowered( index );}
 		bool ControlBusSmAlert( void ) const {return model.ControlBusSmAlert();}
 		/** MEC 1 (0) / MEC 2 (1) supply from main bus A / B [E] above 24 V (the O17 switch is checked by the MEC itself). */
-		bool MecPowerOk( int mec ) const {return (mec >= 0) && (mec < 2) && (model.volt[epsmodel::N_MNA + mec] >= epsmodel::BUS_MIN_V);}
+		bool MecPowerOk( int mec ) const {return (mec >= 0) && (mec < 2) && (model.volt[epsmodel::N_MNA + mec] >= epsmodel::BUS_MIN_V) && BranchAvailable( LK_MEC, mec );}
 		/** Ground power enabled by the ground power control (JSC 3.3.5); current flows only with the T-0 umbilical connected before liftoff. */
 		bool GseEnabled( void ) const {return gseEnabled;}
 		void SetGseEnabled( bool on ) {gseEnabled = on;}
@@ -136,6 +147,11 @@ namespace eps
 		epsmodel::Eps model;
 		std::vector<Consumer> consumers;
 		std::vector<std::string> loadName;
+		// Indexed only for uniquely identified equipment feeds (largest group: 34 MDM inputs).
+		static constexpr int PROTECTED_UNITS = 34;
+		int protectedLoad[LK_ADC + 1][PROTECTED_UNITS];
+		bool BranchAvailable( int kind, int unit ) const;
+		static bool EquipmentBranch( int kind );
 
 		discsignals::DiscInPort sw[epslines::SW_LINES];
 		bool swPrev[epslines::SW_LINES];
@@ -221,6 +237,7 @@ namespace eps
 		void BuildConsumers( void );
 		void ReadSwitches( double simt );
 		void UpdateConsumers( double simdt );
+		bool RouteGpcLoads( bool retainCurrent );
 		void UpdateFuelCells( double simt, double simdt );
 		void UpdateCables( double simt );
 		void UpdateFaults( double simt, double simdt );

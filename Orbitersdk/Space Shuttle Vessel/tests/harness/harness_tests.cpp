@@ -4,6 +4,7 @@
 #include <PIDControl.h>
 #include "../check.h"
 #include "../../OV/PDRSLogic.h"
+#include "../../OV/RMSArmPose.h"
 #include "../../OV/EPSLines.h"
 #include "../../OV/dps/Software/GNC/OMSBurnSoftware.h"
 #include "../../OV/dps/Software/GNC/OrbitDAP.h"
@@ -11,6 +12,7 @@
 #include "../../OV/dps/Software/GNC/TransitionDAP.h"
 #include "../../OV/dps/Software/GNC/SSME_Operations.h"
 #include "../../OV/dps/Software/GNC/AscentDAP.h"
+#include "../../OV/dps/Software/GNC/GNCDisplays.h"
 #include "../../OV/dps/Software/COMPOOL.h"
 #include "../../OV/APUModel.h"
 #include "../../OV/dps/SimpleMDM.h"
@@ -18,6 +20,7 @@
 #include "../../OV/dps/Software/DPSPageBuilders.h"
 #include "../../OV/DisplayPower.h"
 #include "../../OV/dps/Software/GNC/PriorityRateLimiting.h"
+#include "../../OV/dps/Software/GNC/Landing_SOP.h"
 #include "../../OV/dps/MasterTimingUnit.h"
 #include "../../OV/dps/ChecklistCommand.h"
 #include "../../OV/dps/ADC.h"
@@ -36,6 +39,7 @@
 #include "../../OV/SSVOptions.h"
 #include "../../OV/AerodynamicData.h"
 #include "../../OV/FlightDataDiag.h"
+#include "../../OV/comm/DeployedAssembly.h"
 #include "../../OV/dps/Software/GNC/AscentTrajPlot.h"
 #include "../../OV/dps/Software/GNC/EntryGuidance.h"
 #include "../../OV/dps/Software/GNC/Aero_Act_SOP.h"
@@ -60,6 +64,8 @@ extern "C" void __sanitizer_print_stack_trace( void );
 #endif
 
 using fake::Shuttle;
+
+namespace fake { const std::vector<rmsjettison::Pose>& CreatedRmsPoses( void ); }
 
 namespace
 {
@@ -368,6 +374,16 @@ namespace
 		while (oapiReadScenario_nextline( &f, line )) s.director->ParseScenarioLine( &f, line );
 	}
 
+	mission::Mission* LoadMissionForTest( const char* name )
+	{
+		// Parallel workers execute in private temporary directories, whereas Mission loads relative to Orbiter's root.
+		const auto cwd = std::filesystem::current_path();
+		std::filesystem::current_path( g_root );
+		auto* mission = new mission::Mission( name );
+		std::filesystem::current_path( cwd );
+		return mission;
+	}
+
 	VECTOR3 ReadAdiAngles( dps::UniversalPointing* up, adimath::Reference reference )
 	{
 		double roll, pitch, yaw;
@@ -569,7 +585,7 @@ static void test_rms_pdrs_displays_survive_reload( void )
 	rms->SetGpcLogic( NULL );
 }
 
-// after the jettison the orbiter is lighter by the mass of the arm, and the stowed arm does not count in the center of mass
+// after the jettison the orbiter is lighter by the mass of the arm, and its nominal stowed mass and inertia are subtracted
 static void test_rms_jettison_mass( void )
 {
 	Shuttle s;
@@ -583,8 +599,173 @@ static void test_rms_jettison_mass( void )
 	rms->OnParseLine( "PYRO_STATE 0 0 0 0 0 0 0 0 1" );// jettisoned
 	CHECK_NEAR( before - rms->GetSubsystemMass(), massprops::ARM_MASS, 1.0e-9 );
 	rms->GetMassPoints( arm, armStowed, payload );
-	CHECK_NEAR( armStowed.m, 0.0, 1.0e-9 );
+	CHECK_NEAR( arm.m, 0.0, 1.0e-9 );
+	CHECK_NEAR( armStowed.m, -massprops::ARM_MASS, 1.0e-9 );
+	CHECK( length( arm.I ) == 0.0 );
+	CHECK( armStowed.I.x < 0.0 && armStowed.I.y < 0.0 && armStowed.I.z < 0.0 );
 	CHECK( !rms->Movable() );
+}
+
+// Panel A14 cuts the shoulder electrical bundle permanently, while the latch DEADFACE
+// relay and any individual support guillotine are independent of shoulder power.
+static void test_rms_guillotine_roundtrip( void )
+{
+	std::string saved;
+	{
+		Shuttle s;
+		RMS* rms = ArmInDirect( s );
+		s.AddGpcSoftware();
+		CHECK( rms->PDRSItemInput( 3, "1" ) );
+		CHECK( rms->PDRSOverrideItem( 3, "" ) );
+		s.Set( B_PANEL, L_BRAKES_ON, true );
+		s.Set( B_JOINT, L_DIRECT_PLUS, true );
+		s.Run( 5.0 );
+		CHECK( Angle( s, SHOULDER_PITCH ) > 1.0 );
+		massprops::Point arm, stowed, payload;
+		rms->GetMassPoints( arm, stowed, payload );
+		const VECTOR3 before = arm.r;
+		// Disarmed shoulder guillotine cannot affect power.
+		s.Set( "RMS_PYRO", 3, true );
+		s.Step( 0.05 );
+		CHECK( rms->IsPowered() );
+		s.Set( "RMS_PYRO", 1, true );
+		s.Step( 0.05 );
+		CHECK( !rms->IsPowered() && !rms->Movable() );
+		CHECK( !rms->PDRSItemInput( 3, "2" ) );
+		CHECK( !rms->PDRSOverrideItem( 4, "" ) );
+		for (unsigned short word : rms->GetMailbox().toGpc) CHECK( word == 0 );
+		rms->GetMassPoints( arm, stowed, payload );
+		const VECTOR3 cut = arm.r;
+		CHECK( length( cut - before ) < 0.01 );
+		CHECK( Angle( s, SHOULDER_PITCH ) == 0.0 );
+		RMS::PDRSStatus status;
+		rms->GetPDRSStatus( status );
+		CHECK( status.power == 0 && !status.selected );
+		s.Set( "RMS_PYRO", 1, false );
+		s.Set( "RMS_PYRO", 3, false );
+		s.Set( "RMS_PYRO", 11, true );
+		s.Step( 0.05 );
+		s.Set( "RMS_PYRO", 11, false );
+		s.Set( "RMS_PYRO", 10, true );// interlocked ground reset cannot re-energize in flight
+		s.Run( 3.0 );
+		CHECK( rms->GetMotorPower() == 0.0 );
+		rms->GetMassPoints( arm, stowed, payload );
+		CHECK_NEAR( length( arm.r - cut ), 0.0, 1.0e-9 );
+		saved = SaveScenario( s );
+		CHECK( saved.find( "PYRO_STATE 1 0 0 0 0 0 0 0 0" ) != std::string::npos );
+		CHECK( saved.find( "MRL_DEADFACE 1" ) != std::string::npos );
+	}
+	Shuttle s;
+	RMS* rms = s.AddRMS();
+	LoadScenario( s, saved );
+	s.Realize();
+	s.Set( B_RMS, L_RMS_SELECT, true );
+	s.Set( B_PANEL, L_POWER_PRIMARY, true );
+	s.Set( B_MODE, L_MODE_DIRECT, true );
+	s.Set( B_PANEL, L_BRAKES_ON, true );
+	s.Set( B_JOINT, SHOULDER_PITCH, true );
+	s.Set( B_JOINT, L_DIRECT_PLUS, true );
+	s.Run( 3.0 );
+	CHECK( !rms->IsPowered() && !rms->Movable() );
+	CHECK( Angle( s, SHOULDER_PITCH ) == 0.0 );
+	CHECK( SaveScenario( s ).find( "MRL_DEADFACE 1" ) != std::string::npos );
+}
+
+static void test_rms_support_deadface( void )
+{
+	Shuttle s;
+	RMS* rms = ArmInDirect( s );
+	s.Set( "PORT_FWD_MRL_CTRL", 3, true );
+	s.Set( "PORT_MID_MRL_CTRL", 3, true );
+	s.Step( 0.1 );
+	CHECK( s.Get( "PORT_FWD_MRL_CTRL", 1 ) > 2.5f );
+	CHECK( s.Get( "PORT_MID_MRL_CTRL", 1 ) > 2.5f );
+	s.Set( "RMS_PYRO", 1, true );
+	s.Set( "RMS_PYRO", 5, true );// FWD support guillotine only
+	s.Step( 0.1 );
+	CHECK( rms->IsPowered() );
+	CHECK( s.Get( "PORT_FWD_MRL_CTRL", 1 ) == 0.0f );
+	CHECK( s.Get( "PORT_MID_MRL_CTRL", 1 ) > 2.5f );
+	s.Set( "RMS_PYRO", 1, false );
+	s.Set( "RMS_PYRO", 5, false );
+	s.Bundle( "PORT_FWD_MRL_CTRL" )->SetDiscrete( 2, -1.0f );
+	s.Bundle( "PORT_MID_MRL_CTRL" )->SetDiscrete( 2, -1.0f );
+	s.Step( 0.1 );
+	CHECK( rms->GetMrlMotorRunning( 0, 0 ) == 0.0 );
+	CHECK( rms->GetMrlMotorRunning( 1, 0 ) == 1.0 );
+	s.Set( "RMS_PYRO", 11, true );
+	s.Step( 0.1 );
+	s.Set( "RMS_PYRO", 11, false );
+	s.Set( "RMS_PYRO", 10, true );
+	s.Step( 0.1 );
+	CHECK( rms->GetMrlMotorRunning( 1, 0 ) == 0.0 );
+	fake::Data( s.sts ).flightStatus = 1;// authorized ground reset, FWD cut remains irreversible
+	s.Step( 0.1 );
+	CHECK( rms->GetMrlMotorRunning( 0, 0 ) == 0.0 );
+	CHECK( rms->GetMrlMotorRunning( 1, 0 ) == 1.0 );
+}
+
+// The real RMS supplies the detached vessel's fixed pose and center-of-mass state at
+// creation. The fake records the handoff, but it does not render the six-joint animation.
+static void test_rms_jettison_pose( void )
+{
+	for (int configuration = 0; configuration < 2; configuration++)
+	{
+		Shuttle s;
+		RMS* rms = s.AddRMS();
+		const double expected[6] = {-15.0, 36.0, -72.0, 20.0, -30.0, 120.0};
+		if (configuration == 0)
+		{
+			rms->OnParseLine( "ANGLES 15 36 -72 20 -30 120" );
+			rms->OnParseLine( "MPM_ROLLOUT 0.75" );
+		}
+		else rms->OnParseLine( "MPM_LATCHES 0 0 0" );
+		s.Realize();
+		s.Run( 0.1 );
+		massprops::Point arm, stowed, payload;
+		rms->GetMassPoints( arm, stowed, payload );
+		const VECTOR3 center = arm.r;
+		const VECTOR3 initial = _V( 100.0, -200.0, 300.0 );
+		const VECTOR3 velocity = _V( -50.0, 20.0, 5.0 );
+		const VECTOR3 omega = _V( 0.01, 0.02, -0.03 );
+		auto& vessel = fake::Data( s.sts );
+		vessel.gpos = initial;
+		vessel.gvel = velocity;
+		vessel.angularVel = omega;
+		vessel.grot = _M( 0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0 );
+		s.Set( "RMS_PYRO", 1, true );
+		for (int i = 1; i < 5; i++) s.Set( "RMS_PYRO", static_cast<unsigned short>((2 * i) + 1), configuration != 0 || i == 1 );
+		s.Step( 0.05 );
+		for (int i = 0; i < 5; i++) s.Set( "RMS_PYRO", static_cast<unsigned short>((2 * i) + 1), false );
+		s.Set( "RMS_PYRO", 0, true );
+		s.Set( "RMS_PYRO", 2, true );
+		s.Step( 0.05 );
+		if (configuration != 0)
+		{
+			CHECK( fake::CreatedVessels().empty() );// retained on supports
+			for (int i = 2; i < 5; i++) s.Set( "RMS_PYRO", static_cast<unsigned short>(2 * i), true );
+			s.Step( 0.05 );
+		}
+		CHECK( fake::CreatedVessels().size() == 1 );
+		CHECK( fake::CreatedRmsPoses().size() == 1 );
+		if (fake::CreatedRmsPoses().empty() || fake::CreatedVessels().empty()) continue;
+		const auto& created = fake::CreatedRmsPoses().front();
+		const auto& detached = fake::CreatedVessels().front();
+		for (int i = 0; i < 6; i++) CHECK_NEAR( created.angles[i], configuration == 0 ? expected[i] : 0.0, 1.0e-9 );
+		for (int i = 0; i < 3; i++) CHECK( created.supports[i] == (configuration != 0) );
+		CHECK_NEAR( created.rollout, configuration == 0 ? 0.75 : 1.0, 1.0e-9 );
+		CHECK_NEAR( length( created.center - center ), 0.0, 1.0e-9 );
+		CHECK_NEAR( length( created.pmi - arm.I / massprops::ARM_MASS ), 0.0, 1.0e-9 );
+		const VECTOR3 offset = s.sts->GetOrbiterCoGOffset() + center;
+		CHECK_NEAR( length( detached.status.rpos - initial - mul( vessel.grot, offset ) ), 0.0, 1.0e-9 );
+		// Independently expand Orbiter's left-handed rotation-induced velocity.
+		const VECTOR3 tangent = _V( offset.y * omega.z - offset.z * omega.y, offset.z * omega.x - offset.x * omega.z, offset.x * omega.y - offset.y * omega.x );
+		CHECK_NEAR( length( detached.status.rvel - velocity - mul( vessel.grot, tangent ) ), 0.0, 1.0e-9 );
+		CHECK_NEAR( length( detached.status.vrot - omega ), 0.0, 1.0e-9 );
+		s.Run( 1.0 );
+		CHECK( fake::CreatedVessels().size() == 1 );
+		CHECK( !rms->Movable() && rms->ClearOfPayloadBayDoors() );
+	}
 }
 
 // ---- the electrical power system
@@ -1043,6 +1224,75 @@ static void test_eps_powerdown_groups_switchable( void )
 	s.Run( 20.0 );
 	CHECK( e->Model().LoadPower() > (loadC + 100.0) );// backing out C restores shed loads
 	fake::SetMajorMode( 201 );
+}
+
+// Ku-band feedback and the electronics connection must follow the actual DA and EPS powerdown.
+static void test_ku_powerdown_and_jettison( void )
+{
+	std::string pending;
+	{
+		Shuttle s;
+		s.missionData = LoadMissionForTest( "STS-31" );
+		s.AddVessel();
+		s.Realize();
+		auto* da = dynamic_cast<comm::DeployedAssembly*>(s.director->GetSubsystemByName( "DeployedAssembly" ));
+		CHECK( da != NULL );
+		if (da == NULL) return;
+		fake::SetMajorMode( 201 );
+		s.Run( 3.0 );
+		CHECK( da->ElectronicsPowered() );
+		CHECK( std::abs( s.Get( "KuBandAntennaControl", 7 ) ) > 1.0 );
+		s.eps->SetPowerdownGroup( 2, true );
+		s.Step( 0.1 );
+		CHECK( !da->ElectronicsPowered() );
+		CHECK( s.Get( "KuBandAntennaControl", 7 ) == 0.0f );
+		CHECK( s.Get( "KuBandAntennaControl", 8 ) == 0.0f );
+		CHECK( s.Get( "KU_GNC", 0 ) == 0.0f );
+		s.eps->SetPowerdownGroup( 0, false );
+		s.Step( 0.1 );
+		CHECK( da->ElectronicsPowered() );
+		CHECK( std::abs( s.Get( "KuBandAntennaControl", 7 ) ) > 1.0 );
+		s.Set( "KU_PYRO", 1, true );
+		s.Run( 4.1 );
+		CHECK( !da->IsJettisoned() );
+		s.Set( "KU_PYRO", 0, true );
+		s.Run( 2.0 );
+		CHECK( !da->IsJettisoned() );
+		pending = SaveScenario( s );
+		CHECK( pending.find( "JETTISON_TIMER" ) != std::string::npos );
+	}
+	std::string detached;
+	{
+		Shuttle s;
+		s.missionData = LoadMissionForTest( "STS-31" );
+		s.AddVessel();
+		LoadScenario( s, pending );
+		s.Realize();
+		auto* da = dynamic_cast<comm::DeployedAssembly*>(s.director->GetSubsystemByName( "DeployedAssembly" ));
+		CHECK( da != NULL );
+		if (da == NULL) return;
+		s.Set( "KU_PYRO", 0, true );
+		s.Set( "KU_PYRO", 1, true );
+		s.Run( 2.1 );
+		CHECK( da->IsJettisoned() );
+		CHECK( !da->ElectronicsPowered() );
+		CHECK( s.Get( "KuBandAntennaControl", 7 ) == 0.0f );
+		CHECK( s.Get( "KuBandAntennaControl", 5 ) == 0.0f );
+		detached = SaveScenario( s );
+		CHECK( detached.find( "JETTISONED" ) != std::string::npos );
+	}
+	Shuttle s;
+	s.missionData = LoadMissionForTest( "STS-31" );
+	s.AddVessel();
+	LoadScenario( s, detached );
+	s.Realize();
+	auto* da = dynamic_cast<comm::DeployedAssembly*>(s.director->GetSubsystemByName( "DeployedAssembly" ));
+	CHECK( da != NULL );
+	if (da == NULL) return;
+	s.Run( 3.0 );
+	CHECK( da->IsJettisoned() && !da->ElectronicsPowered() );
+	CHECK( s.Get( "KU_GNC", 0 ) == 0.0f );
+	CHECK( s.Get( "KuBandAntennaControl", 7 ) == 0.0f );
 }
 
 // MEC electrical power from EPS buses, O17 switch loads, SRB/ET bus separation cutoffs and PIC latch persistence
@@ -3165,6 +3415,110 @@ static void test_gpc_ipl_from_the_mmu( void )
 	CHECK( tbIpl( 4 ) );
 }
 
+// RAM retention and destruction must be distinguished for every modeled
+// software GPC. Rebinding the new passive software may not drive FC lines.
+static void test_gpc_memory_image_lifecycle( void )
+{
+	Shuttle s;
+	PoweredVessel( s );
+	auto* hw = s.gpcHardware();
+	for (int id : {1, 2, 5}) s.GpcSwitches( id, true, Shuttle::GPC_MODE_HALT );
+	s.Run( 1.0 );
+	s.gncGpc->LoadILOADs( {{"KMIN", "71"}, {"PREBNK", "17"}} );
+	CHECK( s.gncGpc->ReadCOMPOOL_IS( SCP_KMIN ) == 71 );
+	CHECK( s.gncGpc->ReadCOMPOOL_IS( SCP_IGI ) == 1 );// a partial I-LOAD leaves defaults valid
+	CHECK_NEAR( s.gncGpc->ReadCOMPOOL_MS( SCP_AL_R, 1, 1, 2, 2 ), 25896.8, 0.1 );
+	s.gncGpc->WriteCOMPOOL_IS( SCP_KMIN, 99 );
+	s.gncGpc->WriteCOMPOOL_IS( SCP_LSID, 8 );
+	s.gncGpc->WriteCOMPOOL_IS( SCP_GSENBL, 1 );
+	s.smGpc->WriteCOMPOOL_IS( SCP_GSENBL, 1 );
+	s.bfsGpc->WriteCOMPOOL_IS( SCP_GSENBL, 1 );
+	s.bfsGpc->SetBfsClockSeconds( 12345.0 );
+	s.bfsGpc->SetBfsGmtSeconds( 67890.0 );
+	for (auto* gpc : {s.gncGpc, s.bfsGpc})
+	{
+		auto* eg = gpc->FindSoftware( "EntryGuidance" );
+		eg->OnParseLine( "START", "2" );
+	}
+	s.Run( 0.5 );
+	CHECK( s.gncGpc->ReadCOMPOOL_IS( SCP_KMIN ) == 99 );
+	CHECK( s.gncGpc->ReadCOMPOOL_IS( SCP_LSID ) == 8 );
+	CHECK( s.gncGpc->ReadCOMPOOL_IS( SCP_GSENBL ) == 1 && s.smGpc->ReadCOMPOOL_IS( SCP_GSENBL ) == 1 );
+	CHECK_NEAR( s.bfsGpc->BfsClockSeconds(), 12345.0, 0.001 );
+	// An independent control output stays at its last setting while the
+	// inactive GPC image is rebuilt and its discrete ports are rebound.
+	s.Set( "MPS_LV_A", 0, true );
+	s.Set( "O6_IPL", 0, true );
+	s.Set( "O6_IPL", 1, false );
+	for (int id : {1, 2, 5})
+	{
+		const unsigned int epoch = hw->GetMemoryEpoch( id );
+		char bundle[16];
+		sprintf_s( bundle, sizeof( bundle ), "O6_GPC%d", id );
+		s.Set( bundle, 3, true );
+		s.Run( 0.2 );
+		s.Set( bundle, 3, false );
+		CHECK( hw->GetMemoryEpoch( id ) != epoch );
+		CHECK( hw->GetMemory( id ) == dps::GPCHardware::Memory::EMPTY );
+		CHECK( s.Get( "MPS_LV_A", 0 ) > 2.5 );
+	}
+	for (auto* gpc : {s.gncGpc, s.smGpc, s.bfsGpc})
+	{
+		CHECK( gpc->GetMajorMode() == 0 );
+		CHECK( gpc->ReadCOMPOOL_IS( SCP_GSENBL ) == 0 );
+	}
+	CHECK( s.gncGpc->ReadCOMPOOL_IS( SCP_KMIN ) == 71 );
+	CHECK( s.gncGpc->ReadCOMPOOL_IS( SCP_LSID ) == 1 );
+	CHECK_NEAR( s.bfsGpc->BfsClockSeconds(), 0.0, 0.001 );
+	CHECK_NEAR( s.bfsGpc->BfsGmtSeconds(), 0.0, 0.001 );
+	for (auto* gpc : {s.gncGpc, s.bfsGpc})
+	{
+		fake::File state;
+		gpc->FindSoftware( "EntryGuidance" )->OnSaveState( &state );
+		CHECK( ScenarioValue( state.text, "START" ) == "0" );
+	}
+	// The IDP's cached software pointers must address the new image, and its
+	// previous display hardware state stays intact.
+	for (auto* idp : s.wiring.idp)
+	{
+		s.gncGpc->WriteCOMPOOL_IS( SCP_AEROJET_FCS_PITCH, 1 );
+		CHECK( idp->GetAutoPitchState() );
+		s.gncGpc->WriteCOMPOOL_IS( SCP_AEROJET_FCS_PITCH, 2 );
+		CHECK( !idp->GetAutoPitchState() );
+	}
+	// The rebuilt entry module must use its retained mission PREBNK rather
+	// than the built-in zero-bank value, without re-reading mission data.
+	auto* pass = s.gncGpc;
+	pass->WriteCOMPOOL_SS( SCP_VE, 24000.0f );
+	pass->WriteCOMPOOL_SS( SCP_VI, 25000.0f );
+	pass->WriteCOMPOOL_SS( SCP_TRANG, 3300.0f );
+	pass->WriteCOMPOOL_SS( SCP_LOD, 1.0f );
+	pass->WriteCOMPOOL_SS( SCP_DRAG, 1.0f );
+	pass->WriteCOMPOOL_SS( SCP_XLFAC, 1.5f );
+	pass->WriteCOMPOOL_SS( SCP_DELAZ, 0.06f );
+	pass->WriteCOMPOOL_SS( SCP_ALPHA, 40.0f );
+	pass->WriteCOMPOOL_SD( SCP_H, 250000.0 );
+	pass->FindSoftware( "EntryGuidance" )->OnPreStep( 0.0, 0.24, 51983.0 );
+	CHECK_NEAR( fabs( pass->ReadCOMPOOL_SS( SCP_ROLLCMD ) ), 17.0, 0.01 );
+}
+
+static void test_gpc_empty_scenario_discards_image( void )
+{
+	Shuttle s;
+	s.AddVessel();
+	LoadScenario( s,
+		"@SUBSYSTEM SimpleGPC1\nMM 304\nLSID 8\nGSENBL 1\n@BEGINSOFTWARE EntryGuidance\nSTART 2\n@ENDSOFTWARE\n@ENDSUBSYSTEM\n"
+		"@SUBSYSTEM GPCHardware\nUNIT1 0 2 0 0 0 1\n@ENDSUBSYSTEM\n" );
+	s.Realize();
+	s.Run( 0.2 );
+	CHECK( s.gncGpc->GetMajorMode() == 0 && !s.gncGpc->Alive() );
+	CHECK( s.gncGpc->ReadCOMPOOL_IS( SCP_LSID ) == 1 );
+	CHECK( s.gncGpc->ReadCOMPOOL_IS( SCP_GSENBL ) == 0 );
+	fake::File state;
+	s.gncGpc->FindSoftware( "EntryGuidance" )->OnSaveState( &state );
+	CHECK( ScenarioValue( state.text, "START" ) == "0" );
+}
+
 // the mode switch: RUN to STBY and back is an orderly restart (OPS 0, nobody votes); RUN directly to HALT is a failure to sync (the other computer votes); a GPC in HALT for 4.5 minutes goes to
 // sleep mode; the switch OUTPUT in TERMINATE takes the output of the GPC away
 static void test_gpc_mode_switch_sleep_and_output( void )
@@ -3866,6 +4220,104 @@ static void test_r14_adc_breakers_power_and_load_the_adcs( void )
 	s.Run( 0.5 );
 	CHECK( mpsOk( s.wiring.idp[0] ) && hydOk( s.wiring.idp[0] ) );
 	fake::SetGlassCockpit( false );
+}
+
+static void test_eps_avionics_branch_protection_roundtrip( void )
+{
+	using namespace epsmodel;
+	std::string saved;
+	{
+		fake::SetGlassCockpit( true );
+		Shuttle s;
+		PoweredVessel( s );
+		s.Set( "MDM_Power", 0, true );// the O6 FF1 power switch requests both independent MNA/MNB feeds
+		s.Run( 1.0 );
+		auto* e = s.wiring.power;
+		auto* hw = s.gpcHardware();
+		auto* adcA = dynamic_cast<dps::ADC*>(s.director->GetSubsystemByName( "ADC1A" ));
+		auto* adcB = dynamic_cast<dps::ADC*>(s.director->GetSubsystemByName( "ADC1B" ));
+		auto* mtu = dynamic_cast<dps::MasterTimingUnit*>(s.director->GetSubsystemByName( "MTU" ));
+		auto* mdm = dynamic_cast<dps::SimpleMDM*>(s.director->GetSubsystemByName( "SimpleMDM_FF1" ));
+		CHECK( e && hw && adcA && adcB && mtu && mdm );
+		if (!(e && hw && adcA && adcB && mtu && mdm)) return;
+		CHECK( hw->Powered( 1 ) );
+		EpsSwitch( s, epslines::SW_ESS_FC, false );
+		s.Run( 2.0 );
+		CHECK( e->BusPowered( N_MNA ) && !e->BusElectronicsPowered( N_ESS1BC ) );
+		CHECK( hw->Powered( 1 ) && e->ConsumerBus( "GPC 1" ) != N_MNA );
+		EpsSwitch( s, epslines::SW_ESS_FC, true );
+		s.Run( 3.0 );
+		CHECK( e->ConsumerBus( "GPC 1" ) == N_MNA );
+		const char* const names[] = {"GPC 1", "IDP 2", "MDU 1", "ADC 1A/2A MNA", "MTU A ESS 1BC", "MTU B ESS 2CA", "MDM FF1 INPUT 1", "MDM FF1 INPUT 2"};
+		int indices[8];
+		for (int i = 0; i < 8; i++)
+		{
+			indices[i] = e->ConsumerLoadIndex( names[i] );
+			CHECK( indices[i] >= 0 );
+			if (indices[i] < 0) return;
+		}
+		const double mdmWatts = e->ConsumerPower( names[6] ) + e->ConsumerPower( names[7] );
+		CHECK( mdmWatts > 0.0 && mdm->IsPowered() );
+		// Trip individual branches while the parent buses remain healthy.
+		for (int i : {0, 1, 3, 4, 6}) e->Model().load[indices[i]].tripped = true;
+		e->Model().load[indices[2]].dropped = true;
+		e->Model().load[indices[2]].restartTime = 0.0;
+		s.Run( 0.2 );
+		CHECK( e->BusElectronicsPowered( N_MNA ) && e->BusElectronicsPowered( N_MNB ) && e->BusElectronicsPowered( N_MNC ) );
+		CHECK( !hw->Powered( 1 ) && hw->Powered( 2 ) && !s.gncGpc->Alive() );
+		CHECK( hw->GetMemory( 1 ) == dps::GPCHardware::Memory::SYSTEM );
+		CHECK( !s.wiring.idp[1]->IsPowered() && s.wiring.idp[0]->IsPowered() );
+		CHECK( !e->MduBranchAvailable( 0 ) && e->ConsumerPower( names[2] ) == 0.0 );
+		CHECK( !adcA->IsPowered() && adcB->IsPowered() );
+		CHECK( mtu->Powered() && e->MtuPowered() );
+		CHECK_NEAR( e->ConsumerPower( names[5] ), 31.0, 1.0e-6 );
+		CHECK( mdm->IsPowered() );
+		CHECK_NEAR( e->ConsumerPower( names[7] ), mdmWatts, 1.0e-6 );
+		e->Model().load[indices[5]].tripped = true;
+		e->Model().load[indices[7]].tripped = true;
+		s.Run( 0.2 );
+		CHECK( !mtu->Powered() && !e->MtuPowered() && !mdm->IsPowered() );
+		CHECK( e->Model().load[indices[2]].dropped );
+		saved = SaveScenario( s );
+		CHECK( saved.find( "LOAD_PROTECTION" ) != std::string::npos );
+	}
+	{
+		fake::SetGlassCockpit( true );
+		Shuttle s;
+		s.AddVessel();
+		LoadScenario( s, saved );
+		s.Realize();
+		s.Set( "MDM_Power", 0, true );// restore the same physical switch position as before save
+		auto* e = s.wiring.power;
+		auto* hw = s.gpcHardware();
+		auto* mtu = dynamic_cast<dps::MasterTimingUnit*>(s.director->GetSubsystemByName( "MTU" ));
+		auto* mdm = dynamic_cast<dps::SimpleMDM*>(s.director->GetSubsystemByName( "SimpleMDM_FF1" ));
+		CHECK( !e->GpcBranchAvailable( 0 ) && !e->IdpBranchAvailable( 1 ) && !e->AdcBranchAvailable( 0 ) );
+		CHECK( !e->MduBranchAvailable( 0 ) && !e->MtuBranchAvailable( 0 ) && !e->MtuBranchAvailable( 1 ) );
+		s.Run( 2.0 );// dropped branch can restart but trips stay latched
+		CHECK( e->MduBranchAvailable( 0 ) && e->ConsumerPower( "MDU 1" ) > 0.0 );
+		CHECK( !hw->Powered( 1 ) && !s.wiring.idp[1]->IsPowered() && !mtu->Powered() );
+		CHECK( mdm && !mdm->IsPowered() );
+		s.GpcSwitches( 1, false, Shuttle::GPC_MODE_HALT );
+		s.Set( "C2_A12A1_A12A2_IDP", 1, false );
+		s.Set( "R14_ADC_CB", 0, false );
+		s.Set( "MTU_CB", 0, false );
+		s.Set( "MDM_Power", 0, false );
+		s.Run( 0.2 );
+		s.GpcSwitches( 1, true, Shuttle::GPC_MODE_HALT );
+		s.Set( "C2_A12A1_A12A2_IDP", 1, true );
+		s.Set( "R14_ADC_CB", 0, true );
+		s.Set( "MTU_CB", 0, true );
+		s.Set( "MDM_Power", 0, true );
+		s.Run( 2.0 );
+		CHECK( e->GpcBranchAvailable( 0 ) && hw->Powered( 1 ) );
+		CHECK( s.wiring.idp[1]->IsPowered() && e->AdcBranchAvailable( 0 ) );
+		CHECK( mtu->Powered() && !e->MtuBranchAvailable( 1 ) );
+		CHECK_NEAR( e->ConsumerPower( "MTU A ESS 1BC" ), 31.0, 1.0e-6 );
+		CHECK( mdm && mdm->IsPowered() );
+		CHECK_NEAR( e->ConsumerPower( "MDM FF1 INPUT 1" ) + e->ConsumerPower( "MDM FF1 INPUT 2" ), 59.0, 1.0e-6 );
+		fake::SetGlassCockpit( false );
+	}
 }
 
 // the MTU feeds from ESS 1BC (MTU A) and ESS 2CA (MTU B) through the O13 breakers: one feed keeps it running and carries 31 W,
@@ -5193,8 +5645,8 @@ static void test_bfs_time_updates_manual_ops_and_save( void )
 	s.Set( "O6_GPC5", 1, true );
 	s.Set( "BFS", 0, true ); s.Run( 0.2 ); s.Set( "BFS", 0, false ); s.Run( 0.3 );
 	CHECK( s.gpcHardware()->BFSEngaged() );
-	bfs->SetBfsClockSeconds( 12345.0 );
-	bfs->SetBfsGmtSeconds( 54321.0 );
+	bfs->SetBfsClockSeconds( 12345.125 );
+	bfs->SetBfsGmtSeconds( 54321.875 );
 	const std::string saved = SaveScenario( s );
 	CHECK( saved.find( "BFS_CLK 12345" ) != std::string::npos );
 	CHECK( saved.find( "BFS_GMT 54321" ) != std::string::npos );
@@ -5203,8 +5655,8 @@ static void test_bfs_time_updates_manual_ops_and_save( void )
 	e.AddVessel();
 	LoadScenario( e, saved );
 	CHECK( e.gpcHardware()->BFSEngaged() );
-	CHECK( e.bfsGpc->BfsClockSeconds() >= 12344.0 && e.bfsGpc->BfsClockSeconds() <= 12346.0 );// BFS clock survived save/load
-	CHECK( fabs( e.bfsGpc->BfsGmtSeconds() - 54321.0 ) < 0.5 );
+	CHECK_NEAR( e.bfsGpc->BfsClockSeconds(), 12345.125, 1.0e-6 );// retain the subsecond GNC timing after save/load
+	CHECK_NEAR( e.bfsGpc->BfsGmtSeconds(), 54321.875, 1.0e-6 );
 	CHECK( e.bfsGpc->GetMajorMode() == 301 );// MM restored from scenario block
 	e.Realize();
 	e.GpcSwitches( 5, true, Shuttle::GPC_MODE_RUN );
@@ -5213,7 +5665,7 @@ static void test_bfs_time_updates_manual_ops_and_save( void )
 	CHECK( e.gpcHardware()->BFSEngaged() && e.bfsGpc->Alive() );
 	CHECK( e.bfsGpc->GetMajorMode() == 301 );
 	CHECK( e.bfsGpc->BfsClockSeconds() >= 12346.5 && e.bfsGpc->BfsClockSeconds() < 12360.0 );// engaged BFS clock runs from saved value, not ship clock
-	CHECK( e.bfsGpc->BfsGmtSeconds() >= 54322.5 && e.bfsGpc->BfsGmtSeconds() < 54335.0 );
+	CHECK( e.bfsGpc->BfsGmtSeconds() >= 54323.375 && e.bfsGpc->BfsGmtSeconds() < 54335.0 );
 	CHECK( e.bfsGpc->BfsShowsMet() );
 }
 
@@ -7889,6 +8341,35 @@ static void test_autoland_pull_up_follows_the_circle( void )
 	CHECK_NEAR( RunAlCase( a, 15.0 ).nz, 0.0, 0.02 );
 }
 
+// Reproduce the low-altitude, far-off-runway condition in the owner BFS log.
+// Neither a loaded circular reference nor a loaded exponential reference may
+// feed invalid values into the flare integrator outside its geometric domain.
+static void test_autoland_flare_reference_domain( void )
+{
+	AlState a;
+	a.altFt = 1500.0;
+	a.xFt = -94707.0;
+	a.yFt = -14988.0;
+	a.veFps = 500.0;
+	AlRig rig( a );
+	rig.s.Run( 3.0 );
+	for (int mode : {1, 2, 3})
+	{
+		rig.s.gncGpc->WriteCOMPOOL_IS( SCP_PMODE, 3 );
+		rig.s.gncGpc->WriteCOMPOOL_IS( SCP_FMODE, static_cast<unsigned short>(mode) );
+		rig.s.Run( 1.0 );
+		const AlOutputs o = rig.Read();
+		CHECK( o.pmode == 3 && o.fmode == 1 );
+		CHECK( std::isfinite( o.nz ) && std::isfinite( o.herr ) && std::isfinite( o.dsbc ) && std::isfinite( o.phic ) );
+	}
+	// A subsequent in-domain pull-up still captures the usual reference.
+	a.xFt = -8500.0;
+	a.yFt = 0.0;
+	rig.Place( a );
+	rig.s.Run( 2.0 );
+	CHECK( rig.Read().fmode == 2 && std::isfinite( rig.Read().nz ) );
+}
+
 // the final flare (PMODE 4): the command pulls up when the sink rate is greater than the reference (3 ft/s plus a part that decays with the height) and pushes down when it is less;
 // the command is limited to 1 g in every state
 static void test_autoland_final_flare_follows_the_sink_rate( void )
@@ -9896,7 +10377,22 @@ static void test_bfs_cl_entry_tracking_engage_to_edw22( void )
 			DiagVectorSink sink; flightdiag::DiagState st; flightdiag::TruthFrame tr;
 			flightdiag::Log( sink, 999.0, 1000.0, 1.0, pass, bfs, rig.s.gpcHardware(), tr, st );
 			bool sawB5 = false;
-			for (const auto& ln : sink.lines) if (ln.rfind( "LP ", 0 ) == 0 && ln.find( "gpc=5 " ) != std::string::npos && ln.find( "can=1 " ) != std::string::npos) sawB5 = true;
+			for (const auto& ln : sink.lines)
+			{
+				if (ln.rfind( "LP ", 0 ) != 0 || ln.find( "gpc=5 " ) == std::string::npos || ln.find( "can=1 " ) == std::string::npos) continue;
+				sawB5 = true;
+				const size_t viPos = ln.find( "vi_fps=" );
+				const size_t veasPos = ln.find( "veas_fps=" );
+				CHECK( viPos != std::string::npos && veasPos != std::string::npos );
+				if (viPos != std::string::npos && veasPos != std::string::npos)
+				{
+					const double vi = std::stod( ln.substr( viPos + 7 ) );
+					const double veas = std::stod( ln.substr( veasPos + 9 ) );
+					CHECK_NEAR( vi, bfs->ReadCOMPOOL_SS( SCP_VI ), 0.051 );
+					CHECK_NEAR( veas, bfs->ReadCOMPOOL_SS( SCP_V_I ), 0.051 );
+					CHECK( vi > veas );
+				}
+			}
 			CHECK( sawB5 );
 			sink.lines.clear(); flightdiag::Log( sink, 999.5, 1000.5, 1.0, pass, bfs, rig.s.gpcHardware(), tr, st );
 			CHECK( sink.lines.size() >= 4 );// periodic lines emitted on BFS timer without PASS
@@ -10130,6 +10626,48 @@ static void test_bfs_ops0_mmu2_ipl_dk_listen_regressions( void )
 	}
 }
 
+static void test_dev6_ascent_reference_retains_mission_iloads( void )
+{
+	for (const char* missionName : {"STS-1", "STS-31"})
+	{
+		const bool sts1 = strcmp( missionName, "STS-1" ) == 0;
+		Shuttle s;
+		s.missionData = LoadMissionForTest( missionName );
+		s.AddVessel();
+		s.gncGpc->LoadILOADs( s.missionData->GetILOADs() );
+		s.bfsGpc->LoadILOADs( s.missionData->GetILOADs() );
+		// Reproduce Atlantis's actual load order, including disposal of the original map.
+		s.missionData->ClearILOADs();
+		CHECK( s.missionData->GetILOADs().empty() );
+		s.Realize();
+		for (auto* gpc : {s.gncGpc, s.bfsGpc})
+		{
+			const auto* displays = dynamic_cast<dps::GNCDisplays*>( gpc->FindSoftware( "GNCDisplays" ) );
+			CHECK( displays != NULL );
+			if (displays == NULL) continue;
+			const auto p = displays->GetAscentReferenceParams();
+			CHECK( p.maxThrottle == (sts1 ? 100 : 104) );
+			CHECK( p.minThrottle == 65 && p.throttlePercent[2] == 65 );
+			CHECK( p.throttlePercent[0] == p.maxThrottle && p.throttlePercent[3] == p.maxThrottle );
+			CHECK_NEAR( p.throttleVelFps[2], 617.0, 1e-8 );
+			CHECK_NEAR( p.omsAssistSeconds, 0.0, 1e-8 );
+			CHECK_NEAR( p.targetVelMps, sts1 ? 7824.216 : 7966.002, 0.001 );
+			CHECK( p.motor == (sts1 ? ascentplot::MotorType::SPM : ascentplot::MotorType::RSRM) );
+			CHECK_NEAR( p.launchLatitudeDeg, sts1 ? 28.608385 : 28.627215, 1e-8 );
+			CHECK_NEAR( p.srbBackupCueSeconds, 133.0, 1e-8 );
+			CHECK_NEAR( p.srbCommandDelaySeconds, 6.0, 1e-8 );
+			// Independently computed from the descending Pc=50 psi crossing in each motor table.
+			CHECK_NEAR( ascentplot::ReferenceSrbSeparationTime( p ), sts1 ? 128.4168 : 125.6987, 0.001 );
+			auto backup = p;
+			backup.srbBackupCueSeconds = 100.0;
+			CHECK_NEAR( ascentplot::ReferenceSrbSeparationTime( backup ), 106.0, 1e-8 );
+		}
+	}
+	const auto vafb = LoadMissionForTest( "STS-62A" );
+	CHECK_NEAR( vafb->GetLaunchLatitudeDeg(), 34.580847, 1e-8 );
+	delete vafb;
+}
+
 static void test_dev6_ascent_reference_profile_offline( void )
 {
 	// Real mission MECO targets (STS-31 and STS-101 mission data): reference must converge to each mission's target
@@ -10137,6 +10675,12 @@ static void test_dev6_ascent_reference_profile_offline( void )
 	const double mps2fps = 3.280839895013123, rEarth = 6371010.0, deg2rad = PI / 180.0;
 	ascentplot::RefParams a = {rEarth, 117498.2, 7966.002, 1.45408 * deg2rad, 28.45 * deg2rad};   // STS-31
 	ascentplot::RefParams b = {rEarth, 103460.0, 7910.075, 0.60 * deg2rad, 51.5785 * deg2rad};    // STS-101
+	a.throttlePercent[2] = 65;
+	a.minThrottle = 65;
+	a.omsAssistSeconds = 0.0;
+	a.launchLatitudeDeg = 28.627215;
+	a.srbBackupCueSeconds = 133.0;
+	a.srbCommandDelaySeconds = 6.0;
 	const std::vector<ascentplot::RefSample> ra = ascentplot::BuildAscentReferenceProfile( a );
 	const std::vector<ascentplot::RefSample> rb = ascentplot::BuildAscentReferenceProfile( b );
 
@@ -10175,13 +10719,56 @@ static void test_dev6_ascent_reference_profile_offline( void )
 	checkCleanProfile( ra, a, mps2fps );
 	checkCleanProfile( rb, b, mps2fps );
 
+	// STS-1 uses 100% maximum and no OMS assist, in addition to the loaded 65% bucket.
+	ascentplot::RefParams sts1 = {rEarth, 118276.0, 7824.216, 0.5 * deg2rad, 40.3 * deg2rad};
+	sts1.throttlePercent[0] = sts1.throttlePercent[1] = sts1.throttlePercent[3] = 100;
+	sts1.throttlePercent[2] = sts1.minThrottle = 65;
+	sts1.maxThrottle = 100;
+	sts1.omsAssistSeconds = 0.0;
+	sts1.motor = ascentplot::MotorType::SPM;
+	sts1.srbBackupCueSeconds = 133.0;
+	sts1.srbCommandDelaySeconds = 6.0;
+	const auto r1 = ascentplot::BuildAscentReferenceProfile( sts1 );
+	CHECK( r1.size() > 40 );
+	checkCleanProfile( r1, sts1, mps2fps );
+	// Identical target and throttle but a different motor must change the nominal first-stage trajectory.
+	auto rsrm = sts1;
+	rsrm.motor = ascentplot::MotorType::RSRM;
+	const auto rRsrm = ascentplot::BuildAscentReferenceProfile( rsrm );
+	CHECK( rRsrm.size() > 20 );
+	CHECK( std::fabs( rRsrm[15].airspeedRelFps - r1[15].airspeedRelFps ) > 1.0 );
+	// Isolate the throttle inputs from MECO changes: the two missions must differ in first-stage samples
+	// even when all other parameters, including cutoff targets, are identical.
+	sts1.throttlePercent[2] = 100;
+	const auto rFull = ascentplot::BuildAscentReferenceProfile( sts1 );
+	CHECK( rFull.size() > 20 );
+	CHECK( std::fabs( rFull[15].airspeedRelFps - r1[15].airspeedRelFps ) > 1.0 );
+
 	const double finalAltA = ra.back().altFt / mps2fps, finalAltB = rb.back().altFt / mps2fps;
 	// Profiles of different missions are distinct (altitude and inclination both differ strongly)
 	CHECK( std::fabs( finalAltA - finalAltB ) > 5000.0 );
-	int pitchDiffCount = 0;
-	const size_t commonN = (std::min)( ra.size(), rb.size() );
-	for (size_t i = commonN / 2; i < commonN; i++) if (std::fabs( ra[i].pitchDeg - rb[i].pitchDeg ) > 1.0) pitchDiffCount++;
-	CHECK( pitchDiffCount > 3 );
+	// The TRAJ 2 chart plots altitude against Vi, not pitch against sample index. Two mission
+	// profiles may legitimately have similar pitch late in the burn. Require significant separation
+	// at several common intermediate inertial velocities rather than just at the MECO endpoints.
+	auto altitudeAtVi = []( const std::vector<ascentplot::RefSample>& samples, double velocity )
+	{
+		for (size_t i = 1; i < samples.size(); i++)
+		{
+			const auto& a = samples[i - 1];
+			const auto& b = samples[i];
+			if (a.inertialMagFps <= velocity && velocity <= b.inertialMagFps && b.inertialMagFps > a.inertialMagFps)
+				return a.altFt + (b.altFt - a.altFt) * (velocity - a.inertialMagFps) / (b.inertialMagFps - a.inertialMagFps);
+		}
+		return std::numeric_limits<double>::quiet_NaN();
+	};
+	int separatedVelocities = 0;
+	for (double velocity = 15000.0; velocity <= 24000.0; velocity += 1000.0)
+	{
+		const double ha = altitudeAtVi( ra, velocity ), hb = altitudeAtVi( rb, velocity );
+		CHECK( std::isfinite( ha ) && std::isfinite( hb ) );
+		if (fabs( ha - hb ) > 5000.0) separatedVelocities++;
+	}
+	CHECK( separatedVelocities > 3 );
 
 	// OMS Assist changes the PEG burn duration at a fixed stage-2 state (live PEG class check unchanged)
 	const VECTOR3 rSep = _V( 6500000.0, 1000000.0, 2500000.0 ), vSep = _V( 2500.0, 1000.0, 6000.0 );
@@ -10397,12 +10984,18 @@ namespace
 			double simT = 0.0;
 			double dbgTauX = 0.0, dbgTauY = 0.0;
 			double kThrottleAct = 104.0, mecoCutThrottle = 67.0, mecoCutTime = -1.0, tailoffTdur = 3.0, fAtCut = 0.0;
+			unsigned short nominalThrottle = 104, minimumThrottle = 67, maxThrottle = 109;
+			double throttleVelFps[4] = {60.0, 383.0, 617.0, 1397.0};
+			unsigned short throttlePercent[4] = {104, 104, 72, 104};
 			bool mecoLatched = false;
 
-			AscentClosedLoopRig( bool bfsTrackInMm103 )
+			AscentClosedLoopRig( bool bfsTrackInMm103, const char* missionName )
 			{
 				(void)bfsTrackInMm103;
-				std::filesystem::path file = std::filesystem::path( g_root ) / "Scenarios" / "Space Shuttle Vessel" / "Training scenarios" / "BFS OPS 1 ascent tracking and engage training.scn";
+				const bool sts1 = strcmp( missionName, "STS-1" ) == 0;
+				const auto scenarioRoot = std::filesystem::path( g_root ) / "Scenarios" / "Space Shuttle Vessel";
+				const auto file = sts1 ? scenarioRoot / "Historic missions" / "STS-1" / "STS-1 T-9 minutes.scn"
+					: scenarioRoot / "Training scenarios" / "BFS OPS 1 ascent tracking and engage training.scn";
 				std::string text = ReadScenarioText( file );
 				// Switch both GPCs to MM 103 and run MTU MET from liftoff (~126 s after liftoff, just after SRB separation)
 				auto replaceAll = []( std::string& s, const std::string& from, const std::string& to )
@@ -10418,8 +11011,29 @@ namespace
 				replaceAll( text, "MET2 0.000000", "MET2 126.000000" );
 				(void)met0;
 
+				// LoadScenario only consumes subsystem blocks. Load the mission and I-loads explicitly.
+				s.missionData = LoadMissionForTest( missionName );
 				s.AddVessel();
+				if (!sts1)
+				{
+					// STS-31's real latch scenario refers to HST attachment index 0. Register its payload
+					// fixture before LatchSystem::Realize. Translational mass is included in the synthetic stack.
+					void* memory = calloc( 1, sizeof( VESSEL4 ) );
+					auto* payload = new (memory) VESSEL4( NULL, 1 );
+					s.payloads.push_back( payload );
+					fake::Add( payload, "HST" ).mass = 10878.0; // SSV_HST.cpp, STS-31 press kit
+					payload->CreateAttachment( true, _V( 0.0, 0.0, 0.0 ), _V( 0.0, -1.0, 0.0 ), _V( 0.0, 0.0, 1.0 ), "XS" );
+				}
+				const auto& iloads = s.missionData->GetILOADs();
+				s.gncGpc->LoadILOADs( iloads );
+				s.bfsGpc->LoadILOADs( iloads );
+				dps::SimpleGPCSoftware::GetValILOAD( "KMAX_NOM", iloads, nominalThrottle );
+				dps::SimpleGPCSoftware::GetValILOAD( "KMIN", iloads, minimumThrottle );
+				dps::SimpleGPCSoftware::GetValILOAD( "KMAX_SECONDARY", iloads, maxThrottle );
+				dps::SimpleGPCSoftware::GetValILOAD( "QPOLY", iloads, 4, throttleVelFps );
+				dps::SimpleGPCSoftware::GetValILOAD( "THROT", iloads, 4, throttlePercent );
 				LoadScenario( s, text );
+				if (sts1) s.bfsGpc->SetMajorMode( 103 );// historical scenario does not carry a BFS software MM block
 				// Mid-ascent MM103 initial condition: APUs already running (scenario State 2), not liftoff pad state 0
 				for (int i = 1; i <= 3; i++) s.apu( i )->OnParseLine( "State 2" );
 				s.Realize();
@@ -10457,10 +11071,10 @@ namespace
 				}
 				SetNominalInitialState();// reset vehicle state/mass/rates to clean MM103 entry point with converged filters/actuators
 				Advance( 4.0, 0.05 );
-				fake::Outputs().ascentThrustN = 3.0 * 1.04 * 2090664.159;
+				fake::Outputs().ascentThrustN = 3.0 * nominalThrottle * 0.01 * 2090664.159;
 			}
 
-			void IntegrateNominalStage1( double earthRadiusM, double incRad, VECTOR3& Rm50Out, VECTOR3& V50Out, double& massOut, double& thDegOut, double& tSepOut ) const
+			void IntegrateNominalStage1( double earthRadiusM, double incRad, VECTOR3& rEquatorialOut, VECTOR3& vEquatorialOut, double& massOut, double& thDegOut, double& tSepOut ) const
 			{
 				const double mu = 3.986004418e14, omE = 7.2921159e-5;
 				const double RSRM_PROP = 501673.161, RSRM_THRUST = 14679131.3, RSRM_DRY = 87603.65;
@@ -10487,7 +11101,8 @@ namespace
 				VECTOR3 Rs = _V( earthRadiusM * cos( lat0 ), 0.0, earthRadiusM * sin( lat0 ) );
 				VECTOR3 Vs = crossp( _V( 0.0, 0.0, omE ), Rs );
 				double M = 2.05e6;
-				const double fSsme = 1.04 * 3.0 * 2090664.159, mdotSsme = fSsme / (453.0 * 9.80665);
+				double throttle = 100.0;
+				int throttleStep = 0;
 				const double dt = 0.1;
 				double t = 0.0, th = 90.0;
 				while (t < 160.0)
@@ -10500,6 +11115,13 @@ namespace
 					const VECTOR3 uAz = (north * cos( azN )) + (east * sin( azN ));
 					const VECTOR3 vRel = Vs - crossp( _V( 0.0, 0.0, omE ), Rs );
 					const double vRelMag = length( vRel );
+					while (throttleStep < 4 && vRelMag * MPS2FPS >= throttleVelFps[throttleStep])
+					{
+						throttle = throttlePercent[throttleStep];
+						throttleStep++;
+					}
+					const double fSsme = throttle * 0.01 * 3.0 * 2090664.159;
+					const double mdotSsme = fSsme / (453.0 * 9.80665);
 					const double pitchTab = interpE( VEL_T, PITCH_T, vRelMag );
 					const double thTgt = (vRelMag <= VEL_T[1]) ? 90.0 : (std::min)( pitchTab, 85.0 );
 					th += std::clamp( thTgt - th, -1.0 * dt, 1.0 * dt );
@@ -10516,38 +11138,39 @@ namespace
 					t += dt;
 				}
 				M -= 2.0 * RSRM_DRY;
-				Rm50Out = Rs; V50Out = Vs; massOut = M; thDegOut = th; tSepOut = t;
+				rEquatorialOut = Rs; vEquatorialOut = Vs; massOut = M; thDegOut = th; tSepOut = t;
 			}
 
 			void SetNominalInitialState( void )
 			{
 				mission::Mission* pm = s.sts->GetMissionData();
-				VECTOR3 RM50, V50; double thSep = 30.0, tSep = 118.0;
-				IntegrateNominalStage1( earthR, pm->GetMECOInc(), RM50, V50, massKg, thSep, tSep );
-				auto m50ToFakeGlobal = []( const VECTOR3& v ) -> VECTOR3
+				VECTOR3 rEquatorial, vEquatorial; double thSep = 30.0, tSep = 118.0;
+				IntegrateNominalStage1( earthR, pm->GetMECOInc(), rEquatorial, vEquatorial, massKg, thSep, tSep );
+				// Stage-1 integration uses an equatorial inertial Z pole, not M50. The fake Earth has
+				// a Y pole; swap axes without adding the 23-degree M50 rotation a second time.
+				auto equatorialToFakeGlobal = []( const VECTOR3& v ) -> VECTOR3
 				{
-					const VECTOR3 u = mul( Transpose( M_J2000_to_M50 ), v );
-					return _V( u.x, u.z, u.y );
+					return _V( v.x, v.z, v.y );
 				};
-				R = m50ToFakeGlobal( RM50 );
-				V = m50ToFakeGlobal( V50 );
-				const VECTOR3 up50 = unit( RM50 ), east50 = unit( crossp( _V(0,0,1), up50 ) ), north50 = crossp( up50, east50 );
-				// Launch azimuth direction from thrust direction horizontal projection at separation: use horizontal component of V50 relative velocity
-				const VECTOR3 vRelSep50 = V50 - crossp( _V( 0.0, 0.0, 7.2921159e-5 ), RM50 );
-				const VECTOR3 vHor = vRelSep50 - (up50 * dotp( vRelSep50, up50 ));
-				const VECTOR3 uAz50 = (length( vHor ) > 10.0) ? unit( vHor ) : unit( (north50 * cos( 0.6 )) + (east50 * sin( 0.6 )) );
+				R = equatorialToFakeGlobal( rEquatorial );
+				V = equatorialToFakeGlobal( vEquatorial );
+				const VECTOR3 up = unit( rEquatorial ), east = unit( crossp( _V(0,0,1), up ) ), north = crossp( up, east );
+				// Launch azimuth direction from thrust direction horizontal projection at separation.
+				const VECTOR3 vRelSep = vEquatorial - crossp( _V( 0.0, 0.0, 7.2921159e-5 ), rEquatorial );
+				const VECTOR3 vHor = vRelSep - (up * dotp( vRelSep, up ));
+				const VECTOR3 azimuth = (length( vHor ) > 10.0) ? unit( vHor ) : unit( (north * cos( 0.6 )) + (east * sin( 0.6 )) );
 				const double thRad = thSep / DEG;
-				const VECTOR3 uDir50 = (up50 * sin( thRad )) + (uAz50 * cos( thRad ));
-				b2 = unit( m50ToFakeGlobal( uDir50 ) );
+				const VECTOR3 thrustDirection = (up * sin( thRad )) + (azimuth * cos( thRad ));
+				b2 = unit( equatorialToFakeGlobal( thrustDirection ) );
 				const VECTOR3 upL = unit( R );
 				b1 = unit( upL - (b2 * dotp( b2, upL )) );
 				b0 = unit( crossp( b1, b2 ) );
 				w[0] = w[1] = w[2] = 0.0; rateAch[0] = rateAch[1] = rateAch[2] = 0.0;
-				kThrottleAct = 104.0; mecoCutTime = -1.0; mecoLatched = false; mecoLatchedModel = false;
-				fake::Outputs().ascentThrustN = 3.0 * 1.04 * 2090664.159;
+				kThrottleAct = nominalThrottle; mecoCutTime = -1.0; mecoLatched = false; mecoLatchedModel = false;
+				fake::Outputs().ascentThrustN = 3.0 * nominalThrottle * 0.01 * 2090664.159;
 				fake::Data( s.sts ).mass = massKg;
-				s.gncGpc->WriteCOMPOOL_IS( SCP_K_CMD, 104 );
-				if (s.bfsGpc) s.bfsGpc->WriteCOMPOOL_IS( SCP_K_CMD, 104 );
+				s.gncGpc->WriteCOMPOOL_IS( SCP_K_CMD, nominalThrottle );
+				if (s.bfsGpc) s.bfsGpc->WriteCOMPOOL_IS( SCP_K_CMD, nominalThrottle );
 				PushState();
 			}
 
@@ -10570,7 +11193,7 @@ namespace
 
 			void bfsGpcWriteKcmd( void )
 			{
-				s.bfsGpc->WriteCOMPOOL_IS( SCP_K_CMD, 104 );
+				s.bfsGpc->WriteCOMPOOL_IS( SCP_K_CMD, nominalThrottle );
 			}
 
 			void PushState( void )
@@ -10589,10 +11212,11 @@ namespace
 				v.grot = _M( b0.x, b1.x, b2.x, b0.y, b1.y, b2.y, b0.z, b1.z, b2.z );
 				const VECTOR3 upL = unit( R );
 				const VECTOR3 pole = _V( 0.0, 1.0, 0.0 );
-				VECTOR3 east = crossp( pole, upL );
+				// Orbiter's Y-polar global frame is left-handed: increasing longitude is east.
+				VECTOR3 east = crossp( upL, pole );
 				if (length( east ) < 1.0e-6) east = _V( 1.0, 0.0, 0.0 );
 				east = unit( east );
-				const VECTOR3 north = crossp( upL, east );
+				const VECTOR3 north = crossp( east, upL );
 				v.pitch = asin( std::clamp( dotp( b2, upL ), -1.0, 1.0 ) );
 				double hdg = atan2( dotp( b2, east ), dotp( b2, north ) );
 				if (hdg < 0.0) hdg += PI2;
@@ -10615,7 +11239,7 @@ namespace
 			double CurrentSSMEThrustN( double dtSim )
 			{
 				auto* cg = CmdGpc();
-				const double kCmd = std::clamp( static_cast<double>( cg->ReadCOMPOOL_IS( SCP_K_CMD ) ), 67.0, 109.0 );
+				const double kCmd = std::clamp( static_cast<double>( cg->ReadCOMPOOL_IS( SCP_K_CMD ) ), static_cast<double>( minimumThrottle ), static_cast<double>( maxThrottle ) );
 				const bool mecoCmd = (cg->ReadCOMPOOL_IS( SCP_MECO_CMD ) == 1);
 				if (!mecoLatched)
 				{
@@ -10716,6 +11340,162 @@ namespace
 				for (int i = 0; i < n; i++) Step( dtFrame );
 			}
 		};
+}
+
+// Cold BFS phase adoption occurs before Entry_UPP/EGRT have supplied the navigation values.
+// At high entry speed the initial azimuth sign determines bank direction and cannot be inferred from cold working memory.
+static void test_bfs_cold_entry_bank_uses_live_azimuth( void )
+{
+	for (double az : {-0.06, 0.06})
+	for (double sink : {-1400.0, 114.0})
+	{
+		Shuttle s;
+		s.AddVessel(); s.Realize();
+		auto* pass = s.gncGpc;
+		auto* bfs = s.bfsGpc;
+		auto* egP = static_cast<dps::EntryGuidance*>( pass->FindSoftware( "EntryGuidance" ) );
+		auto* egB = static_cast<dps::EntryGuidance*>( bfs->FindSoftware( "EntryGuidance" ) );
+		bfs->WriteCOMPOOL_IS( SCP_ISLECT, 2 );
+		bfs->WriteCOMPOOL_SS( SCP_DELAZ, static_cast<float>(-az) );// stale azimuth before fresh navigation
+		egB->AdoptPhaseForBfsSync();
+		fake::File before;
+		egB->OnSaveState( &before );
+		CHECK( ScenarioValue( before.text, "START" ) == "0" );// must remain cold until actual guidance reads its own inputs
+		for (auto* gpc : {pass, bfs})
+		{
+			gpc->WriteCOMPOOL_SS( SCP_VE, sink > 0.0 ? 23730.0f : 24510.0f );
+			gpc->WriteCOMPOOL_SS( SCP_VI, sink > 0.0 ? 25000.0f : 25110.0f );
+			gpc->WriteCOMPOOL_SS( SCP_TRANG, sink > 0.0 ? 2710.37f : 3316.5f );
+			// Use a coherent force vector for the logged energy states: the
+			// lift-to-drag ratio and drag determine the total aerodynamic acceleration.
+			gpc->WriteCOMPOOL_SS( SCP_XLFAC, static_cast<float>(6.0 * std::hypot( 1.0, 1.55 )) );
+			gpc->WriteCOMPOOL_SS( SCP_LOD, 1.55f );
+			gpc->WriteCOMPOOL_SS( SCP_DRAG, 6.0f );
+			gpc->WriteCOMPOOL_SD( SCP_H, sink > 0.0 ? 254705.0 : 180000.0 );
+			gpc->WriteCOMPOOL_SS( SCP_ALPHA, 40.0f );
+			gpc->WriteCOMPOOL_SS( SCP_DELAZ, static_cast<float>(az) );
+			gpc->WriteCOMPOOL_SS( SCP_HDOT, static_cast<float>(sink) );
+		}
+		egP->OnPreStep( 0.0, 0.24, 51983.0 );
+		egB->OnPreStep( 0.0, 0.24, 51983.0 );
+		const double rollP = pass->ReadCOMPOOL_SS( SCP_ROLLCMD );
+		const double rollB = bfs->ReadCOMPOOL_SS( SCP_ROLLCMD );
+		CHECK( pass->ReadCOMPOOL_IS( SCP_ISLECT ) == 2 && bfs->ReadCOMPOOL_IS( SCP_ISLECT ) == 2 );
+		// Even when energy guidance commands zero bank, the initial bank direction must be derived from live DELAZ.
+		for (auto* guidance : {egP, egB})
+		{
+			fake::File state;
+			guidance->OnSaveState( &state );
+			CHECK_NEAR( std::stod( ScenarioValue( state.text, "RK2ROL" ) ), -std::copysign( 1.0, az ), 1.0e-9 );
+		}
+		if (sink > 0.0) CHECK( rollP * az < 0.0 && rollB * az < 0.0 );// the logged skip/ascending state should command nonzero bank
+		CHECK_NEAR( rollB, rollP, 1.0e-3 );
+	}
+}
+
+// Landing SOP save between main and nose gear touchdown must retain the 2.08-s delay and the crew's WOW/WONG override.
+static void test_landing_sop_mid_derotation_roundtrip( void )
+{
+	for (bool manual : {false, true})
+	{
+		std::string image;
+		{
+			Shuttle s;
+			s.AddVessel(); s.Realize();
+			auto* gpc = s.gncGpc;
+			auto* sop = static_cast<dps::Landing_SOP*>( gpc->FindSoftware( "Landing_SOP" ) );
+			gpc->WriteCOMPOOL_IS( SCP_TG_END, 1 );
+			gpc->WriteCOMPOOL_SS( SCP_THETA, -1.0f );
+			s.Set( B_GEAR, L_GEAR_NLG_NO_WOW, true );
+			s.Set( B_GEAR, 12, manual );// main gear NO WOW signals
+			s.Set( B_GEAR, 13, manual );
+			gpc->WriteCOMPOOL_IS( SCP_ET_SEPARATION_INITIATE_CMD, manual ? 1 : 0 );
+			sop->OnPostStep( 0.1, 0.1, 0.0 );
+			CHECK( gpc->ReadCOMPOOL_IS( SCP_WOWLON ) == 1 );
+			gpc->WriteCOMPOOL_IS( SCP_ET_SEPARATION_INITIATE_CMD, 0 );
+			sop->OnPostStep( 1.6, 1.5, 0.0 );
+			CHECK( gpc->ReadCOMPOOL_IS( SCP_ROLLOUT ) == 0 );
+			fake::File f;
+			sop->OnSaveState( &f );
+			image = f.text;
+		}
+		Shuttle s;
+		s.AddVessel();
+		LoadScenario( s, "@SUBSYSTEM SimpleGPC1\nMM 305\nTG_END 1\nWOWLON 1\nFLATTURN 1\nGSENBL 0\nROLLOUT 0\n@BEGINSOFTWARE Landing_SOP\n" + image + "@ENDSOFTWARE\n@ENDSUBSYSTEM\n" );
+		s.Realize();
+		auto* gpc = s.gncGpc;
+		auto* sop = static_cast<dps::Landing_SOP*>( gpc->FindSoftware( "Landing_SOP" ) );
+		gpc->WriteCOMPOOL_SS( SCP_THETA, -1.0f );
+		s.Set( B_GEAR, L_GEAR_NLG_NO_WOW, manual );// manual override must still work without the sensors
+		gpc->WriteCOMPOOL_IS( SCP_AEROJET_FCS_PITCH, 2 );
+		sop->OnPostStep( 0.55, 0.55, 0.0 );
+		CHECK( gpc->ReadCOMPOOL_IS( SCP_ROLLOUT ) == 0 );
+		sop->OnPostStep( 0.59, 0.04, 0.0 );
+		CHECK( gpc->ReadCOMPOOL_IS( SCP_ROLLOUT ) == 1 );
+		CHECK( gpc->ReadCOMPOOL_IS( SCP_GSENBL ) == 1 );
+		CHECK( gpc->ReadCOMPOOL_IS( SCP_AEROJET_FCS_PITCH ) == 1 );
+	}
+}
+
+static void test_landing_ground_contact_classification( void )
+{
+	using flightdiag::GroundContactReason;
+	auto matches = []( const char* actual, const char* expected ) { return actual && (strcmp( actual, expected ) == 0); };
+	CHECK( GroundContactReason( true, true, 0.7, 105.0, 9.0, 0.5, 15000.0, 300.0, 2000.0, 25.0 ) == nullptr );
+	CHECK( matches( GroundContactReason( true, true, 264.0, 105.0, 9.0, 0.5, 15000.0, 300.0, -95000.0, 25.0 ), "sink_rate" ) );
+	CHECK( matches( GroundContactReason( true, true, 0.7, 105.0, 9.0, 0.5, 15000.0, 300.0, -95000.0, 25.0 ), "off_selected_runway" ) );
+	CHECK( matches( GroundContactReason( true, false, 0.7, 105.0, 9.0, 0.5, 15000.0, 300.0, 2000.0, 25.0 ), "no_main_gear" ) );
+	CHECK( matches( GroundContactReason( false, true, 0.0, 0.0, 0.0, 0.5, 15000.0, 300.0, 2000.0, 25.0 ), "unobserved_contact" ) );
+	CHECK( matches( GroundContactReason( true, true, 0.7, 120.0, 9.0, 0.5, 15000.0, 300.0, 2000.0, 25.0 ), "ground_speed" ) );
+	CHECK( matches( GroundContactReason( true, true, 0.7, 105.0, 20.0, 0.5, 15000.0, 300.0, 2000.0, 25.0 ), "pitch" ) );
+	CHECK( matches( GroundContactReason( true, true, 0.7, 105.0, -12.0, 0.5, 15000.0, 300.0, 2000.0, 25.0 ), "pitch" ) );
+	CHECK( matches( GroundContactReason( true, true, 0.7, 105.0, 9.0, 160.0, 15000.0, 300.0, 2000.0, 25.0 ), "bank" ) );
+	CHECK( matches( GroundContactReason( true, true, 0.7, 105.0, 9.0, 0.5, 15000.0, 300.0, 2000.0, 1500.0 ), "off_selected_runway" ) );
+	CHECK( matches( GroundContactReason( true, true, 0.0, 0.0, 0.0, 0.5, 15000.0, 300.0, 16000.0, 25.0 ), "off_selected_runway" ) );
+	CHECK( matches( GroundContactReason( true, true, 0.7, 105.0, 9.0, 0.5, 15000.0, 300.0, 2000.0, 151.0 ), "off_selected_runway" ) );
+	CHECK( matches( GroundContactReason( true, true, 0.7, 105.0, 9.0, 0.5, 15000.0, 0.0, 2000.0, 25.0 ), "unverified_runway_width" ) );
+	CHECK( flightdiag::KnownRunwayWidthFt( "EDW22" ) == 300.0 );
+	CHECK( flightdiag::KnownRunwayWidthFt( "KSC15" ) == 300.0 );
+	CHECK( flightdiag::KnownRunwayWidthFt( "NOR17" ) == 300.0 );
+	CHECK( flightdiag::KnownRunwayWidthFt( "AAT02" ) == 0.0 );
+	// Nose-gear derotation crosses -3.5 degrees in the physical model; only the initial impact uses that pitch limit.
+	CHECK( matches( GroundContactReason( true, true, 0.0, 0.0, -3.6, 0.0, 15000.0, 300.0, 3000.0, 0.0 ), "pitch" ) );
+	CHECK( flightdiag::RolloutContactReason( true, 0.0, 15000.0, 300.0, 3000.0, 0.0 ) == nullptr );
+	CHECK( matches( flightdiag::RolloutContactReason( true, 0.0, 15000.0, 300.0, 3000.0, 151.0 ), "off_selected_runway" ) );
+}
+
+static void test_bfs_rollout_status_handoff( void )
+{
+	Shuttle s;
+	PoweredVessel( s );
+	for (unsigned short l = 0; l < 16; l++) s.Set( "MDM_Power", l, true );
+	s.Set( "O6_GPC5", 1, true );
+	TaemState t;
+	t.veFps = 2400.0;
+	SetTaemState( s, t );
+	CHECK( s.bfsGpc->SetMajorModeKB( 304, 1 ) );
+	s.gncGpc->SetMajorMode( 304 );
+	s.Run( 14.0 );
+	auto* pass = s.gncGpc;
+	auto* bfs = s.bfsGpc;
+	CHECK( bfs->BfsTracking() && (bfs->GetMajorMode() == 305) );
+	// PASS completed the WONG transition; the tracking flag adoption must include the resulting nosewheel steering enable.
+	pass->WriteCOMPOOL_IS( SCP_TG_END, 1 );
+	pass->WriteCOMPOOL_IS( SCP_WOWLON, 1 );
+	pass->WriteCOMPOOL_IS( SCP_ROLLOUT, 1 );
+	pass->WriteCOMPOOL_IS( SCP_GSENBL, 1 );
+	pass->WriteCOMPOOL_IS( SCP_AEROJET_FCS_PITCH, 1 );
+	bfs->WriteCOMPOOL_IS( SCP_GSENBL, 0 );
+	bfs->WriteCOMPOOL_IS( SCP_AEROJET_FCS_PITCH, 2 );
+	s.Step( 0.05 );
+	CHECK( bfs->ReadCOMPOOL_IS( SCP_ROLLOUT ) == 1 );
+	CHECK( bfs->ReadCOMPOOL_IS( SCP_GSENBL ) == 1 );
+	CHECK( bfs->ReadCOMPOOL_IS( SCP_AEROJET_FCS_PITCH ) == 1 );
+	s.Set( "BFS", 0, true ); s.Run( 0.2 ); s.Set( "BFS", 0, false );
+	s.GpcSwitches( 1, true, Shuttle::GPC_MODE_HALT ); s.Run( 0.3 );
+	CHECK( bfs->CanCommandFlight() && !pass->Alive() );
+	pass->WriteCOMPOOL_IS( SCP_GSENBL, 0 ); s.Run( 0.1 );
+	CHECK( bfs->ReadCOMPOOL_IS( SCP_GSENBL ) == 1 );
 }
 
 static void test_dev6_mm305_closed_loop_pass_bfs_landing( void )
@@ -11247,6 +12027,77 @@ static void test_dev6_entry_mm304_long_closed_loop_var_dt( void )
 	}
 }
 
+static void test_dev6_ascent_late_bfs_staging_sync( void )
+{
+	Shuttle s;
+	PoweredVessel( s );
+	auto* pass = s.gncGpc;
+	auto* bfs = s.bfsGpc;
+	auto* passAscent = static_cast<dps::AscentDAP*>( pass->FindSoftware( "AscentDAP" ) );
+	auto* bfsAscent = static_cast<dps::AscentDAP*>( bfs->FindSoftware( "AscentDAP" ) );
+	CHECK( passAscent != NULL && bfsAscent != NULL );
+	if (passAscent == NULL || bfsAscent == NULL) return;
+	s.sts->MTU()->OnParseLine( "MET0", "300" );
+	s.sts->MTU()->OnParseLine( "MET1", "300" );
+	s.sts->MTU()->OnParseLine( "MET2", "300" );
+	s.sts->MTU()->OnParseLine( "MET_RUNNING", "1" );
+	s.Run( 0.1 );
+	fake::SetFlightState( s.sts, STATE_STAGE2 );
+	fake::Data( s.sts ).gpos = _V( 6480000.0, 0.0, 0.0 );
+	fake::Data( s.sts ).gvel = _V( 0.0, 0.0, 5000.0 );
+	CHECK( passAscent->OnParseLine( "TSRB", "126" ) );
+	CHECK( passAscent->OnParseLine( "ASCENT_PLANE", "0 0 -1" ) );
+	pass->SetMajorMode( 103 );
+	s.Run( 0.5 );
+	CHECK_NEAR( passAscent->GetSRBSeparationMET(), 126.0, 1e-8 );
+	CHECK( !bfs->BfsTracking() && bfs->GetMajorMode() == 0 );
+	CHECK( bfs->SetMajorModeKB( 103, 1 ) );
+	s.Run( 0.5 );
+	CHECK( bfs->BfsTracking() && bfs->GetMajorMode() == 103 );
+	CHECK_NEAR( bfsAscent->GetSRBSeparationMET(), 126.0, 1e-8 );
+	CHECK( length( bfsAscent->GetInsertionPlane() - passAscent->GetInsertionPlane() ) < 1e-9 );
+	s.Set( "O6_GPC5", 1, true );
+	s.Set( "BFS", 0, true ); s.Run( 0.2 ); s.Set( "BFS", 0, false ); s.Run( 0.3 );
+	CHECK( bfs->CanCommandFlight() );
+	s.GpcSwitches( 1, true, Shuttle::GPC_MODE_HALT );
+	// PASS is no longer an input. An altered PASS epoch must not change the active BFS.
+	CHECK( passAscent->OnParseLine( "TSRB", "200" ) );
+	s.Run( 12.0 );
+	CHECK_NEAR( bfsAscent->GetSRBSeparationMET(), 126.0, 1e-8 );
+	CHECK( s.Get( "LOMS", 2 ) < 2.5f && s.Get( "ROMS", 2 ) < 2.5f );// completed OMS assist cannot restart after cold tracking
+}
+
+static void test_dev6_ascent_save_load_fine_count( void )
+{
+	const std::string scenario = "@SUBSYSTEM MTU\nMET_RUNNING 1\nMET0 480\nMET1 480\nMET2 480\n@ENDSUBSYSTEM\n"
+		"@SUBSYSTEM SimpleGPC1\nMM 103\n@BEGINSOFTWARE AscentDAP\nFCS AUTO\nTSRB 126\nASCENT_PLANE 0 0 -1\nASCENT_FINE 1 67\n@ENDSOFTWARE\n@ENDSUBSYSTEM\n";
+	std::string saved = scenario;
+	for (int reload = 0; reload < 2; reload++)
+	{
+		Shuttle s;
+		s.AddVessel();
+		LoadScenario( s, saved );
+		s.Realize();
+		fake::Data( s.sts ).gpos = _V( 6480000.0, 0.0, 0.0 );
+		fake::Data( s.sts ).gvel = _V( 0.0, 0.0, 7800.0 );
+		s.Step( 0.05 );
+		auto* ad = dynamic_cast<dps::AscentDAP*>( s.gncGpc->FindSoftware( "AscentDAP" ) );
+		CHECK( ad != NULL );
+		if (ad == NULL) return;
+		CHECK( s.gncGpc->GetMajorMode() == 103 );
+		CHECK( ad->GetFineCount() );
+		saved = SaveScenario( s );
+		const std::string tsrb = ScenarioValue( saved, "TSRB" );
+		const std::string plane = ScenarioValue( saved, "ASCENT_PLANE" );
+		const std::string fine = ScenarioValue( saved, "ASCENT_FINE" );
+		double sep = 0.0, x = 1.0, y = 1.0, z = 0.0;
+		int flag = 0, throttle = 0;
+		CHECK( sscanf_s( tsrb.c_str(), "%lf", &sep ) == 1 && fabs( sep - 126.0 ) < 1e-4 );
+		CHECK( sscanf_s( plane.c_str(), "%lf %lf %lf", &x, &y, &z ) == 3 && x == 0.0 && y == 0.0 && z == -1.0 );
+		CHECK( sscanf_s( fine.c_str(), "%d %d", &flag, &throttle ) == 2 && flag == 1 && throttle == 67 );
+	}
+}
+
 static void test_dev6_ascent_mm103_to_meco_closed_loop( void )
 {
 	// Second-stage closed-loop ascent from just after SRB separation to MECO and post-MECO attitude hold (MM103 -> MECO).
@@ -11256,19 +12107,21 @@ static void test_dev6_ascent_mm103_to_meco_closed_loop( void )
 		double cutVel = 0.0, finalVel = 0.0, cutAltKm = 0.0, finalAltKm = 0.0, metAtCut = 0.0, maxPitchRateDegS = 0.0, maxBankAfter10 = -1e9, minBankAfter10 = 1e9, postTailVel = 0.0;
 		double tgtVelMps = 0, tgtAltM = 0, tgtFpaDeg = 0.0, finalPitch = 0, finalApogeeKm = 0;
 		double cutFpaDeg = 0.0, cutApogeeKm = 0.0, targetApogeeKm = 0.0, finecountStartMet = -1.0, finecountDuration = 0.0;
+		double maxFinalTgoError = 0.0;
 		VECTOR3 cutR = _V( 0.0, 0.0, 0.0 ), cutV = _V( 0.0, 0.0, 0.0 );
 		bool meco = false, allFinite = true, noFlip = true, pegConverged = false, finecountSeen = false;
 	};
 
-	auto runAsc = [&]( bool bfsFly, bool warpAndFreeze ) -> AscRes
+	auto runAsc = [&]( bool bfsFly, bool warpAndFreeze, const char* missionName ) -> AscRes
 	{
 		AscRes r;
-		AscentClosedLoopRig rig( bfsFly );
+		AscentClosedLoopRig rig( bfsFly, missionName );
 		auto* pass = rig.s.gncGpc; auto* bfs = rig.s.bfsGpc;
 		CHECK( rig.s.apu( 1 )->GetHydraulicPressure() > 2800.0 && rig.s.apu( 2 )->GetHydraulicPressure() > 2800.0 );
 		r.tgtVelMps = rig.s.sts->GetMissionData()->GetMECOVel();
 		r.tgtAltM = rig.s.sts->GetMissionData()->GetMECOAlt();
 		r.tgtFpaDeg = rig.s.sts->GetMissionData()->GetMECOFPA() * DEG;
+		CHECK_NEAR( r.tgtVelMps, strcmp( missionName, "STS-1" ) == 0 ? 7824.216 : 7966.002, 0.001 );
 		constexpr double MU_EARTH = 3.986004418e14;
 		auto apogeeKm = [&]( const VECTOR3& R, const VECTOR3& V )
 		{
@@ -11304,13 +12157,66 @@ static void test_dev6_ascent_mm103_to_meco_closed_loop( void )
 		auto* adP = dynamic_cast<dps::AscentDAP*>( pass->FindSoftware( "AscentDAP" ) );
 		auto* adB = dynamic_cast<dps::AscentDAP*>( bfs->FindSoftware( "AscentDAP" ) );
 		auto* adC = bfsFly ? adB : adP;
+		// Verify the physical-review log records the active GPC's actual display estimates and
+		// independent integrated truth. The synthetic stand masks the SSME pressure monitor by
+		// setting MECO_CONFIRMED before each step, so clear only that fixture flag during logging.
+		{
+			const auto* displays = dynamic_cast<dps::GNCDisplays*>( cg->FindSoftware( "GNCDisplays" ) );
+			CHECK( displays != NULL && adC != NULL );
+			if (displays != NULL && adC != NULL)
+			{
+				const auto prediction = displays->GetAscentPredictionSnapshot();
+				CHECK( prediction.historyReady && prediction.markerCount == 2 );
+				flightdiag::TruthFrame truth;
+				truth.ascValid = true;
+				truth.ascRadiusM = length( rig.R );
+				truth.ascViFps = length( rig.V ) * MPS2FPS;
+				truth.altM = truth.ascRadiusM - rig.earthR;
+				truth.ascRadialRateMs = dotp( rig.V, rig.R / truth.ascRadiusM );
+				truth.massKg = rig.massKg;
+				truth.ssmeThrustN = fake::Outputs().ascentThrustN;
+				const unsigned short confirmed = cg->ReadCOMPOOL_IS( SCP_MECO_CONFIRMED );
+				cg->WriteCOMPOOL_IS( SCP_MECO_CONFIRMED, 0 );
+				DiagVectorSink sink;
+				flightdiag::DiagState diag;
+				flightdiag::Log( sink, rig.simT, rig.s.sts->GetMET(), 1.0, pass, bfs, rig.s.gpcHardware(), truth, diag );
+				cg->WriteCOMPOOL_IS( SCP_MECO_CONFIRMED, confirmed );
+				const std::string source = bfsFly ? "gpc=5 " : "gpc=1 ";
+				bool sawAscent = false, sawTruth = false;
+				for (const auto& line : sink.lines)
+				{
+					if (line.rfind( "ASC ", 0 ) == 0 && line.find( source ) != std::string::npos)
+					{
+						sawAscent = true;
+						CHECK( line.find( "history_ready=1" ) != std::string::npos && line.find( "tgo_valid=1" ) != std::string::npos );
+						const auto metPos = line.find( "sample_met=" ), tgoPos = line.find( "tgo_s=" );
+						const auto p1Pos = line.find( "pred1_v_fps=" ), p2Pos = line.find( "pred2_v_fps=" );
+						CHECK( metPos != std::string::npos && tgoPos != std::string::npos && p1Pos != std::string::npos && p2Pos != std::string::npos );
+						if (metPos != std::string::npos) CHECK_NEAR( std::stod( line.substr( metPos + 11 ) ), prediction.sampleMET, 0.00051 );
+						if (tgoPos != std::string::npos) CHECK_NEAR( std::stod( line.substr( tgoPos + 6 ) ), adC->GetTimeRemaining(), 0.00051 );
+						if (p1Pos != std::string::npos) CHECK_NEAR( std::stod( line.substr( p1Pos + 12 ) ), prediction.markers[0].position.velocityFps, 0.0051 );
+						if (p2Pos != std::string::npos) CHECK_NEAR( std::stod( line.substr( p2Pos + 12 ) ), prediction.markers[1].position.velocityFps, 0.0051 );
+					}
+					if (line.rfind( "ASC_TRUTH ", 0 ) == 0)
+					{
+						sawTruth = true;
+						const auto viPos = line.find( "vi_fps=" );
+						CHECK( viPos != std::string::npos );
+						if (viPos != std::string::npos) CHECK_NEAR( std::stod( line.substr( viPos + 7 ) ), truth.ascViFps, 0.0051 );
+					}
+				}
+				CHECK( sawAscent && sawTruth );
+			}
+		}
 
-		std::ofstream trc( std::string( g_root ) + "/build/asc_cl_trace_" + std::to_string( (bfsFly ? 10 : 0) + (warpAndFreeze ? 1 : 0) ) + ".csv" );
+		std::ofstream trc( std::string( g_root ) + "/build/asc_cl_trace_" + missionName + "_" + std::to_string( (bfsFly ? 10 : 0) + (warpAndFreeze ? 1 : 0) ) + ".csv" );
 		trc << "t,dt,altKm,vin,pitch,bank,w0,w2,gP0,gY0,tauX,tauY,reqX,reqZ,kcmd,tgo,vgo,vmiss,dvs,mecoCmd,mecoConf\n";
 		unsigned int seed = 13579u;
 		double dtRun = 0.0, tAfterMeco = 0.0;
 		bool mecoSeen = false;
 		double vAtMeco = 0.0, altAtMeco = 0.0, metAtMeco = 0.0;
+		double tRunAtMeco = 0.0;
+		std::vector<std::pair<double, double>> fineTgoSamples;
 		for (int k = 0; k < 60000; k++)
 		{
 			double dt = 0.05;
@@ -11358,11 +12264,14 @@ static void test_dev6_ascent_mm103_to_meco_closed_loop( void )
 				const double met = rig.s.sts->GetMET();
 				if (!r.finecountSeen) { r.finecountSeen = true; r.finecountStartMet = met; }
 				r.finecountDuration = met - r.finecountStartMet;
+				if (cg->ReadCOMPOOL_IS( SCP_MECO_CMD ) == 0)
+					fineTgoSamples.emplace_back( dtRun, adC->GetTimeRemaining() );
 			}
 			const bool mecoCmd = (cg->ReadCOMPOOL_IS( SCP_MECO_CMD ) == 1);
 			if (mecoCmd && !mecoSeen)
 			{
 				mecoSeen = true;
+				tRunAtMeco = dtRun;
 				vAtMeco = vin; altAtMeco = alt; metAtMeco = rig.s.sts->GetMET();
 				r.cutR = rig.R; r.cutV = rig.V;
 				r.cutFpaDeg = asin( range( -1.0, dotp( rig.V, unit( rig.R ) ) / vin, 1.0 ) ) * DEG;
@@ -11378,6 +12287,18 @@ static void test_dev6_ascent_mm103_to_meco_closed_loop( void )
 		}
 
 		r.meco = mecoSeen;
+		if (mecoSeen)
+		{
+			CHECK( !fineTgoSamples.empty() );
+			for (const auto& sample : fineTgoSamples)
+			{
+				// Use the observed cutoff event, not an internally generated prediction as the oracle.
+				const double actualTgo = tRunAtMeco - sample.first;
+				if (actualTgo <= 5.0)
+					r.maxFinalTgoError = (std::max)( r.maxFinalTgoError, fabs( sample.second - actualTgo ) );
+			}
+			printf( "ASCCL fine count final 5s TGO max error %.3f s\n", r.maxFinalTgoError );
+		}
 		r.cutVel = vAtMeco; r.cutAltKm = altAtMeco / 1000.0; r.metAtCut = metAtMeco;
 		r.finalVel = length( rig.V ); r.finalAltKm = (length( rig.R ) - rig.earthR) / 1000.0;
 		r.finalPitch = rig.s.sts->GetPitch() * DEG;
@@ -11390,15 +12311,18 @@ static void test_dev6_ascent_mm103_to_meco_closed_loop( void )
 		return r;
 	};
 
-	const AscRes p0 = runAsc( false, false );
-	const AscRes b0 = runAsc( true, false );
-	const AscRes pW = runAsc( false, true );
-	const AscRes bW = runAsc( true, true );
+	const AscRes p0 = runAsc( false, false, "STS-31" );
+	const AscRes b0 = runAsc( true, false, "STS-31" );
+	const AscRes pW = runAsc( false, true, "STS-31" );
+	const AscRes bW = runAsc( true, true, "STS-31" );
+	const AscRes p1 = runAsc( false, false, "STS-1" );
+	const AscRes b1 = runAsc( true, true, "STS-1" );
 
-	for (const auto* r : {&p0, &b0, &pW, &bW})
+	for (const auto* r : {&p0, &b0, &pW, &bW, &p1, &b1})
 	{
 		CHECK( r->allFinite && r->meco && r->noFlip && r->pegConverged && r->finecountSeen );
 		CHECK( r->finecountDuration >= 8.0 && r->finecountDuration <= 30.0 );// nominal 10 s prediction plus real throttle-down/cutoff discretization
+		CHECK( r->maxFinalTgoError < 2.0 );// catch frozen fine-count displays; allow variable-step and acceleration change on the stand
 		// Full cutoff state, not just scalar speed: FPA and derived apogee are sensitive to the former 12.85 km PASS/BFS divergence.
 		CHECK( std::fabs( r->postTailVel - r->tgtVelMps ) < 8.0 );// m/s
 		CHECK( std::fabs( r->cutAltKm * 1000.0 - r->tgtAltM ) < 8000.0 );// m at MECO cutoff
@@ -11417,11 +12341,18 @@ static void test_dev6_ascent_mm103_to_meco_closed_loop( void )
 }
 
 static const TestCase TESTS[] = {
+		{"bfs_cold_entry_bank_uses_live_azimuth", test_bfs_cold_entry_bank_uses_live_azimuth},
+		{"landing_sop_mid_derotation_roundtrip", test_landing_sop_mid_derotation_roundtrip},
+		{"landing_ground_contact_classification", test_landing_ground_contact_classification},
+		{"bfs_rollout_status_handoff", test_bfs_rollout_status_handoff},
 		{"dev6_mm305_closed_loop_pass_bfs_landing", test_dev6_mm305_closed_loop_pass_bfs_landing},
 		{"dev6_entry_mm304_long_closed_loop_var_dt", test_dev6_entry_mm304_long_closed_loop_var_dt},
 		{"dev6_ascent_mm103_to_meco_closed_loop", test_dev6_ascent_mm103_to_meco_closed_loop},
+		{"dev6_ascent_save_load_fine_count", test_dev6_ascent_save_load_fine_count},
+		{"dev6_ascent_late_bfs_staging_sync", test_dev6_ascent_late_bfs_staging_sync},
 		{"dev6_entry_mm304_bfs_init_partial_and_nan_barrier", test_dev6_entry_mm304_bfs_init_partial_and_nan_barrier},
 		{"dev6_ascent_reference_profile_offline", test_dev6_ascent_reference_profile_offline},
+		{"dev6_ascent_reference_retains_mission_iloads", test_dev6_ascent_reference_retains_mission_iloads},
 		{"bfs_cl_entry_tracking_engage_to_edw22", test_bfs_cl_entry_tracking_engage_to_edw22},
 		{"bfs_taem_autoland_cold_phase_init", test_bfs_taem_autoland_cold_phase_init},
 		{"bfs_cl_fa_engage_edw22_no_turn_no_sat", test_bfs_cl_fa_engage_edw22_no_turn_no_sat},
@@ -11449,6 +12380,7 @@ static const TestCase TESTS[] = {
 		{"acc2_disp87_and_summ_pages_real_values", test_acc2_disp87_and_summ_pages_real_values},
 		{"eps_r1_and_powerdown_roundtrip", test_eps_r1_and_powerdown_roundtrip},
 		{"eps_powerdown_groups_switchable", test_eps_powerdown_groups_switchable},
+		{"ku_powerdown_and_jettison", test_ku_powerdown_and_jettison},
 		{"eps_srb_et_mec_stage_power", test_eps_srb_et_mec_stage_power},
 		{"orbit_dap_nulls_rates_and_holds_attitude", test_orbit_dap_nulls_rates_and_holds_attitude},
 		// The independent cases formerly ran inside one test. Keep their inputs and assertions and let the workers schedule them separately.
@@ -11483,6 +12415,7 @@ static const TestCase TESTS[] = {
 		{"mtu_gmt_runs_and_met_starts_at_the_ignition", test_mtu_gmt_runs_and_met_starts_at_the_ignition},
 		{"power_knob_drops_the_mdu_load", test_power_knob_drops_the_mdu_load},
 		{"r14_adc_breakers_power_and_load_the_adcs", test_r14_adc_breakers_power_and_load_the_adcs},
+		{"eps_avionics_branch_protection_roundtrip", test_eps_avionics_branch_protection_roundtrip},
 		{"mtu_power_breakers_freeze_and_roundtrip", test_mtu_power_breakers_freeze_and_roundtrip},
 		{"cntl_low_voltage_posts_class3_sm_alert_message", test_cntl_low_voltage_posts_class3_sm_alert_message},
 		{"gpc_detects_a_lost_mdm", test_gpc_detects_a_lost_mdm},
@@ -11493,6 +12426,8 @@ static const TestCase TESTS[] = {
 		{"gpc_power_path_and_failure_vote", test_gpc_power_path_and_failure_vote},
 		{"gpc_power_switch_off_is_voted_out", test_gpc_power_switch_off_is_voted_out},
 		{"gpc_ipl_from_the_mmu", test_gpc_ipl_from_the_mmu},
+		{"gpc_memory_image_lifecycle", test_gpc_memory_image_lifecycle},
+		{"gpc_empty_scenario_discards_image", test_gpc_empty_scenario_discards_image},
 		{"gpc_mode_switch_sleep_and_output", test_gpc_mode_switch_sleep_and_output},
 		{"gpc_needs_the_essential_buses", test_gpc_needs_the_essential_buses},
 		{"gpc_fail_votes_light_the_cam_and_the_gpc_lamp", test_gpc_fail_votes_light_the_cam_and_the_gpc_lamp},
@@ -11587,6 +12522,7 @@ static const TestCase TESTS[] = {
 		{"autoland_glide_slope_normal_acceleration", test_autoland_glide_slope_normal_acceleration},
 		{"autoland_phase_transitions", test_autoland_phase_transitions},
 		{"autoland_pull_up_follows_the_circle", test_autoland_pull_up_follows_the_circle},
+		{"autoland_flare_reference_domain", test_autoland_flare_reference_domain},
 		{"autoland_final_flare_follows_the_sink_rate", test_autoland_final_flare_follows_the_sink_rate},
 		{"autoland_roll_command_to_the_center_line", test_autoland_roll_command_to_the_center_line},
 		{"autoland_speed_brake", test_autoland_speed_brake},
@@ -11645,6 +12581,9 @@ static const TestCase TESTS[] = {
 		{"rms_scenario_roundtrip", test_rms_scenario_roundtrip},
 		{"rms_pdrs_displays_survive_reload", test_rms_pdrs_displays_survive_reload},
 		{"rms_jettison_mass", test_rms_jettison_mass},
+		{"rms_guillotine_roundtrip", test_rms_guillotine_roundtrip},
+		{"rms_support_deadface", test_rms_support_deadface},
+		{"rms_jettison_pose", test_rms_jettison_pose},
 		{"eps_runs_and_roundtrips", test_eps_runs_and_roundtrips},
 };
 

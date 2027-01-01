@@ -1,5 +1,7 @@
 #include "GPCHardware.h"
 #include "../GPCPower.h"
+#include "../eps/PowerSystem.h"
+#include "../Atlantis.h"
 #include <cstdio>
 #include <cstring>
 
@@ -73,13 +75,15 @@ namespace dps
 			mainLost[k] = lost[k].IsSet();
 			essLost[k] = lost[gpcpower::ESS_LOST_FIRST_LINE + k].IsSet();
 		}
-		return gpcpower::HasPower( u.sw.IsSet(), essLost, mainLost );
+		const eps::PowerSystem* eps = STS()->GetPowerSystem();
+		return gpcpower::HasPower( u.sw.IsSet(), essLost, mainLost ) && ((eps == NULL) || eps->GpcBranchAvailable( static_cast<int>(&u - unit) ));
 	}
 
 	bool GPCHardware::MMUReady( int mmu ) const
 	{
 		if ((mmu < 1) || (mmu > 2)) return false;
-		return mmuSwitch[mmu - 1].IsSet() && !lost[mmu - 1].IsSet() && !mmuBusFailed[mmu - 1];
+		const eps::PowerSystem* eps = STS()->GetPowerSystem();
+		return mmuSwitch[mmu - 1].IsSet() && !lost[mmu - 1].IsSet() && !mmuBusFailed[mmu - 1] && ((eps == NULL) || eps->MmuBranchAvailable( mmu - 1 ));
 	}
 
 	void GPCHardware::SetMMUDataBusFailed( int mmu, bool failed )
