@@ -531,6 +531,17 @@ void RMS::OnPreStep(double simt, double simdt, double mjd)
 	dynDt = simdt;
 	const bool free = UpdateJettison();
 	MPM::OnPreStep(simt, simdt, mjd);
+	if (bFirstStep)
+	{
+		// The physical end effector is restored even with RMS SELECT or POWER OFF.
+		// Its mechanisms and grapple remain in their saved positions.
+		bEECapture = IsLatched();
+		bEEExtended = Extend_State.Open();
+		bEEOpened = Grapple_State.Open();
+		bEEClosed = Grapple_State.Closed();
+		bEERigidized = Rigid_State.Closed();
+		bEEDerigidized = Rigid_State.Open();
+	}
 	// Allow the latch system to restore scenario attachments before transferring a grappled payload.
 	if (free && !(STS()->GetFlightStatus() & 1)) JettisonArm();
 	CheckRFL();
@@ -875,14 +886,7 @@ void RMS::OnPreStep(double simt, double simdt, double mjd)
 
 	if (bFirstStep)
 	{
-		// set lines
-		if(IsLatched()) bEECapture = true;
-		if(Extend_State.Open()) bEEExtended = true;
-		if(Grapple_State.Open()) bEEOpened = true;
-		else if(Grapple_State.Closed()) bEEClosed = true;
-		if(Rigid_State.Closed()) bEERigidized = true;
-		else if(Rigid_State.Open()) bEEDerigidized = true;
-
+		// Publish the restored mechanical state when powered.
 		SoftStopTB.SetLine( (int)bSoftStop * 5.0f );
 		RateMinTB.SetLine( (int)RateCoarse() * 5.0f );
 
@@ -901,24 +905,30 @@ void RMS::OnPostStep(double simt, double simdt, double mjd)
 {
 	MPM::OnPostStep(simt, simdt, mjd);
 
+	unsigned int driven = 0;
+	for (int i = 0; i < 6; i++) if (jointDriven[i]) driven |= 1u << i;
 	CoastJoints( simdt );
 
-	// log of the rotation: the commands of the arm (hand controllers, mode, rates of the joints), once a second of simulated time while something moves
+	// Log idle and inhibited commands too: a stopped arm is often the failure under investigation.
 	if ((simt - cmdLogTime) >= 1.0)
 	{
-		double hc = 0.0, jr = 0.0;
-		for (int i = 0; i < 3; i++) hc += fabs( RHCInput[i].GetVoltage() ) + fabs( THCInput[i].GetVoltage() );
-		for (int i = 0; i < 6; i++) jr += fabs( jointRate[i] );
-		if ((hc > 0.05) || (jr > 1.0e-4))
+		cmdLogTime = simt;
+		if (flightlog::Writer* rl = STS()->RotLog())
 		{
-			if (flightlog::Writer* rl = STS()->RotLog())
-			{
+			unsigned int cut = 0, separated = 0;
+			for (int i = 0; i < 4; i++) { if (bundleCut[i]) cut |= 1u << i; if (severed[i]) separated |= 1u << i; }
+			const bool powered = Powered();
+			const bool valid = powered && UsingGpc() && gpcValid;
+			const bool brakeHold = !powered || brakesHold;
+			int requested = -1;
+			for (int i = 0; i < 12; i++) if (RMSMode[i].IsSet()) requested = i;
 				rl->Line( "RMSCMD simt=%.2f mode=%d hold=%d rhc=%.2f,%.2f,%.2f thc=%.2f,%.2f,%.2f rates=%.3f,%.3f,%.3f,%.3f,%.3f,%.3f model=%.3f,%.3f,%.3f,%.3f,%.3f,%.3f brakes=%d inertia=%.0f,%.0f,%.0f,%.0f,%.0f,%.0f",
-					simt, effMode, (UsingGpc() && gpcLogic->IsRateHold()) ? 1 : 0, RHCInput[0].GetVoltage(), RHCInput[1].GetVoltage(), RHCInput[2].GetVoltage(), THCInput[0].GetVoltage(), THCInput[1].GetVoltage(), THCInput[2].GetVoltage(),
+					simt, powered ? effMode : -1, (valid && gpcLogic->IsRateHold()) ? 1 : 0, RHCInput[0].GetVoltage(), RHCInput[1].GetVoltage(), RHCInput[2].GetVoltage(), THCInput[0].GetVoltage(), THCInput[1].GetVoltage(), THCInput[2].GetVoltage(),
 					jointRate[0], jointRate[1], jointRate[2], jointRate[3], jointRate[4], jointRate[5], jointModel[0], jointModel[1], jointModel[2], jointModel[3], jointModel[4], jointModel[5],
-					brakesHold ? 1 : 0, jointInertia[0], jointInertia[1], jointInertia[2], jointInertia[3], jointInertia[4], jointInertia[5] );
-				cmdLogTime = simt;
-			}
+					brakeHold ? 1 : 0, jointInertia[0], jointInertia[1], jointInertia[2], jointInertia[3], jointInertia[4], jointInertia[5] );
+			rl->Line( "RMSSTATE simt=%.2f met=%.2f requested=%d accepted=%d active=%d enter=%d joint=%d direct_plus=%d direct_minus=%d coarse=%d powered=%d connected=%d movable=%d stowed=%d brake_sw=%d brake_hold=%d auto_brake=%d safe=%d soft_stop=%d gpc_valid=%d backup=%d mass_kg=%.2f motor_w=%.2f cut=%u separated=%u jettisoned=%d deadface=%d driven=%u angles=%.5f,%.5f,%.5f,%.5f,%.5f,%.5f",
+				simt, STS()->GetMET(), requested, UsingGpc() ? gpcLogic->GetAcceptedMode() : acceptedMode, powered ? effMode : -1, EnterPB.IsSet(), GetSelectedJoint(), DirectDrivePlus.IsSet(), DirectDriveMinus.IsSet(), RateCoarse(), powered, ArmConnected(), Movable(), ArmStowed(), BrakesOn.IsSet(), brakeHold, autoBrake, safingLatched, powered && bSoftStop, valid, powered && PowerBackup.IsSet() && !PowerPrimary.IsSet(), attachedPayload ? attachedPayload->GetMass() : 0.0, epsMotorW, cut, separated, jettisoned, mrlDeadfaced, driven,
+				joint_angle[0], joint_angle[1], joint_angle[2], joint_angle[3], joint_angle[4], joint_angle[5] );
 		}
 	}
 

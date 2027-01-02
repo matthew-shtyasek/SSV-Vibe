@@ -36,7 +36,6 @@ namespace mps
 	// SSME Block II model values
 	//constexpr double SSME_BLOCK_II_RPL_THRUST = 2090664.159; //100% thrust
 	//constexpr double SSME_BLOCK_II_NPL_THRUST = 2170732.15; //Nominal "104%" thrust
-	constexpr double SSME_BLOCK_II_FPL_THRUST = 2278824.21641;//2275094.273; //109% thrust
 	constexpr int SSME_BLOCK_II_FPL = 109;// % RPL
 	constexpr double SSME_BLOCK_II_RPL_PC_PRESS = 2746.788990825688073394495412844;// extrapolated from: 109% = 2994psia
 	constexpr double SSME_BLOCK_II_ISP0 = 453 * 9.80665;

@@ -204,6 +204,7 @@ Date         Developer
 #include "vc/FdfBookRack.h"
 #include "vc/FdfBookMap.h"
 #include "FlightDataDiag.h"
+#include "FlightAcceptance.h"
 #include "../SRB/SRB.h"
 #include "../ET/ET.h"
 #include "CRT.h"
@@ -275,6 +276,8 @@ Date         Developer
 #include "HandControllers.h"
 #include "ControllerMath.h"
 #include "vc/BasicSwitch.h"
+#include "vc/BasicRotarySwitch.h"
+#include "vc/StandardSwitch.h"
 #include "Payload_MPM.h"
 #include "ASE_IUS.h"
 #include "CISS.h"
@@ -447,6 +450,13 @@ inline void ssuAssert(bool expression, const char* context)
 }
 
 
+static bool HeadlessAcceptance()
+{
+	char headless[2] = {};
+	return GetEnvironmentVariableA( "SSV_ACCEPTANCE_HEADLESS", headless, sizeof( headless ) ) == 1 && headless[0] == '1' &&
+		GetEnvironmentVariableA( "SSV_ACCEPTANCE_PLAN", NULL, 0 ) > 0 && !GetModuleHandleA( "D3D9Client.dll" ) && !GetModuleHandleA( "D3D7Client.dll" );
+}
+
 DLLCLBK void InitModule( HINSTANCE hModule )
 {
 	try
@@ -482,14 +492,21 @@ DLLCLBK void InitModule( HINSTANCE hModule )
 		StretchBlt( g_Param.DeuCharFaultBitmapDC, 0, 0, 284, 256, g_Param.DeuCharFaultBitmapDC, 0, 0, 512, 512, SRCCOPY );
 		DeleteDC( Temp1DC );
 
-		g_Param.deu_charactersSH = oapiCreateSurface( LOADBMP(IDB_DEUCHARACTERS) );
-		if (g_Param.deu_charactersSH == NULL) throw std::exception( "Loading bitmap \"DEU_Raw.bmp\" failed." );
-
-		g_Param.deu_characters_overbrightSH = oapiCreateSurface( LOADBMP(IDB_DEUCHARACTERSOVERBRIGHT) );
-		if (g_Param.deu_characters_overbrightSH == NULL) throw std::exception( "Loading bitmap \"DEU_Raw_overbright.bmp\" failed." );
-
-		g_Param.deu_characters_faultSH = oapiCreateSurface( LOADBMP(IDB_DEUCHARACTERSFAULT) );
-		if (g_Param.deu_characters_faultSH == NULL) throw std::exception( "Loading bitmap \"DEU_Raw_fault.bmp\" failed." );
+		if (HeadlessAcceptance())
+		{
+			// The real Orbiter server has no rendering surface. Keep the GDI glyphs for MDU captures,
+			// and leave all physical vessel and panel/subsystem initialization unchanged.
+			oapiWriteLog( "(SSV_OV) [INFO] Headless flight acceptance: GDI bitmap resources only" );
+		}
+		else
+		{
+			g_Param.deu_charactersSH = oapiCreateSurface( LOADBMP(IDB_DEUCHARACTERS) );
+			if (g_Param.deu_charactersSH == NULL) throw std::exception( "Loading bitmap \"DEU_Raw.bmp\" failed." );
+			g_Param.deu_characters_overbrightSH = oapiCreateSurface( LOADBMP(IDB_DEUCHARACTERSOVERBRIGHT) );
+			if (g_Param.deu_characters_overbrightSH == NULL) throw std::exception( "Loading bitmap \"DEU_Raw_overbright.bmp\" failed." );
+			g_Param.deu_characters_faultSH = oapiCreateSurface( LOADBMP(IDB_DEUCHARACTERSFAULT) );
+			if (g_Param.deu_characters_faultSH == NULL) throw std::exception( "Loading bitmap \"DEU_Raw_fault.bmp\" failed." );
+		}
 		return;
 	}
 	catch (std::exception &e)
@@ -948,6 +965,7 @@ Atlantis::~Atlantis()
 	};
 	delete vcai;
 	delete flightDiag;
+	delete acceptance;
 	flightDiag = NULL;
 	// the part of the logs that this load wrote ends here (the DAP closes its own log)
 	LogEnd( hydLogFile );
@@ -1395,6 +1413,80 @@ void Atlantis::LogFlightData( double simt )
 	}
 }
 
+void Atlantis::RunFlightAcceptance( double simt, double simdt )
+{
+	if (!acceptanceChecked)
+	{
+		if (oapiGetFocusObject() != GetHandle()) return;
+		acceptanceChecked = true;
+		char plan[MAX_PATH];
+		const DWORD length = GetEnvironmentVariableA( "SSV_ACCEPTANCE_PLAN", plan, MAX_PATH );
+		if (!length || length >= MAX_PATH) return;
+		acceptance = new FlightAcceptance( plan );
+		char run[flightlog::RUN_ID_DIGITS + 4];
+		flightlog::FormatRunId( run, sizeof( run ), GetRunId() );
+		acceptance->events << "START run=" << run << " vessel=" << flightlog::Word( GetName() ) << " orbiter=" << oapiGetOrbiterVersion() << std::endl;
+	}
+	if (!acceptance || acceptance->failed) return;
+	FlightAcceptance& driver = *acceptance;
+	const unsigned mm = GetGPCMajorMode();
+	const double agl = GetAltitude( ALTMODE_GROUND );
+	const ULONGLONG now = GetTickCount64();
+	if (simdt > 0.0)
+	{
+		if (simdt < driver.minStep) driver.minStep = simdt;
+		if (simdt > driver.maxStep) driver.maxStep = simdt;
+	}
+	if (now - driver.lastHeartbeat >= 1000)
+	{
+		driver.lastHeartbeat = now;
+		driver.events << "HEARTBEAT simt=" << simt << " met=" << GetMET() << " mm=" << mm << " agl=" << agl << " dt=" << simdt << " min_dt=" << (driver.maxStep > 0.0 ? driver.minStep : 0.0) << " max_dt=" << driver.maxStep << " acc=" << oapiGetTimeAcceleration() << " next=" << driver.next << " total=" << driver.actions.size() << std::endl;
+		driver.minStep = 1.0e9;
+		driver.maxStep = 0.0;
+	}
+	if (driver.next >= driver.actions.size()) return;
+	const auto& a = driver.actions[driver.next];
+	if (!driver.Due( a, simt, GetMET(), agl, mm, touchedDown && !rolloutEnded )) return;
+	bool ok = false;
+	try
+	{
+		if (a.command == "WARP" && a.args.size() == 1)
+		{
+			const double warp = std::stod( a.args[0] );
+			if (warp == 1.0 || warp == 10.0) { oapiSetTimeAcceleration( warp ); ok = true; }
+		}
+		else if (a.command == "PANEL" && a.args.size() == 4)
+		{
+			const int action = std::stoi( a.args[2] );
+			if (action >= HandControllers::PA_UP && action <= HandControllers::PA_PRESS)
+				ok = PerformPanelAction( a.args[0], a.args[1], action, a.args[3] == "1" );
+		}
+		else if (a.command == "BFS" && a.args.empty())
+		{
+			VECTOR3 point = _V( 0, 0, 0 );
+			ok = clbkVCMouseEvent( AID_RHC_BFS_L, PANEL_MOUSE_LBDOWN, point );
+		}
+		else if (a.command == "ROTARY" && a.args.size() == 3)
+			ok = PerformPanelAction( a.args[0], a.args[1], HandControllers::PA_PRESS, true, std::stoi( a.args[2] ) );
+		else if (a.command == "BRAKE" && a.args.size() == 1)
+		{
+			driver.brake = a.args[0] == "1";
+			if (!driver.brake) { char keys[256] = {}; clbkConsumeDirectKey( keys ); }
+			ok = true;
+		}
+		else if (a.command == "KEY" && a.args.size() == 1)
+			ok = clbkPlaybackEvent( simt, simt, "KEY", a.args[0].c_str() );
+		else if (a.command == "MDU" && a.args.size() == 2)
+			ok = driver.Capture( this, std::stoi( a.args[0] ), driver.next, a.args[1] == "BASE" );
+		else if (a.command == "SAVE" && a.args.size() == 1)
+			ok = oapiSaveScenario( a.args[0].c_str(), "SSV automated flight acceptance checkpoint" );
+	}
+	catch (const std::exception&) { ok = false; }
+	driver.events << "ACTION index=" << driver.next << " simt=" << simt << " met=" << GetMET() << " command=" << a.command << " ok=" << ok << std::endl;
+	driver.next++;
+	if (!ok) { driver.failed = true; driver.events << "ERROR action_failed" << std::endl; }
+}
+
 void Atlantis::LogEnd( flightlog::Writer& log ) const
 {
 	if (log.IsOpen()) log.Line( "END simt=%.2f mjd=%.7f met=%.1f", oapiGetSimTime(), oapiGetSimMJD(), GetMET() );
@@ -1466,6 +1558,8 @@ void Atlantis::clbkSaveState( FILEHANDLE scn )
 
 		// custom parameters
 		oapiWriteScenario_int(scn, "CONFIGURATION", status);
+		if (nominalLaunchMass > 0.0) oapiWriteScenario_float( scn, "NOMINAL_LAUNCH_MASS", nominalLaunchMass );
+		if (nominalLaunchMainPropellant > 0.0) oapiWriteScenario_float( scn, "NOMINAL_LAUNCH_MPS", nominalLaunchMainPropellant );
 		{
 			char seed[32];
 			sprintf_s( seed, sizeof( seed ), "%llu", static_cast<unsigned long long>(GetToleranceSeed()) );
@@ -1565,6 +1659,16 @@ void Atlantis::clbkLoadStateEx( FILEHANDLE scn, void* status )
 					const int jet = rcsjets::Find( tok );
 					if (jet >= 0) rcsFailed |= rcsjets::Bit( jet );
 				}
+			}
+			else if (!_strnicmp(line, "NOMINAL_LAUNCH_MASS ", 20))
+			{
+				double mass = 0.0;
+				if (sscanf_s( line + 20, "%lf", &mass ) == 1 && std::isfinite( mass ) && mass > 0.0) nominalLaunchMass = mass;
+			}
+			else if (!_strnicmp(line, "NOMINAL_LAUNCH_MPS ", 19))
+			{
+				double mass = 0.0;
+				if (sscanf_s( line + 19, "%lf", &mass ) == 1 && std::isfinite( mass ) && mass > 0.0) nominalLaunchMainPropellant = mass;
 			}
 			else if (!_strnicmp(line, "RUN_ID", 6))
 			{
@@ -1768,10 +1872,13 @@ void Atlantis::clbkPostCreation( void )
 		pgAft->Realize();
 		pgAftStbd->Realize();
 		if (!pChecklist->isInitialised()) pChecklist->init();
-		pChecklist->getConnector()->PrepareMarker();
-		if (!pFdfBooks) pFdfBooks = new vc::FdfBookRack( this );
-		pFdfBooks->Initialize();
-		if (vis) pFdfBooks->VisualCreated( vis );
+		if (!HeadlessAcceptance())
+		{
+			pChecklist->getConnector()->PrepareMarker();
+			if (!pFdfBooks) pFdfBooks = new vc::FdfBookRack( this );
+			pFdfBooks->Initialize();
+			if (vis) pFdfBooks->VisualCreated( vis );
+		}
 
 		RealizeSubsystemConnections();
 
@@ -1827,6 +1934,12 @@ void Atlantis::clbkFocusChanged( bool getfocus, OBJHANDLE hNewVessel, OBJHANDLE 
 
 void Atlantis::clbkPreStep( double simt, double simdt, double mjd )
 {
+	if (acceptance && acceptance->brake && !acceptance->failed)
+	{
+		char keys[256] = {};
+		keys[OAPI_KEY_COMMA] = keys[OAPI_KEY_PERIOD] = static_cast<char>( 0x80 );
+		clbkConsumeDirectKey( keys );
+	}
 	static bool ___PreStep_flag = false;
 
 	try
@@ -1859,6 +1972,14 @@ void Atlantis::clbkPreStep( double simt, double simdt, double mjd )
 					if ((mdus[i] != NULL) && (oapiGetMFDMode( i ) != mfdID)) oapiOpenMFD( mfdID, i );
 			}
 			UpdateMassAndCoG();// update visual before simulation starts
+			if (status == STATE_PRELAUNCH && (nominalLaunchMass <= 0.0 || nominalLaunchMainPropellant <= 0.0))
+			{
+				nominalLaunchMass = GetMass();
+				// Ignition uses the selected motor's complete initial inventory (the SRB thrust table starts at full propellant).
+				if (ph_srb) nominalLaunchMass += GetPropellantMaxMass( ph_srb ) - GetPropellantMass( ph_srb );
+				nominalLaunchMainPropellant = (std::max)( 0.0, GetETPropellant_B() ) * TANK_MAX_PROPELLANT_MASS / 100.0;
+				if (ph_mps) nominalLaunchMainPropellant += GetPropellantMass( ph_mps );
+			}
 
 			if (status == STATE_PRELAUNCH)
 			{
@@ -2049,6 +2170,7 @@ void Atlantis::clbkPostStep( double simt, double simdt, double mjd )
 		subsystemTiming.Finish();
 		StepProfiler::Scope logTiming( profile, "flight_log", "post", simt );
 		LogFlightData( simt );
+		RunFlightAcceptance( simt, simdt );
 		logTiming.Finish();
 		//double subTime = stSub.Stop();
 
@@ -5408,7 +5530,7 @@ void Atlantis::UpdateHCButtons( void )
 	return;
 }
 
-bool Atlantis::PerformPanelAction( const std::string& panel, const std::string& component, int action, bool press )
+bool Atlantis::PerformPanelAction( const std::string& panel, const std::string& component, int action, bool press, int rotaryPosition )
 {
 	vc::PanelGroup<Atlantis>* groups[9] = {pgForward, pgLeft, pgCenter, pgRight, pgOverhead, pgOverheadAft, pgAftPort, pgAft, pgAftStbd};
 	vc::BasicPanel<Atlantis>* pnl = NULL;
@@ -5416,6 +5538,17 @@ bool Atlantis::PerformPanelAction( const std::string& panel, const std::string& 
 	if (pnl == NULL) return false;
 	vc::BasicVCComponent<Atlantis>* comp = pnl->FindComponentByName( component );
 	if (comp == NULL) return false;
+	if (rotaryPosition >= 0)
+	{
+		vc::BasicRotarySwitch* rotary = dynamic_cast<vc::BasicRotarySwitch*>( comp );
+		if (rotary == NULL || rotaryPosition >= rotary->GetNumPositions()) return false;
+		for (unsigned short i = 0; i < rotary->GetNumPositions() && rotary->GetPosition() != rotaryPosition; i++)
+		{
+			if (rotary->GetPosition() < rotaryPosition) rotary->OnRotateRight();
+			else rotary->OnRotateLeft();
+		}
+		return rotary->GetPosition() == rotaryPosition;
+	}
 
 	UINT aid;
 	float xmin, ymin, xmax, ymax;
@@ -5444,17 +5577,28 @@ bool Atlantis::PerformPanelAction( const std::string& panel, const std::string& 
 		for (int i = 0; (i < n) && (sw->GetPosition() != target); i++)
 		{
 			const bool up = (sw->GetPosition() < target);
-			VECTOR3 p = point( up ? 0.2 : 0.8 );
-			clbkVCMouseEvent( aid, PANEL_MOUSE_LBDOWN, p );
-			if (sw->IsFullySpringLoaded()) clbkVCMouseEvent( aid, PANEL_MOUSE_LBUP, p );
+			if (dynamic_cast<vc::LockableLever*>( sw ) != NULL)
+			{
+				// Pull the lock, drag the lever one detent, then release it, just as in the VC.
+				VECTOR3 center = point( 0.5 );
+				VECTOR3 end = point( up ? 0.1 : 0.9 );
+				clbkVCMouseEvent( aid, PANEL_MOUSE_LBDOWN, center );
+				clbkVCMouseEvent( aid, PANEL_MOUSE_LBPRESSED, end );
+				clbkVCMouseEvent( aid, PANEL_MOUSE_LBUP, end );
+			}
+			else
+			{
+				VECTOR3 p = point( up ? 0.2 : 0.8 );
+				clbkVCMouseEvent( aid, PANEL_MOUSE_LBDOWN, p );
+				if (sw->IsFullySpringLoaded()) clbkVCMouseEvent( aid, PANEL_MOUSE_LBUP, p );
+			}
 		}
-		return true;
+		return sw->GetPosition() == target;
 	}
 
 	// spring loaded switches and pushbuttons: pressed and released with the button
 	VECTOR3 p = point( (action == HandControllers::PA_HOLD_UP) ? 0.2 : ((action == HandControllers::PA_HOLD_DOWN) ? 0.8 : 0.5) );
-	clbkVCMouseEvent( aid, press ? PANEL_MOUSE_LBDOWN : PANEL_MOUSE_LBUP, p );
-	return true;
+	return clbkVCMouseEvent( aid, press ? PANEL_MOUSE_LBDOWN : PANEL_MOUSE_LBUP, p );
 }
 
 void Atlantis::UpdateHCView( void )

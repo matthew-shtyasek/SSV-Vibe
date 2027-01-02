@@ -194,6 +194,7 @@ typedef struct
 
 
 class AtlantisSubsystemDirector;
+class FlightAcceptance;
 class VCAI;
 class ChecklistController;
 class ChecklistConnector;
@@ -774,6 +775,8 @@ class Atlantis: public VESSEL4
 		 * - 3 Tank separated/orbiter only
 		 */
 		int status;
+		double nominalLaunchMass = 0.0;
+		double nominalLaunchMainPropellant = 0.0;
 
 		double simTtwang;// SSME ignition simT time for twang
 		double met;
@@ -786,7 +789,7 @@ class Atlantis: public VESSEL4
 		bool HCStick( int input, double& value ) const;
 		static constexpr double HC_THC_DIGITAL = 0.25;// deflection of the THC of the orbiter (digital) that counts as out of detent
 		void UpdateHCButtons( void );
-		bool PerformPanelAction( const std::string& panel, const std::string& component, int action, bool press );
+		bool PerformPanelAction( const std::string& panel, const std::string& component, int action, bool press, int rotaryPosition = -1 );
 		void UpdateHCView( void );
 		NOTEHANDLE hcNote = NULL;
 		double hcNoteT = 0.0;
@@ -968,6 +971,8 @@ class Atlantis: public VESSEL4
 		/** Records the time of liftoff for the other add-ons (Config\SSV\LaunchTime.txt and the file of the Shuttle FDO MFD of the mission, with the name of the vessel); called at the ignition of the boosters (T-0). */
 		virtual void RecordLaunch( double launchMjd );
 		virtual double GetMET() const;
+		double GetNominalLaunchMass() const { return nominalLaunchMass; }
+		double GetNominalLaunchMainPropellant() const { return nominalLaunchMainPropellant; }
 		virtual dps::IDP* GetIDP(unsigned short usIDPNumber) const;
 		void RefreshGncSoftwareBindings();
 		/** The messages of the plugins that work with the orbiter from outside (the external keyboard): see SSV_ExternalAPI.h. */
@@ -1101,6 +1106,9 @@ class Atlantis: public VESSEL4
 		double rcsLogTime = -1.0e9;
 		unsigned int navLogMM = 0xFFFFFFFFu;// major mode of the last line MM
 		flightdiag::DiagState* flightDiag = NULL;// side-by-side PASS/BFS diagnostics state (allocated lazily when FlightDataLog is on)
+		FlightAcceptance* acceptance = NULL;
+		bool acceptanceChecked = false;
+		void RunFlightAcceptance( double simt, double simdt );
 		double lastSinkRate = 0.0, lastGroundSpeed = 0.0, lastAirspeed = 0.0;// of the step before (the contact of the wheels takes them away)
 		bool touchedDown = false, rolloutEnded = false;
 		double lastWheelsOnTime = -1.0e9;// [s] simulation time of the last step with a wheel on the ground

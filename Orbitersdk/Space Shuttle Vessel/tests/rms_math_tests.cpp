@@ -2168,6 +2168,80 @@ static void test_pdrs_logic( void )
 		CHECK( logic.ModeIs( pdrs::MODE_END_EFF ) );
 	}
 
+	// NASA TD0385 3.2.1: stop at the enabled limit, idle, reenter SINGLE
+	// to escape the stop, and reenable the stop on entering augmented mode.
+	{
+		pdrs::Logic logic;
+		const int sp = rmskin::SHOULDER_PITCH;
+		const double limit = rmskin::JOINT_SOFTSTOPS[1][sp];
+		double q[6] = {0.0, limit - 0.01, -20.0, 0.0, 0.0, 0.0};
+		pdrs::Output out;
+		pdrs::Input in = pdrs_input( q, pdrs::MODE_SINGLE );
+		in.jointSwitch = sp;
+		logic.Step( in, out );
+		CHECK( logic.ModeIs( pdrs::MODE_SINGLE ) );
+		in.directPlus = true;
+		logic.Step( in, out );
+		CHECK( out.softStop && out.effMode == -1 );
+		CHECK_NEAR( in.joint[sp] + out.rate[sp] * in.dt, limit, 1.0e-9 );
+		in.joint[sp] = limit;
+		in.directPlus = false;
+		logic.Step( in, out );
+		CHECK( out.softStop && out.effMode == -1 );
+		in.enter = true;// same MODE position, new ENTER
+		logic.Step( in, out );
+		CHECK( logic.ModeIs( pdrs::MODE_SINGLE ) );
+		CHECK( !out.softStop && !logic.GetControl().softstop_ena );
+		in.enter = false;
+		in.directMinus = true;
+		logic.Step( in, out );
+		CHECK( out.rate[sp] < 0.0 );
+		in.directMinus = false;
+		in.modeSwitch = pdrs::MODE_DIRECT;
+		in.directPlus = true;
+		logic.Step( in, out );
+		CHECK( out.effMode == pdrs::MODE_DIRECT && out.softStop );
+		CHECK( !logic.GetControl().softstop_ena );// DIRECT cue despite SINGLE's inhibited flag
+		for (int i = 0; i < 6; i++) CHECK_NEAR( out.rate[i], 0.0, 1.0e-12 );// hardware drives the joint
+		in.directPlus = false;
+		in.modeSwitch = pdrs::MODE_END_EFF;
+		in.enter = true;// still at the limit: no augmented entry
+		logic.Step( in, out );
+		CHECK( out.effMode == -1 );
+		in.enter = false;
+		logic.Step( in, out );
+		in.joint[sp] = limit - 1.0;
+		in.enter = true;
+		logic.Step( in, out );
+		CHECK( out.effMode == pdrs::MODE_END_EFF );
+		CHECK( !out.softStop && logic.GetControl().softstop_ena );
+	}
+
+	// STS-8 cradled pose lies outside both pitch software limits. SINGLE
+	// remains available after release and can drive each joint inside the envelope.
+	{
+		pdrs::Logic logic;
+		double q[6] = {};
+		pdrs::Output out;
+		pdrs::Input in = pdrs_input( q, pdrs::MODE_END_EFF );
+		logic.Step( in, out );
+		CHECK( out.effMode == -1 && out.softStop );
+		in.modeSwitch = pdrs::MODE_SINGLE;
+		in.enter = true;
+		logic.Step( in, out );
+		CHECK( out.effMode == pdrs::MODE_SINGLE && !out.softStop );
+		in.enter = false;
+		in.jointSwitch = rmskin::SHOULDER_PITCH;
+		in.directPlus = true;
+		logic.Step( in, out );
+		CHECK( out.rate[rmskin::SHOULDER_PITCH] > 0.0 );
+		in.jointSwitch = rmskin::ELBOW_PITCH;
+		in.directPlus = false;
+		in.directMinus = true;
+		logic.Step( in, out );
+		CHECK( out.rate[rmskin::ELBOW_PITCH] < 0.0 );
+	}
+
 	// no power: no commands
 	{
 		pdrs::Logic logic;

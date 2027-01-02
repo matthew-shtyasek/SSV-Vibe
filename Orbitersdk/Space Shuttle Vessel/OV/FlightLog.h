@@ -31,6 +31,7 @@
 #include <cstring>
 #include <ctime>
 #include <direct.h>
+#include <share.h>
 #include <sys/stat.h>
 #include <random>
 #include <string>
@@ -268,7 +269,9 @@ namespace flightlog
 			RunFileName( name, sizeof( name ), runId, tag );
 			struct _stat64i32 info;
 			if (resumed != NULL) *resumed = (_stat64i32( name, &info ) == 0) && (info.st_size > 0);
-			if (fopen_s( &fp, name, "a" ) != 0)
+			// Permit live acceptance/report readers while excluding another writer of the same stream.
+			fp = _fsopen( name, "a", _SH_DENYWR );
+			if (fp == NULL)
 			{
 				fp = NULL;
 				failed = true;

@@ -393,8 +393,7 @@ namespace pdrs
 			rateHoldArmed = false;
 			rateHoldPBPrev = false;
 			for (int i = 0; i < 3; i++) heldRHC[i] = heldTHC[i] = 0.0;
-			singleSoftStopIdle = false;
-			for (int i = 0; i < 6; i++) singleSoftStopDisabled[i] = false;
+			softStopIdle = false;
 			softStop = false;
 			softStopHit = false;
 			dbg = 0;
@@ -521,10 +520,26 @@ namespace pdrs
 			// the mode selected with MODE is entered with ENTER (not needed for DIRECT); if the MODE switch is moved, the software is idle until ENTER is pushed
 			const bool enter = in.enter || ovr.enter;
 			ovr.enter = false;
-			if (acceptedMode == -2) acceptedMode = curmode;// nothing stored in the scenario
-			if (enter && !enterPrev) acceptedMode = curmode;
+			if ((acceptedMode == -2) || (enter && !enterPrev))
+			{
+				acceptedMode = curmode;
+				softStopIdle = false;
+				// TD0385 3.2.1: SINGLE is the software recovery mode in a soft stop.
+				// The enable flag is reset on entry and reenabled on augmented mode entry.
+				if ((curmode == MODE_SINGLE) && AtSoftStop()) ctrl.softstop_ena = false;
+				else if ((curmode >= MODE_OPR_CMD) && (curmode <= MODE_PL))
+				{
+					if (AtSoftStop()) acceptedMode = -1;
+					else ctrl.softstop_ena = true;
+				}
+			}
+			else if (curmode != acceptedMode) acceptedMode = -1;
 			enterPrev = enter;
-			if (curmode == MODE_DIRECT) effMode = MODE_DIRECT;
+			if (curmode == MODE_DIRECT)
+			{
+				effMode = MODE_DIRECT;
+				softStopIdle = false;
+			}
 			else if (curmode == acceptedMode) effMode = curmode;
 			else effMode = -1;
 			if (effMode != MODE_ORB_LD) ctrl.orbldref = 0;// FLY-CAMR and FLY-PL are modes of ORB LD
@@ -532,20 +547,14 @@ namespace pdrs
 			// with RMS POWER in BACKUP, only the BACKUP CONTROL switches work (no computer supported modes)
 			if (in.backup) effMode = -1;
 
-			// detect mode changes: RATE HOLD is cancelled and the soft stop logic of SINGLE mode is initialized
+			// detect mode changes: RATE HOLD is cancelled and the auto sequence is reset
 			if (effMode != lastMode)
 			{
 				lastMode = effMode;
 				autoState = AUTO_IDLE;
 				autoPt = 0;
 				rateHold = false;
-				singleSoftStopIdle = false;
 				autoModeLogged = false;
-				// soft stops are disabled for the joints that are already in a soft stop when SINGLE mode is selected
-				for (int i = rmskin::SHOULDER_YAW; i <= rmskin::WRIST_ROLL; i++)
-				{
-					singleSoftStopDisabled[i] = (joint[i] < rmskin::JOINT_SOFTSTOPS[0][i]) || (joint[i] > rmskin::JOINT_SOFTSTOPS[1][i]);
-				}
 			}
 
 			// SAFING CAN of the PDRS OVERRIDE display is a command for the MCIU (the safing is in the hardware)
@@ -574,7 +583,8 @@ namespace pdrs
 
 			transRateCmd = rotRateCmd = _V( 0.0, 0.0, 0.0 );
 
-			if (armfree)
+			const bool stopNow = ctrl.softstop_ena && AtSoftStop();
+			if (armfree && !stopNow && !softStopIdle)
 			{
 				if (ModeIs( MODE_SINGLE ))
 				{
@@ -599,7 +609,7 @@ namespace pdrs
 			}
 
 			// OPR CMD, AUTO 1-4
-			RunAutoModes( armfree );
+			RunAutoModes( armfree && !stopNow && !softStopIdle );
 
 			CheckSoftwareStop();
 			// the software drops out of mode (idle) when a joint reaches a soft stop, which cancels RATE HOLD
@@ -883,8 +893,7 @@ namespace pdrs
 		bool rateHold, rateHoldArmed, rateHoldPBPrev;
 		bool autoBrakeCkPending = false, autoBrakeCkSeen = false;
 		double heldRHC[3], heldTHC[3];
-		bool singleSoftStopIdle;
-		bool singleSoftStopDisabled[6];
+		bool softStopIdle;
 		bool softStop;
 		int dbg;
 		double autoDist, autoAngle;
@@ -1018,16 +1027,27 @@ namespace pdrs
 			lastAtt = att;
 		}
 
-		void CheckSoftwareStop( void )
+		bool AtSoftStop( void ) const
 		{
-			softStop = singleSoftStopIdle || softStopHit;
 			for (int i = rmskin::SHOULDER_YAW; i <= rmskin::WRIST_ROLL; i++)
 			{
-				if ((joint[i] < rmskin::JOINT_SOFTSTOPS[0][i]) || (joint[i] > rmskin::JOINT_SOFTSTOPS[1][i]))
-				{
-					softStop = true;
-					return;
-				}
+				if ((joint[i] <= rmskin::JOINT_SOFTSTOPS[0][i]) || (joint[i] >= rmskin::JOINT_SOFTSTOPS[1][i])) return true;
+			}
+			return false;
+		}
+
+		void CheckSoftwareStop( void )
+		{
+			// DIRECT is hardwired but still provides the encoder soft-stop cue,
+			// even following a SINGLE recovery that inhibited the software stop.
+			softStop = ((effMode == MODE_DIRECT) && AtSoftStop()) || (ctrl.softstop_ena && (softStopIdle || softStopHit || AtSoftStop()));
+			if (softStop && (effMode >= MODE_OPR_CMD) && (effMode <= MODE_SINGLE))
+			{
+				// The active software mode drops to idle. Another ENTER can select
+				// SINGLE at the limit, including without moving the rotary switch.
+				softStopIdle = true;
+				acceptedMode = effMode = lastMode = -1;
+				autoState = AUTO_IDLE;
 			}
 		}
 
@@ -1040,20 +1060,18 @@ namespace pdrs
 			const double sign = (j == rmskin::SHOULDER_YAW) ? -dir : dir;
 			double newangle = joint[j] + (sign * rate * cycleDt);
 
-			// in SINGLE mode the GPC stops the joint at the soft stop and drops to idle, SINGLE must be selected again;
-			// soft stops are disabled for a joint that is in a soft stop when SINGLE is selected
-			if (singleSoftStopIdle) return;
-			if (!singleSoftStopDisabled[j])
+			// The GPC stops the joint at the enabled soft stop and drops to idle.
+			if (ctrl.softstop_ena)
 			{
-				if (newangle < rmskin::JOINT_SOFTSTOPS[0][j])
+				if (newangle <= rmskin::JOINT_SOFTSTOPS[0][j])
 				{
 					newangle = rmskin::JOINT_SOFTSTOPS[0][j];
-					singleSoftStopIdle = true;
+					softStopHit = true;
 				}
-				else if (newangle > rmskin::JOINT_SOFTSTOPS[1][j])
+				else if (newangle >= rmskin::JOINT_SOFTSTOPS[1][j])
 				{
 					newangle = rmskin::JOINT_SOFTSTOPS[1][j];
-					singleSoftStopIdle = true;
+					softStopHit = true;
 				}
 			}
 			SetTarget( j, newangle );

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <vector>
 
 namespace ascentplot
@@ -16,9 +17,12 @@ namespace ascentplot
 		double inertialMagFps;   // TRAJ 2 main plot and Vr bar X: magnitude of inertial velocity [ft/s]
 		double altFt;            // altitude above mean reference radius [ft]
 		double pitchDeg;         // reference thrust direction angle above local horizon [deg]
+		double fpaDeg;           // inertial velocity flight-path angle above local horizon [deg]
+		double metSeconds;
 	};
 
 	enum class MotorType { SPM, HPM, FWC, RSRM };
+	struct AtmosphereSample { double density, pressure, temperature; };
 	struct RefParams
 	{
 		double earthRadiusM;     // mean radius oapiGetSize [m]
@@ -36,11 +40,21 @@ namespace ascentplot
 		double launchLatitudeDeg = 28.608385;
 		double srbBackupCueSeconds = 131.28;
 		double srbCommandDelaySeconds = 4.9;
+		double launchMassKg = 0.0; // immutable configured stack mass including payload and propellant, before ignition
+		double mainPropellantKg = 0.0; // initial ET + manifold inventory
+		std::vector<double> stage1VelocityMps, stage1PitchDeg;
+		std::function<AtmosphereSample(double)> atmosphere; // nominal atmosphere at altitude above the reference radius [m]
 	};
 
 	/** Reference profile computed offline from fixed nominal SSV propulsion models and mission targets (never from actual flight state). */
 	/** Implemented in AscentDAP.cpp using AscentGuidance and the configured SRM/SSME propulsion constants. */
-	std::vector<RefSample> BuildAscentReferenceProfile( const RefParams& p );
+	struct RefDiagnostics
+	{
+		unsigned cutoffTrials = 0;
+		unsigned fuelExhaustedTrials = 0;
+		double maxVelocityAtFuelExhaustionMps = 0.0;
+	};
+	std::vector<RefSample> BuildAscentReferenceProfile( const RefParams& p, RefDiagnostics* diagnostics = nullptr );
 	double ReferenceSrbSeparationTime( const RefParams& p );
 
 	/** Linear axis mapping of a chart rectangle. Both the reference polyline and the state/predictor symbols use ToX/ToY. */

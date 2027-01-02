@@ -95,7 +95,6 @@ const static char* MESHNAME_RH_AFT_RSRM = "SSV\\SRB\\RH_aft_segment_RSRM";
 
 constexpr double SRB_CUTOUT_TIME = 160.0;
 
-constexpr double BSM_MAX_PROPELLANT_MASS = 75.0 * 0.45359237;//BSM propellant mass for each "pack", four motors per "pack", two "packs" per SRB, forward and aft
 constexpr double BSM_THRUST0 = 82.76475E3;
 constexpr double BSM_ISP0 = 2400.0;
 

@@ -284,6 +284,8 @@ public:
 	virtual ~AscentDAP();
 
 	void ReadILOADs( const std::map<std::string,std::string>& ILOADs ) override;
+	const std::vector<double>& GetStage1VelocityTable() const { return stage1GuidanceVelTable; }
+	const std::vector<double>& GetStage1PitchTable() const { return stage1GuidancePitchTable; }
 
 	void Realize() override;
 

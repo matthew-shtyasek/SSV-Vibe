@@ -284,7 +284,9 @@ bool oapiReadScenario_nextline( FILEHANDLE scn, char*& line )
 void WriteScenario_state( FILEHANDLE scn, char* tag, const AnimState& s )
 {
 	char buf[64];
-	snprintf( buf, sizeof( buf ), "%d %.4f", (int)s.action, s.pos );
+	// Orbiter's scenario format stores CLOSED as 0 and OPEN as 1, whereas
+	// the SDK AnimState::Action enum starts with STOPPED at zero.
+	snprintf( buf, sizeof( buf ), "%d %.4f", static_cast<int>(s.action) - 1, s.pos );
 	oapiWriteScenario_string( scn, tag, buf );
 }
 
@@ -292,7 +294,7 @@ void sscan_state( char* str, AnimState& s )
 {
 	int a = 0;
 	double p = 0.0;
-	if (sscanf( str, "%d %lf", &a, &p ) == 2) s.Set( (AnimState::Action)a, p );
+	if (sscanf( str, "%d %lf", &a, &p ) == 2) s.Set( static_cast<AnimState::Action>(a + 1), p );
 }
 
 
@@ -345,6 +347,14 @@ double oapiGetSize( OBJHANDLE h )
 {
 	if ((h != NULL) && (fake::Vd( h )->name == "Earth")) return 6.37101e6;// [m] the radius of the Earth of Orbiter
 	return 20.0;// (a vessel)
+}
+
+void oapiGetPlanetAtmParams( OBJHANDLE planet, double radius, ATMPARAM* air )
+{
+	const double altitude = (std::max)( 0.0, radius - oapiGetSize( planet ) );
+	air->T = (std::max)( 200.0, 288.15 - 0.0065 * altitude );
+	air->rho = 1.225 * exp( -altitude / 7800.0 );
+	air->p = air->rho * 287.05 * air->T;
 }
 
 double oapiGetPlanetPeriod( OBJHANDLE )

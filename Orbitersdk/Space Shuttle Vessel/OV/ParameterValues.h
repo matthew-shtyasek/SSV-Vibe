@@ -110,6 +110,7 @@ inline constexpr double SSME_THRUST = 2170732.15; //Nominal "104%" thrust
 //inline constexpr double ORBITER_MAX_THRUST = 2275094.273; //109% thrust
 // Vacuum thrust rating per main engine [N]
 inline constexpr double SSME_MAX_POWER_LEVEL = 109.0;
+inline constexpr double SSME_BLOCK_II_FPL_THRUST = 2278824.21641; // vacuum thrust at modeled 109% RPL [N]
 
 inline constexpr double OMS_THRUST = 26700.0;
 // Vacuum thrust per unit for Orbital Maneuvering System [N] (x2 for total)

@@ -203,6 +203,8 @@ namespace dps
 	{
 		// Sample navigation in the simulation/GPC task, independent of which MDU is painting.
 		const unsigned int mode = GetMajorMode();
+		if (mode >= 101 && mode <= 103 && STS()->GetNominalLaunchMass() > 0.0 && ascentRefMassKey != STS()->GetNominalLaunchMass())
+			EnsureAscentReference( GetAscentReferenceParams() );
 		if (mode == 102 || mode == 103)
 		{
 			VECTOR3 lvlhVel;
@@ -4167,10 +4169,24 @@ namespace dps
 
 	void GNCDisplays::EnsureAscentReference( const ascentplot::RefParams& p ) const
 	{
-		if ((ascentRefAltKey == p.targetAltM) && (ascentRefVelKey == p.targetVelMps) && (ascentRefFpaKey == p.targetFpaRad) && (ascentRefIncKey == p.targetIncRad) && (ascentRefRadiusKey == p.earthRadiusM) && !ascentRefProf.empty()) return;
-		ascentRefProf = ascentplot::BuildAscentReferenceProfile( p );
+		if ((ascentRefAltKey == p.targetAltM) && (ascentRefVelKey == p.targetVelMps) && (ascentRefFpaKey == p.targetFpaRad) && (ascentRefIncKey == p.targetIncRad) && (ascentRefRadiusKey == p.earthRadiusM) && (ascentRefMassKey == p.launchMassKg) && (ascentRefPropKey == p.mainPropellantKg)) return;
+		ascentplot::RefDiagnostics diagnostics;
+		ascentRefProf = ascentplot::BuildAscentReferenceProfile( p, &diagnostics );
+		ascentRefMassKey = p.launchMassKg;
+		ascentRefPropKey = p.mainPropellantKg;
 		ascentRefAltKey = p.targetAltM; ascentRefVelKey = p.targetVelMps; ascentRefFpaKey = p.targetFpaRad;
 		ascentRefIncKey = p.targetIncRad; ascentRefRadiusKey = p.earthRadiusM;
+		if (p.launchMassKg > 0.0)
+		{
+			if (flightlog::Writer* log = STS()->NavLog())
+			{
+				const int gpc = GetGPC()->IsBFS() ? 5 : 1;
+				log->Line( "ASC_REF_CONFIG gpc=%d launch_mass_kg=%.3f main_prop_kg=%.3f samples=%zu cutoff_trials=%u fuel_exhausted_trials=%u max_exhausted_vi_mps=%.3f", gpc,
+					p.launchMassKg, p.mainPropellantKg, ascentRefProf.size(), diagnostics.cutoffTrials, diagnostics.fuelExhaustedTrials, diagnostics.maxVelocityAtFuelExhaustionMps );
+				for (const auto& sample : ascentRefProf)
+					log->Line( "ASC_REF gpc=%d met=%.3f vrel_fps=%.3f vi_fps=%.3f alt_ft=%.3f pitch_deg=%.3f fpa_deg=%.4f", gpc, sample.metSeconds, sample.airspeedRelFps, sample.inertialMagFps, sample.altFt, sample.pitchDeg, sample.fpaDeg );
+			}
+		}
 	}
 
 	void GNCDisplays::ReadILOADs( const std::map<std::string,std::string>& iloads )
@@ -4191,6 +4207,7 @@ namespace dps
 		if (omsAssist != 1) p.omsAssistSeconds = 0.0;
 		ascentRefIloads = p;
 		ascentRefProf.clear();
+		ascentRefMassKey = -1.0;
 	}
 
 	ascentplot::RefParams GNCDisplays::GetAscentReferenceParams() const
@@ -4202,6 +4219,18 @@ namespace dps
 		p.targetVelMps = mission->GetMECOVel();
 		p.targetFpaRad = mission->GetMECOFPA();
 		p.targetIncRad = mission->GetMECOInc();
+		p.launchMassKg = STS()->GetNominalLaunchMass();
+		p.mainPropellantKg = STS()->GetNominalLaunchMainPropellant();
+		p.stage1VelocityMps = pAscentDAP->GetStage1VelocityTable();
+		p.stage1PitchDeg = pAscentDAP->GetStage1PitchTable();
+		const OBJHANDLE planet = STS()->GetSurfaceRef();
+		const double radius = p.earthRadiusM;
+		p.atmosphere = [planet, radius]( double altitude )
+		{
+			ATMPARAM air{};
+			oapiGetPlanetAtmParams( planet, radius + altitude, &air );
+			return ascentplot::AtmosphereSample{air.rho, air.p, air.T};
+		};
 		p.launchLatitudeDeg = mission->GetLaunchLatitudeDeg();
 		const auto& motor = mission->GetSRMMotor();
 		if (motor == "SPM") p.motor = ascentplot::MotorType::SPM;
@@ -4239,6 +4268,7 @@ namespace dps
 	{
 		// Approximate nominal mission profile from MECO targets and propulsion I-loads.
 		EnsureAscentReference( GetAscentReferenceParams() );
+		pMDU->mvprint( 1, 3, ascentRefProf.empty() ? "PROFILE UNAVAILABLE" : "EST PROFILE" );
 		if (!ascentRefProf.empty())
 		{
 			for (size_t i = 1; i < ascentRefProf.size(); i++)
@@ -4246,7 +4276,7 @@ namespace dps
 				double ax = sc.ToX( ascentRefProf[i - 1].airspeedRelFps ), ay = sc.ToY( ascentRefProf[i - 1].altFt );
 				double bx = sc.ToX( ascentRefProf[i].airspeedRelFps ), by = sc.ToY( ascentRefProf[i].altFt );
 				if (sc.ClipSegment( ax, ay, bx, by ))
-					pMDU->Line( Round( ax ), Round( ay ), Round( bx ), Round( by ) );
+					pMDU->Line( Round( ax ), Round( ay ), Round( bx ), Round( by ), dps::DEUATT_DASHED );
 			}
 
 			// pitch-angle reference ticks on the profile itself (labels 40/50/60/70 placed from the profile where pitch crosses those values)
@@ -4258,7 +4288,9 @@ namespace dps
 				for (int m = 0; m < 4; m++)
 					if (!found[m] && (p0 - pitchMarks[m]) * (p1 - pitchMarks[m]) <= 0.0)
 					{
-						double tx = sc.ToX( ascentRefProf[i].airspeedRelFps ), ty = sc.ToY( ascentRefProf[i].altFt );
+						const double f = (p0 == p1) ? 0.0 : (pitchMarks[m] - p0) / (p1 - p0);
+						double tx = sc.ToX( ascentRefProf[i - 1].airspeedRelFps + f * (ascentRefProf[i].airspeedRelFps - ascentRefProf[i - 1].airspeedRelFps) );
+						double ty = sc.ToY( ascentRefProf[i - 1].altFt + f * (ascentRefProf[i].altFt - ascentRefProf[i - 1].altFt) );
 						double bx = tx, by = ty + 8.0;
 						if (!sc.ClipSegment( tx, ty, bx, by )) continue;
 						found[m] = true;
@@ -4353,6 +4385,7 @@ namespace dps
 
 		// Approximate nominal mission profile from MECO targets and propulsion I-loads.
 		EnsureAscentReference( GetAscentReferenceParams() );
+		pMDU->mvprint( 1, 3, ascentRefProf.empty() ? "PROFILE UNAVAILABLE" : "EST PROFILE" );
 		const ascentplot::Scale sc = ascentplot::MakeScale( false, 100.0, 496.0, 56.0, 324.0 );
 		if (!ascentRefProf.empty())
 			for (size_t i = 1; i < ascentRefProf.size(); i++)
@@ -4360,7 +4393,7 @@ namespace dps
 				double ax = sc.ToX( ascentRefProf[i - 1].inertialMagFps ), ay = sc.ToY( ascentRefProf[i - 1].altFt );
 				double bx = sc.ToX( ascentRefProf[i].inertialMagFps ), by = sc.ToY( ascentRefProf[i].altFt );
 				if (sc.ClipSegment( ax, ay, bx, by ))
-					pMDU->Line( Round( ax ), Round( ay ), Round( bx ), Round( by ) );
+					pMDU->Line( Round( ax ), Round( ay ), Round( bx ), Round( by ), dps::DEUATT_DASHED );
 			}
 
 		// TAL, RTLS and GO require actual mission abort profile I-loads, absent from the mission format.

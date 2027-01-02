@@ -124,6 +124,45 @@ static void test_rms_realize( void )
 	for (int i = 0; i < 6; i++) CHECK_NEAR( Angle( s, i ), 0.0, 1.0e-6 );
 }
 
+// HST-on-RMS physical pose must be restored even when the arm starts deselected.
+static void test_rms_unpowered_payload_startup( void )
+{
+	Shuttle s;
+	RMS* rms = s.AddRMS();
+	rms->OnParseLine( "ATTACHED_PAYLOAD TESTHST 0" );
+	rms->OnParseLine( "ANGLES 54.257452 107.352514 -101.054524 -112.316932 11.233007 75.323069" );
+	rms->OnParseLine( "SHOULDER_BRACE 0" );
+	rms->OnParseLine( "GRAPPLE 0 0" );
+	rms->OnParseLine( "RIGIDIZE 0 0" );
+	rms->OnParseLine( "EXTEND 0 0" );
+	rms->OnParseLine( "MPM_ROLLOUT 1" );
+	rms->OnParseLine( "MPM_LATCHES 1 1 1" );
+	s.Realize();
+	VESSEL* payload = s.AddPayload( "TESTHST", 11000.0 );
+	s.sts->AttachChild( payload->GetHandle(), rms->GetEEAttachment(), payload->GetAttachmentHandle( true, 0 ) );
+	s.Run( 1.0 );
+	CHECK( !rms->IsPowered() );
+	RMS::PDRSStatus st{};
+	rms->GetPDRSStatus( st );
+	CHECK( st.ee_capture && st.ee_close && st.ee_rigid );
+	CHECK( !st.ee_extend && !st.ee_open && !st.ee_derigid );
+	CHECK( s.Get( "RMS_EE", 8 ) < 2.5f );
+
+	s.Set( B_RMS, L_RMS_SELECT, true );
+	s.Set( B_PANEL, L_POWER_PRIMARY, true );
+	s.Set( B_PANEL, L_BRAKES_ON, true );
+	s.Set( B_MODE, L_MODE_DIRECT, true );
+	s.Set( B_JOINT, 5, true );// WRIST ROLL, away from a hard stop
+	s.Run( 1.0 );
+	CHECK( rms->Movable() );
+	CHECK( s.Get( "RMS_EE", 6 ) > 2.5f && s.Get( "RMS_EE", 8 ) > 2.5f && s.Get( "RMS_EE", 10 ) > 2.5f );
+	const double wrist = Angle( s, 5 );
+	s.Set( B_JOINT, L_DIRECT_PLUS, true );
+	s.Run( 5.0 );
+	CHECK( Angle( s, 5 ) > wrist );
+	CHECK( s.sts->GetAttachmentStatus( rms->GetEEAttachment() ) == payload->GetHandle() );
+}
+
 // DIRECT needs the BRAKES switch ON (PDRS Malfunction Workbook, 3.1.2): with the brakes off the arm does not move, and the log says so once
 static void test_rms_direct_needs_brakes( void )
 {
@@ -539,6 +578,7 @@ static void test_rms_scenario_roundtrip( void )
 	CHECK( saved.find( "@SUBSYSTEM PORT_RMS" ) != std::string::npos );
 	CHECK( saved.find( "JOINT_FAULT 2 1 -1" ) != std::string::npos );
 	CHECK( saved.find( "SHOULDER_BRACE 0.25" ) != std::string::npos );
+	CHECK( saved.find( "GRAPPLE 1 1.0000" ) != std::string::npos );// OPEN in the real Orbiter scenario format
 
 	Shuttle b;
 	b.AddRMS();
@@ -10670,11 +10710,20 @@ static void test_dev6_ascent_reference_retains_mission_iloads( void )
 
 static void test_dev6_ascent_reference_profile_offline( void )
 {
+	CHECK( g_root != NULL );
+	if (!g_root) return;
+	const auto previousCwd = std::filesystem::current_path();
+	std::filesystem::current_path( g_root );
+	LoadAerodynamicData();
+	std::filesystem::current_path( previousCwd );
 	// Real mission MECO targets (STS-31 and STS-101 mission data): reference must converge to each mission's target
 	// and be loop-free and non-oscillating (no PEG sawtooth, no duplicate end point, no backward motion on the plot axes).
 	const double mps2fps = 3.280839895013123, rEarth = 6371010.0, deg2rad = PI / 180.0;
 	ascentplot::RefParams a = {rEarth, 117498.2, 7966.002, 1.45408 * deg2rad, 28.45 * deg2rad};   // STS-31
 	ascentplot::RefParams b = {rEarth, 103460.0, 7910.075, 0.60 * deg2rad, 51.5785 * deg2rad};    // STS-101
+	a.launchMassKg = 2050000.0;
+	b.launchMassKg = 2050000.0;
+	a.mainPropellantKg = b.mainPropellantKg = 731000.0;
 	a.throttlePercent[2] = 65;
 	a.minThrottle = 65;
 	a.omsAssistSeconds = 0.0;
@@ -10685,20 +10734,24 @@ static void test_dev6_ascent_reference_profile_offline( void )
 	const std::vector<ascentplot::RefSample> rb = ascentplot::BuildAscentReferenceProfile( b );
 
 	CHECK( ra.size() > 40 && rb.size() > 40 );
+	if (ra.size() <= 40 || rb.size() <= 40) return;
 	auto checkCleanProfile = []( const std::vector<ascentplot::RefSample>& r, const ascentplot::RefParams& p, double mps2fps )
 	{
 		for (size_t i = 0; i < r.size(); i++)
 		{
 			CHECK( std::isfinite( r[i].altFt ) && std::isfinite( r[i].airspeedRelFps ) && std::isfinite( r[i].vhiRelFps )
-				&& std::isfinite( r[i].inertialMagFps ) && std::isfinite( r[i].pitchDeg ) );
+				&& std::isfinite( r[i].inertialMagFps ) && std::isfinite( r[i].pitchDeg ) && std::isfinite( r[i].fpaDeg ) );
 			if (i == 0) continue;
 			// Strictly monotone forward progress on both chart X axes and on altitude (no loops or reversals possible on either page)
 			CHECK( r[i].vhiRelFps >= r[i - 1].vhiRelFps - 0.5 );       // [ft/s]
 			CHECK( r[i].airspeedRelFps >= r[i - 1].airspeedRelFps - 0.5 );
 			CHECK( r[i].altFt >= r[i - 1].altFt - 25.0 );              // [ft]
-			// Bounded smooth pitch steps on 4 s samples (<= 4.2 deg, i.e. <= 1.05 deg/s)
-			CHECK( std::fabs( r[i].pitchDeg - r[i - 1].pitchDeg ) < 4.2 );
+			// First-stage DAP allows 10 deg/s during the initial roll and 2.5 deg/s subsequently.
+			// Second-stage planning guidance retains its 0.8 deg/s limit.
+			const double rateBound = r[i - 1].pitchDeg >= 88.5 ? 10.0 : (r[i - 1].airspeedRelFps < 5000.0 ? 2.5 : 0.8);
+			CHECK( std::fabs( r[i].pitchDeg - r[i - 1].pitchDeg ) <= rateBound * 4.0 + 0.2 );
 		}
+		if (r.empty()) return;
 		// Count pitch-rate sign reversals (ignore tiny <0.03 deg/sample numerical jitter): no sawtooth oscillation
 		int reversals = 0;
 		for (size_t i = 2; i < r.size(); i++)
@@ -10710,17 +10763,20 @@ static void test_dev6_ascent_reference_profile_offline( void )
 		// Accuracy at cutoff to mission altitude and inertial velocity targets
 		const double finalAltM = r.back().altFt / mps2fps;
 		const double finalInertialVelMps = r.back().inertialMagFps / mps2fps;
-		printf( "ASCREF target=(%.1f m, %.3f m/s, inc %.2f) -> n=%zu alt=%.1f m (err %.1f m) vin=%.2f m/s (err %.2f m/s) pitchEnd=%.2f\n",
+		printf( "ASCREF target=(%.1f m, %.3f m/s, inc %.2f) -> n=%zu alt=%.1f m (err %.1f m) vin=%.2f m/s (err %.2f m/s) pitchEnd=%.2f fpaEnd=%.4f targetFPA=%.4f\n",
 			p.targetAltM, p.targetVelMps, p.targetIncRad * 180.0 / PI, r.size(), finalAltM, finalAltM - p.targetAltM,
-			finalInertialVelMps, finalInertialVelMps - p.targetVelMps, r.back().pitchDeg );
+			finalInertialVelMps, finalInertialVelMps - p.targetVelMps, r.back().pitchDeg, r.back().fpaDeg, p.targetFpaRad * 180.0 / PI );
 		CHECK( std::fabs( finalAltM - p.targetAltM ) < 1000.0 );
 		CHECK( std::fabs( finalInertialVelMps - p.targetVelMps ) < 5.0 );
+		CHECK( std::fabs( r.back().fpaDeg - p.targetFpaRad * 180.0 / PI ) < 0.05 );
 	};
 	checkCleanProfile( ra, a, mps2fps );
 	checkCleanProfile( rb, b, mps2fps );
 
 	// STS-1 uses 100% maximum and no OMS assist, in addition to the loaded 65% bucket.
 	ascentplot::RefParams sts1 = {rEarth, 118276.0, 7824.216, 0.5 * deg2rad, 40.3 * deg2rad};
+	sts1.launchMassKg = 2050000.0;
+	sts1.mainPropellantKg = 731000.0;
 	sts1.throttlePercent[0] = sts1.throttlePercent[1] = sts1.throttlePercent[3] = 100;
 	sts1.throttlePercent[2] = sts1.minThrottle = 65;
 	sts1.maxThrottle = 100;
@@ -10730,19 +10786,65 @@ static void test_dev6_ascent_reference_profile_offline( void )
 	sts1.srbCommandDelaySeconds = 6.0;
 	const auto r1 = ascentplot::BuildAscentReferenceProfile( sts1 );
 	CHECK( r1.size() > 40 );
+	if (r1.size() <= 40) return;
 	checkCleanProfile( r1, sts1, mps2fps );
 	// Identical target and throttle but a different motor must change the nominal first-stage trajectory.
 	auto rsrm = sts1;
 	rsrm.motor = ascentplot::MotorType::RSRM;
+	rsrm.launchMassKg = 2050000.0;
 	const auto rRsrm = ascentplot::BuildAscentReferenceProfile( rsrm );
 	CHECK( rRsrm.size() > 20 );
+	if (rRsrm.size() <= 20) return;
 	CHECK( std::fabs( rRsrm[15].airspeedRelFps - r1[15].airspeedRelFps ) > 1.0 );
 	// Isolate the throttle inputs from MECO changes: the two missions must differ in first-stage samples
 	// even when all other parameters, including cutoff targets, are identical.
 	sts1.throttlePercent[2] = 100;
 	const auto rFull = ascentplot::BuildAscentReferenceProfile( sts1 );
 	CHECK( rFull.size() > 20 );
+	if (rFull.size() <= 20) return;
 	CHECK( std::fabs( rFull[15].airspeedRelFps - r1[15].airspeedRelFps ) > 1.0 );
+
+	// Unnamed user missions: vary payload/stack mass, site, orbit and throttle independently.
+	auto light = b;
+	light.launchMassKg -= 18000.0;
+	light.targetAltM = 110000.0;
+	light.targetIncRad = 45.0 * deg2rad;
+	auto heavy = light;
+	heavy.launchMassKg += 12000.0;
+	auto overloaded = light;
+	overloaded.launchMassKg += 36000.0;
+	auto polar = light;
+	polar.launchLatitudeDeg = 34.7;
+	polar.targetIncRad = 98.0 * deg2rad;
+	polar.throttlePercent[2] = 68;
+	polar.stage1VelocityMps = {0, 40, 100, 300, 600, 900, 1200, 1500};
+	polar.stage1PitchDeg = {90, 75, 70, 61, 52, 40, 32, 23};
+	for (const auto& mission : {light, heavy, polar})
+	{
+		const auto profile = ascentplot::BuildAscentReferenceProfile( mission );
+		CHECK( profile.size() > 40 );
+		if (profile.size() > 40) checkCleanProfile( profile, mission, mps2fps );
+	}
+	const auto lightProfile = ascentplot::BuildAscentReferenceProfile( light );
+	const auto heavyProfile = ascentplot::BuildAscentReferenceProfile( heavy );
+	if (lightProfile.size() > 15 && heavyProfile.size() > 15)
+		CHECK( lightProfile[15].airspeedRelFps > heavyProfile[15].airspeedRelFps );
+	// Retain the original 2068 t case: a bounded search of both pitch controls must
+	// reject it on fuel exhaustion, rather than silently drawing a truncated profile.
+	ascentplot::RefDiagnostics overloadedDiagnostics;
+	CHECK( ascentplot::BuildAscentReferenceProfile( overloaded, &overloadedDiagnostics ).empty() );
+	CHECK( overloadedDiagnostics.cutoffTrials == 0 );
+	CHECK( overloadedDiagnostics.fuelExhaustedTrials >= 51 );
+	CHECK( overloadedDiagnostics.maxVelocityAtFuelExhaustionMps > 7000.0 );
+	CHECK( overloadedDiagnostics.maxVelocityAtFuelExhaustionMps < overloaded.targetVelMps );
+	printf( "ASCREF overloaded mass=%.0f prop=%.0f trials=%u maxVi=%.2f targetVi=%.2f\n", overloaded.launchMassKg, overloaded.mainPropellantKg,
+		overloadedDiagnostics.fuelExhaustedTrials, overloadedDiagnostics.maxVelocityAtFuelExhaustionMps, overloaded.targetVelMps );
+	auto missing = light;
+	missing.launchMassKg = 0.0;
+	CHECK( ascentplot::BuildAscentReferenceProfile( missing ).empty() );
+	auto fuelLimited = light;
+	fuelLimited.mainPropellantKg = 10000.0;
+	CHECK( ascentplot::BuildAscentReferenceProfile( fuelLimited ).empty() );
 
 	const double finalAltA = ra.back().altFt / mps2fps, finalAltB = rb.back().altFt / mps2fps;
 	// Profiles of different missions are distinct (altitude and inclination both differ strongly)
@@ -12575,6 +12677,7 @@ static const TestCase TESTS[] = {
 		{"rms_does_not_grapple_distant_payload", test_rms_does_not_grapple_distant_payload},
 		{"rms_reaction_force_on_orbiter", test_rms_reaction_force_on_orbiter},
 		{"rms_realize", test_rms_realize},
+		{"rms_unpowered_payload_startup", test_rms_unpowered_payload_startup},
 		{"rms_direct_needs_brakes", test_rms_direct_needs_brakes},
 		{"rms_unpowered_does_not_move", test_rms_unpowered_does_not_move},
 		{"rms_gravity_blocks_motion", test_rms_gravity_blocks_motion},

@@ -116,6 +116,7 @@ inline constexpr double FWC_Pc[FWC_nt] = {0.0, 912.0, 892.7, 900.7, 890.0, 880.7
 				698.0, 644.0, 618.0, 600.7, 616.7, 625.3, 633.3, 638.7, 633.3, 595.3,
 				558.7, 522.0, 489.3, 441.3, 390.0, 176.0, 44.0, 12.0, 4.0, 0.0};// from "Space Shuttle Filament Wound Case Solid Rocket Motor Static Test Results (DM-6)"
 
+inline constexpr double BSM_MAX_PROPELLANT_MASS = 75.0 * 0.45359237; // one booster separation motor [kg], eight per SRB
 inline constexpr double RSRM_MAX_PROPELLANT_MASS = 501673.161;// from ATK SRB fundamentals presentation
 inline constexpr double RSRM_SRB_EMPTY_MASS = 87603.65;
 inline constexpr double RSRM_ISP0 = 2638.89;

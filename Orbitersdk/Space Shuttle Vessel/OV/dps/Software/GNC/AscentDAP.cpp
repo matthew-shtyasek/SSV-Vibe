@@ -52,6 +52,7 @@ Date         Developer
 #include "StateVectorSoftware.h"
 #include "AscentTrajPlot.h"
 #include "../../../../SRB/SRB.h"
+#include "../../../AerodynamicData.h"
 #include <algorithm>
 #include <cmath>
 
@@ -936,6 +937,21 @@ void AscentDAP::ReadILOADs( const std::map<std::string,std::string>& ILOADs )
 	GetValILOAD( "PHI_CMD", ILOADs, PHI_CMD );
 	GetValILOAD( "PHI_2STG", ILOADs, PHI_2STG );
 	GetValILOAD( "V_RHO_PHI", ILOADs, V_RHO_PHI );
+	if (ILOADs.count( "STAGE1_VEL_MPS" ) || ILOADs.count( "STAGE1_PITCH_DEG" ))
+	{
+		std::vector<double> velocities( STAGE1_GUIDANCE_TABLE_SIZE ), pitches( STAGE1_GUIDANCE_TABLE_SIZE );
+		const bool loaded = GetValILOAD( "STAGE1_VEL_MPS", ILOADs, STAGE1_GUIDANCE_TABLE_SIZE, velocities.data() ) &&
+			GetValILOAD( "STAGE1_PITCH_DEG", ILOADs, STAGE1_GUIDANCE_TABLE_SIZE, pitches.data() );
+		bool valid = loaded && velocities.front() == 0.0 && pitches.front() == 90.0;
+		for (size_t i = 0; i < velocities.size(); ++i)
+			valid = valid && std::isfinite( velocities[i] ) && std::isfinite( pitches[i] ) && pitches[i] >= -10.0 && pitches[i] <= 90.0 && (i == 0 || velocities[i] > velocities[i - 1]);
+		if (valid)
+		{
+			stage1GuidanceVelTable.swap( velocities );
+			stage1GuidancePitchTable.swap( pitches );
+		}
+		else oapiWriteLog( "(SSV_OV) [ERROR] Invalid mission stage-1 guidance table" );
+	}
 	return;
 }
 
@@ -2095,11 +2111,12 @@ namespace ascentplot
 	 * - stage 1: 3D point-mass integration with SRM thrust/propellant curves, mission throttle/separation I-loads, air drag and the SSV stage-1 pitch table with
 	 *   linear end extrapolation (same as SSV listerp) and a bounded pitch rate;
 	 * - stage 2: smooth closed-loop altitude/PD pitch guidance along the target orbit plane to the mission MECO velocity target, with g limiting,
-	 *   with an outer secant refinement of a single smooth initial pitch-bias parameter so the cutoff point meets targetAlt.
+	 *   with a terminal-constraint shooting method on two smooth pitch-bias parameters to meet mission altitude and flight-path angle.
 	 * This is an approximate planning profile rather than the historical mission's I-loaded trajectory. The actual vehicle state is never read.
 	 */
-	std::vector<RefSample> BuildAscentReferenceProfile( const RefParams& p )
+	std::vector<RefSample> BuildAscentReferenceProfile( const RefParams& p, RefDiagnostics* diagnostics )
 	{
+		if (diagnostics) *diagnostics = {};
 		const double mu = 3.986004418e14;
 		const double omegaE = 7.2921159e-5;
 		const double mps2fps = 3.280839895013123;
@@ -2109,6 +2126,15 @@ namespace ascentplot
 		const double inc = p.targetIncRad;
 		const double vHTgt = p.targetVelMps * cos( p.targetFpaRad );
 		const auto motor = GetMotorData( p.motor );
+		if (!std::isfinite( p.launchMassKg ) || !std::isfinite( p.mainPropellantKg ) || p.mainPropellantKg <= 0.0 ||
+			p.launchMassKg <= 2.0 * (motor.propKg + motor.dryKg) + p.mainPropellantKg) return {};
+		const bool customPitch = !p.stage1VelocityMps.empty() || !p.stage1PitchDeg.empty();
+		if (customPitch && (p.stage1VelocityMps.size() < 2 || p.stage1VelocityMps.size() != p.stage1PitchDeg.size())) return {};
+		const double* pitchVelocity = customPitch ? p.stage1VelocityMps.data() : dps::DEFAULT_STAGE1_GUIDANCE_TABLE_VEL;
+		const double* pitchAngle = customPitch ? p.stage1PitchDeg.data() : dps::DEFAULT_STAGE1_GUIDANCE_TABLE_PITCH;
+		const int pitchCount = customPitch ? static_cast<int>( p.stage1VelocityMps.size() ) : static_cast<int>( dps::STAGE1_GUIDANCE_TABLE_SIZE );
+		for (int i = 0; i < pitchCount; ++i)
+			if (!std::isfinite( pitchVelocity[i] ) || !std::isfinite( pitchAngle[i] ) || (i > 0 && pitchVelocity[i] <= pitchVelocity[i - 1])) return {};
 		const double nominalSepTime = ReferenceSrbSeparationTime( p );
 
 		auto dot3 = []( const VECTOR3& a, const VECTOR3& b ) { return dotp( a, b ); };
@@ -2117,13 +2143,13 @@ namespace ascentplot
 			const double vr = dotp( v, up );
 			return sqrt( (std::max)( 0.0, dotp( v, v ) - (vr * vr) ) );
 		};
-		auto rhoAtm = []( double h ) { return 1.225 * exp( -(std::max)( 0.0, h ) / 7800.0 ); };
-		auto soundAtm = []( double h )
+		auto atmosphere = [&]( double h )
 		{
+			if (p.atmosphere) return p.atmosphere( h );
 			const double t = (std::max)( 200.0, 288.15 - (0.0065 * (std::min)( h, 20000.0 )) + ((h > 20000.0 && h < 47000.0) ? (0.0004 * (h - 20000.0)) : (h >= 47000.0 ? 10.0 : 0.0)) );
-			return sqrt( 1.4 * 287.05 * t );
+			const double density = 1.225 * exp( -(std::max)( 0.0, h ) / 7800.0 );
+			return AtmosphereSample{density, density * 287.05 * t, t};
 		};
-		auto cdStack = []( double mach ) { return 0.18 + 0.28 * exp( -pow( (mach - 1.15) / 0.55, 2.0 ) ) + 0.16 / (1.0 + (mach * 0.5)); };
 
 		// SSV listerp semantics on the stage-1 table: linear interpolation inside and linear extrapolation on the last segment
 		auto listerpExtrap = []( const double* xs, const double* ys, int n, double x )
@@ -2138,7 +2164,7 @@ namespace ascentplot
 			return ys[idx] + ((ys[idx + 1] - ys[idx]) * (x - xs[idx]) / (xs[idx + 1] - xs[idx]));
 		};
 
-		auto runPass = [&]( double targetAlt, double pitchBias, std::vector<RefSample>& out, double& tSepOut )
+		auto runPass = [&]( double targetAlt, double pitchBias, double terminalBias, std::vector<RefSample>& out, double& tSepOut )
 		{
 			out.clear();
 			const double lat0 = p.launchLatitudeDeg / rad2deg;
@@ -2155,9 +2181,19 @@ namespace ascentplot
 			VECTOR3 R = _V( earthR * cos( lat0 ), 0.0, earthR * sin( lat0 ) );
 			const VECTOR3 vRot0 = crossp( _V( 0.0, 0.0, omegaE ), R );
 			VECTOR3 V = vRot0;
-			double M = 2.05e6 + 2.0 * (motor.propKg + motor.dryKg - RSRM_MAX_PROPELLANT_MASS - RSRM_SRB_EMPTY_MASS);
-			const double ftSsme100N = 2090664.159;
-			const double vexSsme = 453.0 * 9.80665;
+			double M = p.launchMassKg;
+			double mainProp = p.mainPropellantKg;
+			auto fuelExhausted = [&]()
+			{
+				if (diagnostics)
+				{
+					++diagnostics->fuelExhaustedTrials;
+					diagnostics->maxVelocityAtFuelExhaustionMps = (std::max)( diagnostics->maxVelocityAtFuelExhaustionMps, length( V ) );
+				}
+				out.clear();
+			};
+			const double ftSsme100N = SSME_BLOCK_II_FPL_THRUST * 100.0 / SSME_MAX_POWER_LEVEL;
+			const double vexSsme = SSME_ISP0;
 			double throttle = 100.0;
 			size_t throttleStep = 0;
 
@@ -2174,7 +2210,9 @@ namespace ascentplot
 				s.inertialMagFps = length( V ) * mps2fps;
 				s.altFt = (rMag - earthR) * mps2fps;
 				s.pitchDeg = pitchDeg;
-				if (std::isfinite( s.airspeedRelFps ) && std::isfinite( s.vhiRelFps ) && std::isfinite( s.altFt ) && std::isfinite( s.pitchDeg ))
+				s.metSeconds = t;
+				s.fpaDeg = atan2( dotp( V, up ), vhMag( V, up ) ) * rad2deg;
+				if (std::isfinite( s.airspeedRelFps ) && std::isfinite( s.vhiRelFps ) && std::isfinite( s.altFt ) && std::isfinite( s.pitchDeg ) && std::isfinite( s.fpaDeg ))
 					out.push_back( s );
 			};
 
@@ -2203,26 +2241,39 @@ namespace ascentplot
 				}
 				const double fSsmeVac = (throttle * 0.01) * 3.0 * ftSsme100N;
 				const double mdotSsme = fSsmeVac / vexSsme;
-				const double pitchTab = listerpExtrap( dps::DEFAULT_STAGE1_GUIDANCE_TABLE_VEL, dps::DEFAULT_STAGE1_GUIDANCE_TABLE_PITCH,
-					static_cast<int>( dps::STAGE1_GUIDANCE_TABLE_SIZE ), vRelMag );
-				const double thTgt = (vRelMag <= dps::DEFAULT_STAGE1_GUIDANCE_TABLE_VEL[1]) ? 90.0 : (std::min)( pitchTab, 85.0 );
-				const double lim = 1.0 * step;
-				th += std::clamp( thTgt - th, -lim, lim );
+				const double pitchTab = listerpExtrap( pitchVelocity, pitchAngle, pitchCount, vRelMag );
+				const double thTgt = (vRelMag <= pitchVelocity[1]) ? 90.0 : pitchTab;
+				const double rateLimit = th >= 88.5 ? 10.0 : 2.5;
+				th += std::clamp( 0.48 * (thTgt - th), -rateLimit, rateLimit ) * step;
 				const double thRad = th / rad2deg;
 				const VECTOR3 uDir = unit( (up * sin( thRad )) + (uAz * cos( thRad )) );
 
 				const double h = rMag - earthR;
 				// Orbiter scales thrust with ambient pressure via the vacuum/sea-level Isp ratio.
-				const double pressureRatio = rhoAtm( h ) / 1.225;
-				const double fSsmeTotal = fSsmeVac * (1.0 - (1.0 - 363.0 / 453.0) * pressureRatio);
+				const auto air = atmosphere( h );
+				const double pressureRatio = air.pressure / 101325.0;
+				const double fSsmeTotal = fSsmeVac * (1.0 - (1.0 - SSME_ISP1 / SSME_ISP0) * pressureRatio);
 				const double thrSrb = 2.0 * motor.thrustN * Interp( motor.time, motor.thrust, motor.count, t ) * (1.0 - (1.0 - motor.ispSL / motor.ispVac) * pressureRatio);
 				const double mdotSrb = 2.0 * motor.propKg * (std::max)( 0.0, p0 - p1 ) / step;
-				const double drag = 0.5 * rhoAtm( h ) * vRelMag * vRelMag * cdStack( vRelMag / soundAtm( h ) ) * 95.0;
-				const VECTOR3 dDir = (vRelMag > 1.0) ? (vRel / (-vRelMag)) : _V( 0.0, 0.0, 0.0 );
-				const VECTOR3 a = (uDir * ((thrSrb + fSsmeTotal) / M)) - (up * (mu / (rMag * rMag))) + (dDir * (drag / M));
+				VECTOR3 aero = _V( 0.0, 0.0, 0.0 );
+				if (vRelMag > 1.0 && air.density > 0.0 && air.temperature > 0.0)
+				{
+					const VECTOR3 along = vRel / vRelMag;
+					const VECTOR3 liftUp = up - along * dotp( along, up );
+					// The ascent stack flies heads-down after roll; body-positive lift is towards the ground.
+					const double gamma = atan2( dotp( vRel, up ), vhMag( vRel, up ) );
+					double cl, cm, cd;
+					AscentLiftCoeff( gamma - thRad, vRelMag / sqrt( 1.4 * 287.05 * air.temperature ), 0.0, &cl, &cm, &cd );
+					const double qArea = 0.5 * air.density * vRelMag * vRelMag * ORBITER_WING_AREA;
+					aero = along * (-cd * qArea);
+					if (length( liftUp ) > 1.0e-8) aero = aero - unit( liftUp ) * (cl * qArea);
+				}
+				const VECTOR3 a = (uDir * ((thrSrb + fSsmeTotal) / M)) - (up * (mu / (rMag * rMag))) + (aero / M);
 				V = V + a * step;
 				R = R + V * step;
 				M -= (mdotSrb + mdotSsme) * step;
+				mainProp -= mdotSsme * step;
+				if (mainProp <= 0.0) { fuelExhausted(); return; }
 				t += step;
 				sampleClock += step;
 				if (sampleClock >= 4.0 - 1.0e-6)
@@ -2234,7 +2285,7 @@ namespace ascentplot
 
 			tSepOut = t;
 			const double vhSep = vhMag( V, unit( R ) );
-			M -= 2.0 * (motor.dryKg + motor.propKg * Interp( motor.time, motor.prop, motor.count, t ));
+			M -= 2.0 * (motor.dryKg + 8.0 * BSM_MAX_PROPELLANT_MASS + motor.propKg * Interp( motor.time, motor.prop, motor.count, t ));
 			const VECTOR3 up0 = unit( R );
 			const VECTOR3 east0 = unit( crossp( zAxis, up0 ) );
 			const VECTOR3 north0 = crossp( up0, east0 );
@@ -2256,7 +2307,7 @@ namespace ascentplot
 				const double f = std::clamp( (vH - vhSep) / vSpan, 0.0, 1.0 );
 				const double thFF = fpaDeg + ((thFF0 - fpaDeg) * (0.5 * (1.0 + cos( PI * f ))));
 				const double hErr = targetAlt - h;
-				double thDes = thFF + (pitchBias * (1.0 - f)) + (kp * (hErr / 1000.0)) - (kd * vRad);
+				double thDes = thFF + (pitchBias * (1.0 - f)) + (terminalBias * f * f) + (kp * (hErr / 1000.0)) - (kd * vRad);
 				thDes = std::clamp( thDes, -8.0, 75.0 );
 				const double dTh = std::clamp( thDes - th, -st2Rate * 0.5, st2Rate * 0.5 );
 
@@ -2272,7 +2323,7 @@ namespace ascentplot
 					const VECTOR3 uT = unit( uHc );
 					const double thR = th / rad2deg;
 					const VECTOR3 uDir = unit( (upNow * sin( thR )) + (uT * cos( thR )) );
-					const double fOms = (t >= tSepOut + 10.0 && t < tSepOut + 10.0 + p.omsAssistSeconds) ? 2.0 * 6087.0 * LBF : 0.0;
+					const double fOms = (t >= tSepOut + 10.0 && t < tSepOut + 10.0 + p.omsAssistSeconds) ? 2.0 * OMS_THRUST : 0.0;
 					const double gLimitThrottle = 100.0 * (M * p.accelLimit / mps2fps - fOms) / (3.0 * ftSsme100N);
 					throttle = std::clamp( gLimitThrottle, static_cast<double>( p.minThrottle ), static_cast<double>( p.maxThrottle ) );
 					const double fSsmeTotal = (throttle * 0.01) * 3.0 * ftSsme100N;
@@ -2280,7 +2331,9 @@ namespace ascentplot
 					const VECTOR3 aTot = (uDir * ((fSsmeTotal + fOms) / M)) - (upNow * (mu / (rNow * rNow)));
 					V = V + aTot * dtS;
 					R = R + V * dtS;
-					M = max( 60000.0, M - (mdotSsme + fOms / (316.0 * 9.80665)) * dtS );// never integrate below positive dry-stack mass bound
+					M -= (mdotSsme + fOms / OMS_ISP0) * dtS;
+					mainProp -= mdotSsme * dtS;
+					if (mainProp <= 0.0 || M <= 0.0) { fuelExhausted(); return; }
 					t += dtS;
 					if ((t - lastT) >= 4.0 - 1.0e-6)
 					{
@@ -2291,28 +2344,108 @@ namespace ascentplot
 				}
 				if ((length( V ) >= p.targetVelMps) && (t > (tSepOut + 30.0))) break;
 			}
+			if (length( V ) < p.targetVelMps) { out.clear(); return; }
 			if ((t - lastT) > 1.0e-6) pushSample( th );
+			if (diagnostics && !out.empty()) ++diagnostics->cutoffTrials;
 		};
 
-		std::vector<RefSample> s0, out;
-		double tSep0 = 0.0, tSep = 0.0;
-		double b0 = 0.0, b1 = 4.0;
-		runPass( p.targetAltM, b0, s0, tSep0 );
-		runPass( p.targetAltM, b1, out, tSep );
 		const double hM = p.targetAltM;
-		// altitude error in meters at cutoff: ref altFt is in ft
-		double f0 = (s0.empty() ? 0.0 : ((s0.back().altFt / mps2fps) - hM));
-		double f1 = (out.empty() ? 0.0 : ((out.back().altFt / mps2fps) - hM));
-		for (int it = 0; it < 12; it++)
+		std::vector<RefSample> out;
+		double tSep = 0.0, b0 = 0.0, b1 = 0.0, f0 = 0.0, f1 = 0.0, late = 0.0;
+		int validSeeds = 0;
+		// Find feasible initial trajectories. Fuel exhaustion is never a zero residual.
+		for (double bias : {0.0, 4.0, -4.0, -8.0, 8.0, -16.0, 16.0, -25.0, 25.0})
+		{
+			std::vector<RefSample> trial;
+			runPass( hM, bias, 0.0, trial, tSep );
+			if (trial.empty()) continue;
+			b0 = b1; f0 = f1;
+			b1 = bias; f1 = trial.back().altFt / mps2fps - hM;
+			out.swap( trial );
+			if (++validSeeds == 2) break;
+		}
+		for (int it = 0; it < 12 && validSeeds == 2; it++)
 		{
 			if ((std::fabs( f1 ) < 80.0) || (std::fabs( f1 - f0 ) < 1.0e-6)) break;
 			double b2 = b1 - (f1 * (b1 - b0) / (f1 - f0));
 			b2 = std::clamp( b2, -25.0, 25.0 );
+			std::vector<RefSample> trial;
+			runPass( hM, b2, 0.0, trial, tSep );
+			if (trial.empty()) break;
 			b0 = b1; f0 = f1;
 			b1 = b2;
-			runPass( p.targetAltM, b1, out, tSep );
-			f1 = out.empty() ? 0.0 : ((out.back().altFt / mps2fps) - hM);
+			f1 = trial.back().altFt / mps2fps - hM;
+			out.swap( trial );
 		}
+		// Velocity cutoff is imposed by runPass. Two independent pitch controls now solve the
+		// remaining terminal constraints (altitude and actual inertial flight-path angle).
+		// Evaluate local sensitivities by forward integration, with bounded Newton steps.
+		// No trajectory samples from the real or simulated flight enter this calculation.
+		auto residual = [&]( const std::vector<RefSample>& profile )
+		{
+			return _V( (profile.back().altFt / mps2fps - hM) / 1000.0, profile.back().fpaDeg - fpaDeg, 0.0 );
+		};
+		// A fuel-limited mission may have no valid zero-terminal-bias seed.
+		// Search both bounded controls before classifying it as having no feasible cutoff trial.
+		if (out.empty())
+		{
+			for (double early : {-25.0, -16.0, -8.0, 0.0, 8.0, 16.0, 25.0})
+			{
+				for (double terminal : {-25.0, -16.0, -8.0, 8.0, 16.0, 25.0})
+				{
+					std::vector<RefSample> trial;
+					runPass( hM, early, terminal, trial, tSep );
+					if (trial.empty() || (!out.empty() && length( residual( trial ) ) >= length( residual( out ) ))) continue;
+					b1 = early;
+					late = terminal;
+					out.swap( trial );
+				}
+			}
+		}
+		for (int it = 0; it < 8 && !out.empty(); it++)
+		{
+			const VECTOR3 error = residual( out );
+			if (fabs( error.x ) < 0.08 && fabs( error.y ) < 0.03) break;
+			constexpr double delta = 0.5;// pitch-bias sensitivity interval [deg]
+			std::vector<RefSample> earlyTrial, lateTrial;
+			double deltaEarly = b1 + delta <= 25.0 ? delta : -delta;
+			double deltaLate = late + delta <= 25.0 ? delta : -delta;
+			runPass( hM, b1 + deltaEarly, late, earlyTrial, tSep );
+			runPass( hM, b1, late + deltaLate, lateTrial, tSep );
+			if (earlyTrial.empty() && b1 - deltaEarly >= -25.0 && b1 - deltaEarly <= 25.0)
+			{
+				deltaEarly = -deltaEarly;
+				runPass( hM, b1 + deltaEarly, late, earlyTrial, tSep );
+			}
+			if (lateTrial.empty() && late - deltaLate >= -25.0 && late - deltaLate <= 25.0)
+			{
+				deltaLate = -deltaLate;
+				runPass( hM, b1, late + deltaLate, lateTrial, tSep );
+			}
+			if (earlyTrial.empty() || lateTrial.empty()) break;
+			const VECTOR3 jEarly = (residual( earlyTrial ) - error) / deltaEarly;
+			const VECTOR3 jLate = (residual( lateTrial ) - error) / deltaLate;
+			const double det = jEarly.x * jLate.y - jLate.x * jEarly.y;
+			if (!std::isfinite( det ) || fabs( det ) < 1.0e-8) break;
+			const double earlyStep = std::clamp( (-error.x * jLate.y + jLate.x * error.y) / det, -10.0, 10.0 );
+			const double lateStep = std::clamp( (-jEarly.x * error.y + error.x * jEarly.y) / det, -10.0, 10.0 );
+			bool improved = false;
+			for (double fraction = 1.0; fraction >= 0.125; fraction *= 0.5)
+			{
+				const double nextEarly = std::clamp( b1 + earlyStep * fraction, -25.0, 25.0 );
+				const double nextLate = std::clamp( late + lateStep * fraction, -25.0, 25.0 );
+				std::vector<RefSample> trial;
+				runPass( hM, nextEarly, nextLate, trial, tSep );
+				if (trial.empty() || !(length( residual( trial ) ) < length( error ))) continue;
+				b1 = nextEarly;
+				late = nextLate;
+				out.swap( trial );
+				improved = true;
+				break;
+			}
+			if (!improved) break;
+		}
+		if (out.empty() || fabs( out.back().altFt / mps2fps - hM ) >= 1000.0 || fabs( out.back().fpaDeg - fpaDeg ) >= 0.05) return {};
 		return out;
 	}
 }
