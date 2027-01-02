@@ -22,6 +22,7 @@ namespace fake
 	static std::vector<rmsjettison::Pose> g_rmsCreated;
 	static double g_timeAcc = 1.0;
 	static double g_simt = 0.0, g_dt = 0.05;
+	static double epochMjd = 51544.0;
 	static bool g_timeAccChanged = false;
 
 	static std::string g_root;
@@ -73,6 +74,7 @@ namespace fake
 		g_timeAcc = 1.0;
 		g_timeAccChanged = false;
 		g_simt = 0.0;
+		epochMjd = 51544.0;
 		g_dt = 0.05;
 	}
 
@@ -109,6 +111,20 @@ namespace fake
 	VesselOutputs& Outputs( void )
 	{
 		return g_outputs;
+	}
+
+	// Earth.cfg at the fixture epoch. GNCUtilities propagates this orientation
+	// to the requested GMT using the flight software Earth rate.
+	void SetEarthEpoch( double mjd )
+	{
+		epochMjd = mjd;
+		const double days = mjd - 51544.5;
+		const double node = PI2 * days / -9413040.4;
+		const double spin = 4.88948754 + PI2 * days * 86400.0 / 86164.10132;
+		const double tilt = 0.4090928023;
+		auto longitude = []( double a ) { return _M( cos( a ), 0, -sin( a ), 0, 1, 0, sin( a ), 0, cos( a ) ); };
+		const MATRIX3 obliquity = _M( 1, 0, 0, 0, cos( tilt ), -sin( tilt ), 0, sin( tilt ), cos( tilt ) );
+		g_bodies.front()->grot = mul( longitude( node ), mul( obliquity, longitude( spin ) ) );
 	}
 
 	void SetTime( double simt, double dt )
@@ -809,7 +825,7 @@ double oapiGetMass( OBJHANDLE h )
 
 double oapiGetSimMJD( void )
 {
-	return 51544.0 + (fake::g_simt / 86400.0);
+	return fake::epochMjd + (fake::g_simt / 86400.0);
 }
 
 double oapiGetSysMJD( void )

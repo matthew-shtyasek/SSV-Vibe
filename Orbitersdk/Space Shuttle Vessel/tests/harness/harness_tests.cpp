@@ -10709,6 +10709,42 @@ static void test_dev6_ascent_reference_retains_mission_iloads( void )
 	delete vafb;
 }
 
+static void test_dev6_ascent_launch_inputs()
+{
+	const auto cwd = std::filesystem::current_path();
+	std::filesystem::current_path( g_root );
+	LoadAerodynamicData();
+	std::filesystem::current_path( cwd );
+	// Only prelaunch inputs from ASC_REF_CONFIG. No flown trajectory enters the planner.
+	struct Launch { const char* name; double mass; double launchMjd; };
+	for (const auto& launch : {Launch{"STS-101", 2033868.990, 51683.424421296295},
+		Launch{"STS-31", 2044721.058, 48005.523506944446}, Launch{"STS-1", 2041577.178, 44706.50003472222}})
+	{
+		Shuttle s;
+		s.missionData = LoadMissionForTest( launch.name );
+		fake::SetEarthEpoch( launch.launchMjd - 540.0 / 86400.0 );
+		s.AddVessel();
+		s.gncGpc->LoadILOADs( s.missionData->GetILOADs() );
+		s.missionData->ClearILOADs();
+		s.Realize();
+		const auto* display = dynamic_cast<dps::GNCDisplays*>( s.gncGpc->FindSoftware( "GNCDisplays" ) );
+		CHECK( display != nullptr );
+		if (!display) continue;
+		auto params = display->GetAscentReferenceParams();
+		params.launchMassKg = launch.mass;
+		params.mainPropellantKg = 728250.369;
+		ascentplot::RefDiagnostics diag;
+		const auto profile = ascentplot::BuildAscentReferenceProfile( params, &diag );
+		printf( "%s radius=%.1f samples=%zu cutoff=%u exhausted=%u\n", launch.name, params.earthRadiusM,
+			profile.size(), diag.cutoffTrials, diag.fuelExhaustedTrials );
+		CHECK( profile.size() > 40 );
+		if (profile.empty()) continue;
+		CHECK( fabs( profile.back().altFt * 0.3048 - params.targetAltM ) < 1000.0 );
+		CHECK( fabs( profile.back().fpaDeg - params.targetFpaRad * DEG ) < 0.05 );
+		CHECK( fabs( profile.back().inertialMagFps * 0.3048 - params.targetVelMps ) < 5.0 );
+	}
+}
+
 static void test_dev6_ascent_reference_profile_offline( void )
 {
 	CHECK( g_root != NULL );
@@ -10731,8 +10767,19 @@ static void test_dev6_ascent_reference_profile_offline( void )
 	a.launchLatitudeDeg = 28.627215;
 	a.srbBackupCueSeconds = 133.0;
 	a.srbCommandDelaySeconds = 6.0;
-	const std::vector<ascentplot::RefSample> ra = ascentplot::BuildAscentReferenceProfile( a );
-	const std::vector<ascentplot::RefSample> rb = ascentplot::BuildAscentReferenceProfile( b );
+	auto missionProfile = []( const char* name, const ascentplot::RefParams& params )
+	{
+		ascentplot::RefDiagnostics diag;
+		auto profile = ascentplot::BuildAscentReferenceProfile( params, &diag );
+		printf( "%s samples=%zu cutoff=%u exhausted=%u\n", name, profile.size(), diag.cutoffTrials, diag.fuelExhaustedTrials );
+		for (const auto& point : profile)
+			if (fabs( point.metSeconds - 120.0 ) < 0.1 || fabs( point.metSeconds - 300.0 ) < 2.1)
+				printf( "%s MET %.2f H %.1f Vi %.1f FPA %.3f\n", name, point.metSeconds, point.altFt, point.inertialMagFps, point.fpaDeg );
+		CHECK( profile.size() > 40 );
+		return profile;
+	};
+	const auto ra = missionProfile( "STS-31", a );
+	const auto rb = missionProfile( "STS-101", b );
 
 	CHECK( ra.size() > 40 && rb.size() > 40 );
 	if (ra.size() <= 40 || rb.size() <= 40) return;
@@ -12472,6 +12519,7 @@ static const TestCase TESTS[] = {
 		{"bfs_rollout_status_handoff", test_bfs_rollout_status_handoff},
 		{"dev6_mm305_closed_loop_pass_bfs_landing", test_dev6_mm305_closed_loop_pass_bfs_landing},
 		{"dev6_entry_mm304_long_closed_loop_var_dt", test_dev6_entry_mm304_long_closed_loop_var_dt},
+		{"dev6_ascent_launch_inputs", test_dev6_ascent_launch_inputs},
 		{"dev6_ascent_mm103_to_meco_closed_loop", test_dev6_ascent_mm103_to_meco_closed_loop},
 		{"dev6_ascent_save_load_fine_count", test_dev6_ascent_save_load_fine_count},
 		{"dev6_ascent_late_bfs_staging_sync", test_dev6_ascent_late_bfs_staging_sync},

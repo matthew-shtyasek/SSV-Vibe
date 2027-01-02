@@ -167,6 +167,7 @@ namespace fake
 
 	/** The simulation time and the step that oapiGetSimTime and oapiGetSysStep return (the fixture sets them in every step). */
 	void SetTime( double simt, double dt );
+	void SetEarthEpoch( double mjd );
 
 	/** Time acceleration that the code reads (oapiGetTimeAcceleration) and the last one that it set. */
 	void SetTimeAcceleration( double a );
