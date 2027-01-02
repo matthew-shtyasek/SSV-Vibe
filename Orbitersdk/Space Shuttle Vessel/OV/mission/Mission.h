@@ -194,6 +194,7 @@ namespace mission
 		std::string strOrbiter;
 		std::string strSRMMotor = "RSRM";
 		double launchLatitudeDeg = 28.608385;
+		double launchLongitudeDeg = -80.604072;
 		std::string strOrbiterTexName;
 		std::string strLOMSPodTexName;
 		std::string strROMSPodTexName;
@@ -296,6 +297,7 @@ namespace mission
 		virtual double GetMECOFPA( void ) const;
 		const std::string& GetSRMMotor() const { return strSRMMotor; }
 		double GetLaunchLatitudeDeg() const { return launchLatitudeDeg; }
+		double GetLaunchLongitudeDeg() const { return launchLongitudeDeg; }
 		virtual bool GetEFPLANESW( void ) const;
 		virtual double GetTGMTLOREF( void ) const;
 		virtual VECTOR3 GetIYD( void ) const;

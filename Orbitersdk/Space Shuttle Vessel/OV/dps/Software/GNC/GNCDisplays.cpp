@@ -46,6 +46,7 @@ Date         Developer
 #include "../../IDP.h"
 #include "../../../vc/MDU.h"
 #include "AscentDAP.h"
+#include "GNCUtilities.h"
 #include "SRBSepSequence.h"
 #include "OrbitTgtSoftware.h"
 #include "StateVectorSoftware.h"
@@ -4181,10 +4182,13 @@ namespace dps
 			if (flightlog::Writer* log = STS()->NavLog())
 			{
 				const int gpc = GetGPC()->IsBFS() ? 5 : 1;
-				log->Line( "ASC_REF_CONFIG gpc=%d launch_mass_kg=%.3f main_prop_kg=%.3f samples=%zu cutoff_trials=%u fuel_exhausted_trials=%u max_exhausted_vi_mps=%.3f", gpc,
-					p.launchMassKg, p.mainPropellantKg, ascentRefProf.size(), diagnostics.cutoffTrials, diagnostics.fuelExhaustedTrials, diagnostics.maxVelocityAtFuelExhaustionMps );
+				log->Line( "ASC_REF_CONFIG gpc=%d launch_mass_kg=%.3f main_prop_kg=%.3f samples=%zu cutoff_trials=%u fuel_exhausted_trials=%u max_exhausted_vi_mps=%.3f early_bias_deg=%.3f terminal_bias_deg=%.3f mean_steering_deviation=%.9f", gpc,
+					p.launchMassKg, p.mainPropellantKg, ascentRefProf.size(), diagnostics.cutoffTrials, diagnostics.fuelExhaustedTrials, diagnostics.maxVelocityAtFuelExhaustionMps,
+					diagnostics.selectedEarlyBiasDeg, diagnostics.selectedTerminalBiasDeg, diagnostics.selectedMeanSteeringDeviation );
+				const double sep = ascentplot::ReferenceSrbSeparationTime( p );
 				for (const auto& sample : ascentRefProf)
-					log->Line( "ASC_REF gpc=%d met=%.3f vrel_fps=%.3f vi_fps=%.3f alt_ft=%.3f pitch_deg=%.3f fpa_deg=%.4f", gpc, sample.metSeconds, sample.airspeedRelFps, sample.inertialMagFps, sample.altFt, sample.pitchDeg, sample.fpaDeg );
+					log->Line( "ASC_REF gpc=%d mm=%d met=%.3f vrel_fps=%.3f vi_fps=%.3f alt_ft=%.3f pitch_deg=%.3f fpa_deg=%.4f inertial_hold=%d", gpc,
+						sample.metSeconds <= sep ? 102 : 103, sample.metSeconds, sample.airspeedRelFps, sample.inertialMagFps, sample.altFt, sample.pitchDeg, sample.fpaDeg, sample.inertialHold ? 1 : 0 );
 			}
 		}
 	}
@@ -4232,6 +4236,17 @@ namespace dps
 			return ascentplot::AtmosphereSample{air.rho, air.p, air.T};
 		};
 		p.launchLatitudeDeg = mission->GetLaunchLatitudeDeg();
+		const VECTOR3 missionPlane = mission->GetIYD();
+		if (length( missionPlane ) > 0.9)
+		{
+			const auto* gnc = static_cast<const GNCUtilities*>( FindSoftware( "GNCUtilities" ) );
+			// Use the original mission reference epoch, independently of actual flight state.
+			const VECTOR3 earthFixedPlane = mission->GetEFPLANESW() ? missionPlane : tmul( gnc->EARTH_FIXED_TO_M50_COORD( mission->GetTGMTLOREF() ), missionPlane );
+			const double longitude = mission->GetLaunchLongitudeDeg() * RAD;
+			p.plannedInsertionPlane[0] = earthFixedPlane.x * cos( longitude ) + earthFixedPlane.y * sin( longitude );
+			p.plannedInsertionPlane[1] = -earthFixedPlane.x * sin( longitude ) + earthFixedPlane.y * cos( longitude );
+			p.plannedInsertionPlane[2] = earthFixedPlane.z;
+		}
 		const auto& motor = mission->GetSRMMotor();
 		if (motor == "SPM") p.motor = ascentplot::MotorType::SPM;
 		else if (motor == "HPM") p.motor = ascentplot::MotorType::HPM;

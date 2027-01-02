@@ -325,6 +325,8 @@ public:
 	bool SERCenabled( void ) const;
 	double GetEOVI( int EO ) const;
 	double GetTgtSpd( void ) const;
+	double GetPredictedTailoffDV() const { return predictedTailoffDV; }
+	double GetTargetZeroThrustSpeed() const { return targetZeroThrustSpeed; }
 	double GetInertialVelocity( void ) const;
 	double GetThrustAcceleration( void ) const;
 	double GetTimeRemaining( void ) const;
@@ -395,6 +397,8 @@ private:
 
 	// Velocity at cutoff (does not include tailoff)
 	double TgtSpd;
+	double predictedTailoffDV = 0.0;
+	double targetZeroThrustSpeed = 0.0;
 
 	unsigned short KMAX_NOM;
 	unsigned short KMAX_ABORT;
@@ -490,7 +494,6 @@ private:
 
 	double EOVI[2];
 
-	double SSMETailoffDV[3];
 
 	// TBD: This code should be in the Ascent UPP
 	// Crosstrack [NM]

@@ -729,8 +729,16 @@ namespace mission
 		cJSON* ksc = cJSON_GetObjectItemCaseSensitive( site, "KSC" );
 		cJSON* pad = cJSON_GetObjectItemCaseSensitive( ksc, "Pad" );
 		// Geodetic latitudes from the corresponding SSV launch scenarios.
-		if (cJSON_GetObjectItemCaseSensitive( site, "VAFB" )) launchLatitudeDeg = 34.580847;
-		else if (cJSON_IsString( pad ) && strcmp( pad->valuestring, "LC-39B" ) == 0) launchLatitudeDeg = 28.627215;
+		if (cJSON_GetObjectItemCaseSensitive( site, "VAFB" ))
+		{
+			launchLatitudeDeg = 34.580847;
+			launchLongitudeDeg = -120.625950;
+		}
+		else if (cJSON_IsString( pad ) && strcmp( pad->valuestring, "LC-39B" ) == 0)
+		{
+			launchLatitudeDeg = 28.627215;
+			launchLongitudeDeg = -80.620862;
+		}
 
 		// Legacy Launch Parameters
 		cJSON* legacymeco = cJSON_GetObjectItemCaseSensitive( root, "Legacy Launch Parameters" );

@@ -1453,7 +1453,7 @@ void Atlantis::RunFlightAcceptance( double simt, double simdt )
 		if (a.command == "WARP" && a.args.size() == 1)
 		{
 			const double warp = std::stod( a.args[0] );
-			if (warp == 1.0 || warp == 10.0) { oapiSetTimeAcceleration( warp ); ok = true; }
+			if (warp == 1.0 || warp == 2.0 || warp == 4.0 || warp == 10.0) { oapiSetTimeAcceleration( warp ); ok = true; }
 		}
 		else if (a.command == "PANEL" && a.args.size() == 4)
 		{

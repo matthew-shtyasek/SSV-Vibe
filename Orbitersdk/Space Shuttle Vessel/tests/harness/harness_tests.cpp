@@ -34,6 +34,7 @@
 #include <StepProfiler.h>
 #include "../../OV/MasterEventsController.h"
 #include "../../OV/ParameterValues.h"
+#include "../../OV/mps/SSMEShutdownModel.h"
 #include "../../OV/oms/OMSTVCLoop.h"
 #include "../../OV/LaunchRecord.h"
 #include "../../OV/SSVOptions.h"
@@ -10752,14 +10753,35 @@ static void test_dev6_ascent_reference_profile_offline( void )
 			CHECK( std::fabs( r[i].pitchDeg - r[i - 1].pitchDeg ) <= rateBound * 4.0 + 0.2 );
 		}
 		if (r.empty()) return;
-		// Count pitch-rate sign reversals (ignore tiny <0.03 deg/sample numerical jitter): no sawtooth oscillation
+		// Count sign reversals during active steering. The inertial-hold transition
+		// changes the meaning of local pitch rate as the horizon rotates underneath it.
+		// Verify the held inertial thrust direction itself throughout that phase.
 		int reversals = 0;
+		bool sawHold = false;
 		for (size_t i = 2; i < r.size(); i++)
 		{
+			if (r[i].inertialHold)
+			{
+				sawHold = true;
+				if (r[i - 1].inertialHold)
+					for (unsigned axis = 0; axis < 3; ++axis) CHECK_NEAR( r[i].thrustDirection[axis], r[i - 1].thrustDirection[axis], 1.0e-9 );
+				continue;
+			}
+			CHECK( !sawHold );
 			const double d0 = r[i - 1].pitchDeg - r[i - 2].pitchDeg, d1 = r[i].pitchDeg - r[i - 1].pitchDeg;
 			if (((d0 > 0.03 && d1 < -0.03) || (d0 < -0.03 && d1 > 0.03))) reversals++;
 		}
+		CHECK( sawHold );
 		CHECK( reversals <= 3 );
+		if (reversals > 3)
+		{
+			for (size_t i = 2; i < r.size(); ++i)
+			{
+				const double before = r[i - 1].pitchDeg - r[i - 2].pitchDeg, after = r[i].pitchDeg - r[i - 1].pitchDeg;
+				if ((before > 0.03 && after < -0.03) || (before < -0.03 && after > 0.03))
+					printf( "ASCREF pitch reversal t=%.1f pitch=%.3f changes=%.3f/%.3f inc=%.2f\n", r[i - 1].metSeconds, r[i - 1].pitchDeg, before, after, p.targetIncRad * 180.0 / PI );
+			}
+		}
 		// Accuracy at cutoff to mission altitude and inertial velocity targets
 		const double finalAltM = r.back().altFt / mps2fps;
 		const double finalInertialVelMps = r.back().inertialMagFps / mps2fps;
@@ -11072,7 +11094,7 @@ static void test_dev6_entry_mm304_bfs_init_partial_and_nan_barrier( void )
 namespace
 {
 	/** Closed-loop MM 103 second-stage ascent rig to MECO on real GPC 1 and GPC 5 software (PEG AscentGuidance, throttle, gimbal SOP/ATVC/TVC chain).
-	 *  Stand propulsion model: SSME thrust from active K_CMD with finite throttle slew and physical tailoff impulse (~90 fps at 67% cutoff for 3 engines),
+	 *  Stand propulsion model: SSME thrust from active K_CMD with finite throttle slew and the modeled controller delay and chamber-pressure tailoff,
 	 *  fed to AtlantisFake CalcNetSSMEThrust and GetThrustVector so PEG DVS/thrustAcceleration equal the thrust applied to flight dynamics. */
 	class AscentClosedLoopRig
 	{
@@ -11085,7 +11107,8 @@ namespace
 			double w[3] = {0.0, 0.0, 0.0};// body rates in the stand's angularVel convention [rad/s]
 			double simT = 0.0;
 			double dbgTauX = 0.0, dbgTauY = 0.0;
-			double kThrottleAct = 104.0, mecoCutThrottle = 67.0, mecoCutTime = -1.0, tailoffTdur = 3.0, fAtCut = 0.0;
+			double kThrottleAct = 104.0, mecoCutThrottle = 67.0, tailoffStartTime = -1.0;
+			unsigned shutdownIntervals = 0;
 			unsigned short nominalThrottle = 104, minimumThrottle = 67, maxThrottle = 109;
 			double throttleVelFps[4] = {60.0, 383.0, 617.0, 1397.0};
 			unsigned short throttlePercent[4] = {104, 104, 72, 104};
@@ -11268,7 +11291,7 @@ namespace
 				b1 = unit( upL - (b2 * dotp( b2, upL )) );
 				b0 = unit( crossp( b1, b2 ) );
 				w[0] = w[1] = w[2] = 0.0; rateAch[0] = rateAch[1] = rateAch[2] = 0.0;
-				kThrottleAct = nominalThrottle; mecoCutTime = -1.0; mecoLatched = false; mecoLatchedModel = false;
+				kThrottleAct = nominalThrottle; tailoffStartTime = -1.0; shutdownIntervals = 0; mecoLatched = false; mecoLatchedModel = false;
 				fake::Outputs().ascentThrustN = 3.0 * nominalThrottle * 0.01 * 2090664.159;
 				fake::Data( s.sts ).mass = massKg;
 				s.gncGpc->WriteCOMPOOL_IS( SCP_K_CMD, nominalThrottle );
@@ -11351,22 +11374,22 @@ namespace
 					if (mecoCmd)
 					{
 						mecoLatched = true;
-						mecoCutTime = simT;
 						mecoCutThrottle = kThrottleAct;
-						fAtCut = 3.0 * (kThrottleAct / 100.0) * 2090664.159;
-						// Physical 3-engine 67% tailoff impulse = 90 fps [27.432 m/s] scaled by cutoff throttle level
-						const double vTail = (90.0 / MPS2FPS) * (kThrottleAct / 67.0);
-						tailoffTdur = std::clamp( 2.0 * vTail * massKg / (std::max)( 1.0e5, fAtCut ), 1.0, 6.0 );
+						shutdownIntervals = mps::shutdown::CommandIntervals;
 					}
 				}
 				if (mecoLatched)
 				{
-					const double tau = simT - mecoCutTime;
-					if (tau >= tailoffTdur) return 0.0;
-					const double f = 1.0 - (tau / tailoffTdur);
-					return fAtCut * f;
+					double pressure = mecoCutThrottle;
+					if (shutdownIntervals) --shutdownIntervals;
+					else
+					{
+						if (tailoffStartTime < 0.0) tailoffStartTime = simT;
+						pressure = (std::max)( 0.0, mps::shutdown::Pressure( mps::shutdown::InitialTime( mecoCutThrottle ) + simT - tailoffStartTime ) );
+					}
+					return 3.0 * SSME_BLOCK_II_FPL_THRUST * pressure / SSME_MAX_POWER_LEVEL;
 				}
-				return (kThrottleAct / 100.0) * 2090664.159 * 3.0;
+				return 3.0 * SSME_BLOCK_II_FPL_THRUST * kThrottleAct / SSME_MAX_POWER_LEVEL;
 			}
 
 			void Step( double dtFrame )

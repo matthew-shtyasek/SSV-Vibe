@@ -41,6 +41,7 @@ static char g_debugstring[1024];
 #include "../OV/ParameterValues.h"
 #include "../OV/SettingsModel.h"
 #include "../OV/dps/Software/GNC/AscentTrajPlot.h"
+#include "../OV/mps/SSMEShutdownModel.h"
 #include "../OV/FreeMoveMath.h"
 #include "../OV/LightingMath.h"
 #include "../OV/CabinLightingData.h"
@@ -6953,6 +6954,35 @@ static void test_dev6_ascent_traj_plot_math( void )
 	CHECK( lcNan.c25 >= 1 && lcNan.cCO >= 1 && std::abs( lcNan.cCO - lcNan.c25 ) >= 3 && std::abs( lcNan.cCO - lcNan.c26 ) >= 3 );
 }
 
+static void test_ssme_shutdown_prediction()
+{
+	using namespace mps::shutdown;
+	CHECK_NEAR( Pressure( 0.0 ), 100.0, 1.0e-12 );
+	CHECK_NEAR( Pressure( 0.5 ), 39.0, 1.0e-12 );
+	CHECK_NEAR( Pressure( 1.8 ), 7.99, 1.0e-12 );
+	CHECK_NEAR( Pressure( 6.1 ), 0.0, 1.0e-12 );
+	const double rated = 3.0 * SSME_BLOCK_II_FPL_THRUST * 100.0 / SSME_MAX_POWER_LEVEL;
+	for (double pressure : {67.0, 91.0, 104.0})
+	{
+		for (double step : {0.01, 0.025, 0.05, 0.1, 0.2})
+		{
+			// Independently sum every actual post-step pressure hold, including pre-cutoff command queue.
+			double impulse = rated * pressure * 0.01 * CommandIntervals * step;
+			double duration = CommandIntervals * step;
+			for (double t = InitialTime( pressure ); t <= 6.0; t += step)
+			{
+				impulse += rated * 0.01 * Pressure( t ) * step;
+				duration += step;
+			}
+			const Tailoff predicted = Predict( rated, pressure, step );
+			CHECK_NEAR( predicted.impulseNs, impulse, rated * 0.001 );
+			CHECK_NEAR( predicted.durationSeconds, duration, step + 1.0e-8 );
+			CHECK( DeltaV( 145000.0, SSME_ISP0, predicted, -0.24 ) > 0.0 );
+			CHECK( DeltaV( 150000.0, SSME_ISP0, predicted, -0.24 ) < DeltaV( 145000.0, SSME_ISP0, predicted, -0.24 ) );
+		}
+	}
+}
+
 static const TestCase TESTS[] = {
 		{"plid_xo_is_checked", test_plid_xo_is_checked},
 		{"pdrs_scenario_lines", test_pdrs_scenario_lines},
@@ -7040,6 +7070,7 @@ static const TestCase TESTS[] = {
 		{"fdf_book_map_and_click_quads", test_fdf_book_map_and_click_quads},
 		{"dev6_bfs_mm_and_kneeboard_rules", test_dev6_bfs_mm_and_kneeboard_rules},
 		{"dev6_ascent_traj_plot_math", test_dev6_ascent_traj_plot_math},
+		{"ssme_shutdown_prediction", test_ssme_shutdown_prediction},
 		{"eps_bus_that_sags_at_every_other_step_drops_the_load", test_eps_bus_that_sags_at_every_other_step_drops_the_load},
 };
 

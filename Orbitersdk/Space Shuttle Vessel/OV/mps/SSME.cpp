@@ -13,6 +13,7 @@ Date         Developer
 2022/09/29   GLS
 ********************************************/
 #include "SSME.h"
+#include "SSMEShutdownModel.h"
 #include "../Atlantis.h"
 #include "SSMEController_BLOCK_II.h"
 #include "PneumaticControlAssembly.h"
@@ -410,52 +411,11 @@ namespace mps
 	// CO
 	double SSME::dcPC_CO( double tme )
 	{
-		double pc;
-
-		if (tme <= 0.5)
-		{
-			pc = 100 - (122 * tme);
-		}
-		else
-		{
-			if (tme <= 1.8)
-			{
-				pc = 50.92 - (23.85 * tme);
-			}
-			else
-			{
-				if (tme <= 6)
-				{
-					pc = 11.43 - (1.9 * tme);
-				}
-				else
-				{
-					pc = 0;
-				}
-			}
-		}
-		return pc;
+		return shutdown::Pressure( tme );
 	}
 
 	double SSME::AdjCOTime( double pc )
 	{
-		// pc > 100% -> < 0
-		// pc = 100% -> = 0
-		// pc < 100% -> > 0
-		if (pc >= 39)
-		{
-			return (100 - pc) / 122;
-		}
-		else
-		{
-			if (pc >= 8)
-			{
-				return ((50.92 - pc) * 2.6) / 62;
-			}
-			else
-			{
-				return ((11.43 - pc) * 4.2) / 8;
-			}
-		}
+		return shutdown::InitialTime( pc );
 	}
 }

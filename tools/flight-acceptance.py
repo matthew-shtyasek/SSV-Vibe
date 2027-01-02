@@ -58,7 +58,10 @@ def ascent(mission, warp, bfs=False):
         if bfs and met == 138:
             steps.extend([action('MET', 139, 'MDU', 6, 'ANY'), action('MET', 140, 'BFS'), action('MET', 155, 'PANEL', 'O6', 'GPC POWER 1 COVER', 0, 1),
                           action('MET', 156, 'PANEL', 'O6', 'GPC POWER 1', 1, 1)])
-    return dict(scenario=scenario, kind='ascent', mission=mission, warp=warp, gpc=5 if bfs else 1, actions=steps)
+    result = dict(scenario=scenario, kind='ascent', mission=mission, warp=warp, gpc=5 if bfs else 1, actions=steps)
+    if mission == 'STS-101' and not bfs:
+        result['generated_launch'] = True
+    return result
 
 
 def entry(warp, bfs=False):
@@ -137,7 +140,7 @@ def pyro_case(jettison):
     return dict(scenario=TESTING + 'Payload Latch Test.scn', kind='pyro', mission='STS-8', warp=1, actions=steps, jettison=jettison)
 
 
-CASES = {f'{mission.lower()}-pass-x{warp}': ascent(mission, warp) for mission in ('STS-1', 'STS-31') for warp in (1, 10)}
+CASES = {f'{mission.lower()}-pass-x{warp}': ascent(mission, warp) for mission in ('STS-1', 'STS-31', 'STS-101') for warp in (1, 10)}
 CASES.update({f'sts-31-bfs-x{warp}': ascent('STS-31', warp, True) for warp in (1, 10)})
 CASES.update({f'entry-{mode}-x{warp}': entry(warp, mode == 'bfs') for mode in ('pass', 'bfs') for warp in (1, 10)})
 CASES['rms-hst-reload'] = rms_case()
@@ -150,6 +153,11 @@ variable['actions'].extend([action('MET', 80, 'WARP', 10), action('MET', 165, 'W
 variable['actions'].sort(key=lambda step: (step[0] != 'SIM', step[1]))
 variable['variable_warp'] = True
 CASES['sts-31-pass-variable'] = variable
+bounded_variable = ascent('STS-31', 2)
+bounded_variable['actions'].extend([action('MET', 80, 'WARP', 4), action('MET', 165, 'WARP', 2), action('MET', 475, 'WARP', 1)])
+bounded_variable['actions'].sort(key=lambda step: (step[0] != 'SIM', step[1]))
+bounded_variable['required_warps'] = {1, 2, 4}
+CASES['sts-31-pass-variable-step'] = bounded_variable
 reload_ascent = ascent('STS-31', 10)
 reload_ascent['reload_met'] = 180
 CASES['sts-31-pass-reload'] = reload_ascent
@@ -316,10 +324,13 @@ def prediction_metrics(nav):
     loads = [{'met_t': number(row, 'simt')} for tag, row in nav if tag == 'BEGIN']
     context = SimpleNamespace(asc_guidance=rows['ASC'], asc_truth=rows['ASC_TRUTH'], asc_events=rows['ASC_EVENT'], loads_by_kind={'nav': loads})
     groups, tgo = report.Run.ascent_prediction_diagnostics(context)
+    def rms(values):
+        return math.sqrt(sum(x * x for x in values) / len(values)) if values else None
     return {'markers': [{'gpc': key[0], 'mm': key[1], 'horizon_s': key[2], 'samples': len(value['v']),
                           'max_error_fps': max(value['v'], default=None), 'max_error_ft': max(value['h'], default=None),
+                          'rms_error_fps': rms(value['v']), 'rms_error_ft': rms(value['h']),
                           'hidden': value['hidden'], 'skipped': value['skipped']} for key, value in groups.items()],
-            'tgo': {gpc: {'samples': len(values), 'max_error_s': max(values, default=None)} for gpc, values in tgo.items()}}
+            'tgo': {gpc: {'samples': len(values), 'max_error_s': max(values, default=None), 'rms_error_s': rms(values)} for gpc, values in tgo.items()}}
 
 
 def historical_waypoints(truth, maximum_gap=2.0):
@@ -360,16 +371,52 @@ def reference_profile_metrics(nav, truth, case):
                 return number(before, 'alt_ft') + f * (number(after, 'alt_ft') - number(before, 'alt_ft'))
         return None
 
+    def summary(errors, count):
+        return dict(samples=len(errors), available_samples=count,
+                    max_abs_error_ft=max((abs(value) for value in errors), default=None),
+                    rms_error_ft=math.sqrt(sum(value * value for value in errors) / len(errors)) if errors else None,
+                    mean_signed_error_ft=sum(errors) / len(errors) if errors else None)
+
+    def phase_reference(mode):
+        if any('mm' in row for row in reference):
+            return [row for row in reference if row.get('mm') == mode]
+        return reference  # older reference logs have no planned-phase tag
+
+    events = [row for tag, row in nav if tag == 'ASC_EVENT']
+    command = next((row for row in events if row.get('kind') == 'MECO_STATE' and row.get('cmd') == '1'
+                    and row.get('gpc') == str(case['gpc']) and row.get('init') != '1'), None)
+    zero = next((row for row in events if row.get('kind') == 'SSME_ZERO' and command
+                 and number(row, 'simt') >= number(command, 'simt')), None)
+    terminal_met = number(zero, 'met') if zero else math.inf
+    meco_met = number(command, 'met') if command else math.inf
     comparisons = []
+    errors_by_phase = {}
     for mode, key, speeds in [('102', 'vrel_fps', range(500, 5000, 500)), ('103', 'vi_fps', range(5000, 26000, 1000))]:
-        phase = [row for row in truth if row.get('mm') == mode]
+        phase = [row for row in truth if row.get('mm') == mode and 0 <= number(row, 'met') <= terminal_met]
+        planned_phase = phase_reference(mode)
+        errors, final_errors = [], []
+        final_count = 0
+        for row in phase:
+            near_meco = mode == '103' and meco_met - 30.0 <= number(row, 'met') <= terminal_met
+            final_count += int(near_meco)
+            planned = altitude_at(planned_phase, number(row, key), key)
+            actual = number(row, 'alt_ft')
+            if planned is not None and math.isfinite(actual) and math.isfinite(planned):
+                error = actual - planned
+                errors.append(error)
+                if near_meco:
+                    final_errors.append(error)
+        errors_by_phase[mode] = summary(errors, len(phase))
+        if mode == '103':
+            errors_by_phase['last_30s_before_command_through_zero'] = summary(final_errors, final_count)
         for speed in speeds:
-            planned = altitude_at(reference, speed, key)
+            planned = altitude_at(planned_phase, speed, key)
             actual = altitude_at(phase, speed, key)
             if planned is not None and actual is not None:
                 comparisons.append(dict(axis=key, speed_fps=speed, nominal_alt_ft=planned,
                                         actual_alt_ft=actual, error_ft=actual - planned))
-    result = dict(samples=len(reference), reload_profile_consistent=consistent, profile_vs_flight=comparisons)
+    result = dict(samples=len(reference), reload_profile_consistent=consistent, profile_vs_flight=comparisons,
+                  planned_phase_tagged=any('mm' in row for row in reference), height_errors_by_phase=errors_by_phase)
     # Published points are independent validation inputs, outside the display and guidance algorithms.
     points = []
     if case['mission'] == 'STS-31':
@@ -398,7 +445,8 @@ def analyse(case, nav, expected_actions, mission):
         result['reason'] = 'incomplete controls or missing commanded GPC evidence'
         return result
     recorded_warps = {number(row, 'acc') for row in systems if case['kind'] != 'ascent' or number(row, 'met') >= 10}
-    if case['warp'] not in recorded_warps or (case.get('variable_warp') and not {1, 10} <= recorded_warps):
+    required_warps = case.get('required_warps', {1, 10} if case.get('variable_warp') else {case['warp']})
+    if not required_warps <= recorded_warps:
         result['reason'] = 'requested time acceleration not recorded'
         return result
     independent = [r for r in authority if r.get('can_p') == '0' and r.get('can_b') == '1' and r.get('run1') == '0' and r.get('run5') == '1' and r.get('out5') == '1']
@@ -453,6 +501,26 @@ def analyse(case, nav, expected_actions, mission):
             result['reason'] = 'non-finite MECO measurements'
             return result
         metrics.update(meco_met=number(command, 'met'), zero_met=number(zero, 'met'), apo_error_nmi=da, peri_error_nmi=dp)
+        command_truth = min(truth, key=lambda row: abs(number(row, 'simt') - number(command, 'simt')))
+        command_guidance = min((row for tag, row in nav if tag == 'ASC' and row.get('gpc') == str(case['gpc'])),
+                               key=lambda row: abs(number(row, 'simt') - number(command, 'simt')), default=None)
+        target_vi = mission['Legacy Launch Parameters']['MECOVel'] / 0.3048
+        if command_guidance and abs(number(command_truth, 'simt') - number(command, 'simt')) <= 0.6:
+            command_vi, final_vi = number(command_truth, 'vi_fps'), number(actual, 'vi_fps')
+            threshold = number(command_guidance, 'cutoff_vi_cmd_fps')
+            if all(math.isfinite(x) for x in (target_vi, command_vi, final_vi, threshold)):
+                estimated_tailoff = number(command_guidance, 'tailoff_pred_fps')
+                zero_target = number(command_guidance, 'zero_target_vi_fps')
+                if not math.isfinite(estimated_tailoff):
+                    estimated_tailoff = target_vi - threshold
+                if not math.isfinite(zero_target):
+                    zero_target = target_vi
+                metrics['cutoff'] = dict(target_vi_fps=target_vi, predicted_command_vi_fps=threshold,
+                                         actual_command_vi_fps=command_vi, actual_zero_vi_fps=final_vi,
+                                         predicted_tailoff_fps=estimated_tailoff, actual_tailoff_fps=final_vi - command_vi,
+                                         energy_corrected_target_vi_fps=zero_target,
+                                         zero_velocity_error_fps=final_vi - target_vi,
+                                         command_threshold_error_fps=command_vi - threshold)
         metrics['prediction'] = prediction_metrics(nav)
         if case['mission'] == 'STS-31':
             metrics['nasa_planned_waypoints'] = historical_waypoints(truth)
@@ -497,6 +565,27 @@ def close_process(process):
             process.wait(10)
 
 
+def configured_sts101_launch(orbiter, text):
+    # STS-101 has mission I-loads but no shipped T-9 launch scenario. Use the existing
+    # T-9 pad procedure, mission date, vehicle and launch site, without the STS-31 payload.
+    mission = json.loads((orbiter / 'Missions/SSV/STS-101.json').read_text(encoding='utf-8-sig'))
+    site = mission['Launch Site']['KSC']
+    pad, mlp = site['Pad'], 'MLP-' + str(site['MLP'])
+    if pad != 'LC-39A' or mission['Orbiter Vehicle']['Payload Bay']['Payloads']:
+        raise ValueError('STS-101 launch template requires the configured empty payload bay and LC-39A')
+    t0 = float(mission['Legacy Launch Parameters']['T0'])
+    text = re.sub(r'BEGIN_DESC[\s\S]*?END_DESC', 'BEGIN_DESC\nSTS-101 configured launch acceptance, T-9 minutes\nEND_DESC', text, count=1)
+    text = re.sub(r'(?m)^[ \t]+Date MJD .*$', f'  Date MJD {t0 - 540.0 / 86400:.12f}', text, count=1)
+    text = re.sub(r'(?m)^  LAUNCH_MJD .*$', f'  LAUNCH_MJD {t0:.12f}', text, count=1)
+    text = re.sub(r'(?ms)^HST:SSV_HST\s*\n.*?^END\s*\n', '', text, count=1)
+    text = re.sub(r'(?m)^  ATTACHED_PAYLOAD HST .*\n', '', text)
+    text = text.replace('STS-31', 'STS-101').replace('Discovery', mission['Orbiter Vehicle']['Name'])
+    text = text.replace('LC-39B', pad).replace('MLP-2', mlp)
+    text = text.replace('POS -80.6208620 28.6272150', 'POS -80.6040720 28.6083850')
+    text = text.replace('AROT -180.000 80.621 118.627', 'AROT -180.000 80.604 118.608')
+    return text
+
+
 def run_case(orbiter, exe, name, case, out, timeout, reload_source=None):
     out.mkdir()
     source = reload_source or orbiter / 'Scenarios' / case['scenario']
@@ -506,6 +595,8 @@ def run_case(orbiter, exe, name, case, out, timeout, reload_source=None):
     scenario = orbiter / 'Scenarios' / f'{stem}.scn'
     checkpoint = orbiter / 'Scenarios' / f'{stem}-checkpoint.scn'
     text = source.read_text(encoding='utf-8-sig', errors='strict')
+    if case.get('generated_launch') and reload_source is None:
+        text = configured_sts101_launch(orbiter, text)
     if case.get('fast_visual'):
         focus = re.search(r'(?m)^\s*Ship\s+([^\r\n]+)', text)
         if not focus:
@@ -684,19 +775,29 @@ def reload_ascent_case(orbiter, exe, name, case, out, timeout):
 
 
 @contextlib.contextmanager
-def headless_configuration(orbiter, out, enabled):
-    if not enabled:
+def visual_configuration(orbiter, out, headless, fast_visual):
+    if not headless and not fast_visual:
         yield
         return
     config = orbiter / 'Orbiter_NG.cfg'
     original = config.read_bytes() if config.exists() else None
     if original is not None:
         (out / 'Orbiter_NG.original.cfg').write_bytes(original)
-    contents = original.decode('utf-8-sig', errors='strict') if original else ''
+    contents = original.decode('utf-8-sig', errors='strict').replace('\r\n', '\n') if original else ''
     # No physics, gravity, atmosphere or realism settings are modified.
-    contents = re.sub(r'^\s*D3D[79]Client(?:\.dll)?\s*$', '', contents, flags=re.MULTILINE | re.IGNORECASE)
+    if headless:
+        contents = re.sub(r'^\s*D3D[79]Client(?:\.dll)?\s*$', '', contents, flags=re.MULTILINE | re.IGNORECASE)
+    else:
+        # These are Orbiter's visual configuration keys. MDU captures use the vessel's
+        # actual GDI painting path independently of window size and particle rendering.
+        visual = {'WindowWidth': '640', 'WindowHeight': '480', 'ParticleStreams': 'FALSE',
+                  'VesselShadows': 'FALSE', 'Clouds': 'FALSE', 'WaterReflection': 'FALSE'}
+        for key, value in visual.items():
+            contents, count = re.subn(rf'(?mi)^\s*{key}\s*=.*$', f'{key} = {value}', contents, count=1)
+            if not count:
+                contents = f'{key} = {value}\n' + contents
     config.write_text(contents, encoding='utf-8')
-    (out / 'Orbiter_NG.headless.cfg').write_bytes(config.read_bytes())
+    (out / ('Orbiter_NG.headless.cfg' if headless else 'Orbiter_NG.fast-visual.cfg')).write_bytes(config.read_bytes())
     try:
         yield
     finally:
@@ -757,7 +858,7 @@ def main():
         artefacts.extend([orbiter / 'Scenarios' / CASES[name]['scenario'], orbiter / 'Missions' / 'SSV' / (CASES[name]['mission'] + '.json')])
     identity['sha256'] = {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in artefacts if path.is_file()}
     (out / 'identity.json').write_text(json.dumps(identity, indent=2), encoding='utf-8')
-    with headless_configuration(orbiter, out, args.headless):
+    with visual_configuration(orbiter, out, args.headless, args.fast_visual):
         for name in args.case or CASES:
             print(f'START {name}', flush=True)
             try:

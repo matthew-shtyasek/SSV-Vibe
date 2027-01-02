@@ -19,6 +19,8 @@ namespace ascentplot
 		double pitchDeg;         // reference thrust direction angle above local horizon [deg]
 		double fpaDeg;           // inertial velocity flight-path angle above local horizon [deg]
 		double metSeconds;
+		bool inertialHold = false;
+		double thrustDirection[3] = {}; // unit vector in the reference inertial frame
 	};
 
 	enum class MotorType { SPM, HPM, FWC, RSRM };
@@ -43,6 +45,7 @@ namespace ascentplot
 		double launchMassKg = 0.0; // immutable configured stack mass including payload and propellant, before ignition
 		double mainPropellantKg = 0.0; // initial ET + manifold inventory
 		std::vector<double> stage1VelocityMps, stage1PitchDeg;
+		double plannedInsertionPlane[3] = {}; // mission IY in launch-equatorial inertial coordinates, zero = derive from inclination
 		std::function<AtmosphereSample(double)> atmosphere; // nominal atmosphere at altitude above the reference radius [m]
 	};
 
@@ -53,6 +56,8 @@ namespace ascentplot
 		unsigned cutoffTrials = 0;
 		unsigned fuelExhaustedTrials = 0;
 		double maxVelocityAtFuelExhaustionMps = 0.0;
+		double selectedEarlyBiasDeg = 0.0, selectedTerminalBiasDeg = 0.0;
+		double selectedMeanSteeringDeviation = 0.0;
 	};
 	std::vector<RefSample> BuildAscentReferenceProfile( const RefParams& p, RefDiagnostics* diagnostics = nullptr );
 	double ReferenceSrbSeparationTime( const RefParams& p );

@@ -194,7 +194,7 @@ namespace flightdiag
 		const double unavailable = std::numeric_limits<double>::quiet_NaN();
 		w.Line( "ASC simt=%.3f met=%.3f gpc=%u mm=%u clock_met=%.3f can=%d sample_valid=%d history_ready=%d sample_met=%.3f sample_v_fps=%.2f sample_h_ft=%.2f "
 			"pred1_horizon_s=%.0f pred1_v_fps=%.2f pred1_h_ft=%.2f pred1_visible=%d pred2_horizon_s=%.0f pred2_v_fps=%.2f pred2_h_ft=%.2f pred2_visible=%d "
-			"tgo_valid=%d tgo_s=%.3f tmeco_met=%.3f k_cmd_pct=%u peg_converged=%d fine_count=%d meco_cmd=%d meco_confirmed=%d peg_vgo_fps=%.2f peg_vmiss_fps=%.2f peg_dvs_fps=%.2f cutoff_vi_cmd_fps=%.2f",
+			"tgo_valid=%d tgo_s=%.3f tmeco_met=%.3f k_cmd_pct=%u peg_converged=%d fine_count=%d meco_cmd=%d meco_confirmed=%d peg_vgo_fps=%.2f peg_vmiss_fps=%.2f peg_dvs_fps=%.2f cutoff_vi_cmd_fps=%.2f tailoff_pred_fps=%.2f zero_target_vi_fps=%.2f",
 			simt, met, gpcNo, mm, gpcMet, g->CanCommandFlight() ? 1 : 0,
 			pred.sampleValid ? 1 : 0, pred.historyReady ? 1 : 0, pred.sampleValid ? pred.sampleMET : unavailable,
 			pred.sampleValid ? pred.sample.velocityFps : unavailable, pred.sampleValid ? pred.sample.altFt : unavailable,
@@ -204,7 +204,8 @@ namespace flightdiag
 			pred.historyReady && pred.markerCount > 1 ? pred.markers[1].position.altFt : unavailable, pred.markerCount > 1 && pred.markers[1].visible ? 1 : 0,
 			tgoValid ? 1 : 0, tgoValid ? tgo : unavailable, tgoValid ? gpcMet + tgo : unavailable,
 			static_cast<unsigned int>( g->ReadCOMPOOL_IS( SCP_K_CMD ) ), dap->GetPegConverged() ? 1 : 0, dap->GetFineCount() ? 1 : 0,
-			cmd ? 1 : 0, confirmed ? 1 : 0, dap->GetPegVgoMagnitude(), dap->GetPegVmissMagnitude(), dap->GetPegDvsMagnitude(), dap->GetTgtSpd() * MPS2FPS );
+			cmd ? 1 : 0, confirmed ? 1 : 0, dap->GetPegVgoMagnitude(), dap->GetPegVmissMagnitude(), dap->GetPegDvsMagnitude(), dap->GetTgtSpd() * MPS2FPS,
+			dap->GetPredictedTailoffDV() * MPS2FPS, dap->GetTargetZeroThrustSpeed() * MPS2FPS );
 	}
 
 	template <class SinkT> inline void EmitLoopLine( SinkT& w, const dps::SimpleGPCSystem* g, unsigned gpcNo, double simt, double met )

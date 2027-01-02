@@ -53,8 +53,10 @@ Date         Developer
 #include "AscentTrajPlot.h"
 #include "../../../../SRB/SRB.h"
 #include "../../../AerodynamicData.h"
+#include "../../../mps/SSMEShutdownModel.h"
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace dps
 {
@@ -67,9 +69,6 @@ namespace dps
 	constexpr double ASCENT_MAJOR_CYCLE = 1.92; // NASA TD358A PEG task major cycle [s]
 	constexpr double PEG_STOP_TIME = 10.0; // nominal second-stage open-loop/fine-count window [s]; RTLS uses 6 s below
 
-	constexpr double SSME_TAILOFF_DV_67 = 90;// fps
-	constexpr double SSME_TAILOFF_DV_91_1EO = 75;// fps
-	constexpr double SSME_TAILOFF_DV_91_2EO = 35;// fps
 
 	AscentGuidance::AscentGuidance()
 	{
@@ -842,9 +841,6 @@ AscentDAP::AscentDAP(SimpleGPCSystem* _gpc)
 	CmdPDot = 0.0;
 	target_pitch = 0.0;
 
-	SSMETailoffDV[0] = SSME_TAILOFF_DV_91_2EO;
-	SSMETailoffDV[1] = SSME_TAILOFF_DV_91_1EO;
-	SSMETailoffDV[2] = SSME_TAILOFF_DV_67;
 
 	J = 1;
 
@@ -1297,7 +1293,9 @@ void AscentDAP::InitializeAutopilot()
 	TgtFPA=pMission->GetMECOFPA();
 	TgtAlt=pMission->GetMECOAlt();
 	VDMAG = pMission->GetMECOVel();
-	TgtSpd = VDMAG - (SSMETailoffDV[2] / MPS2FPS);
+	TgtSpd = VDMAG;
+	targetZeroThrustSpeed = VDMAG;
+	predictedTailoffDV = 0.0;
 	IYD = pMission->GetIYD();
 	EF_PLANE_SW = pMission->GetEFPLANESW();
 	NODE_SLOPE = pMission->GetNODESLOPE();
@@ -1667,7 +1665,7 @@ void AscentDAP::FirstStageThrottle( double dt )
 			WriteCOMPOOL_IS( SCP_K_CMD, ReadCOMPOOL_IS( SCP_KMAX ) );// throttle to mission power level
 
 			// update MECO targets
-			if (NSSME > 0) TgtSpd = STS()->GetMissionData()->GetMECOVel() - (SSMETailoffDV[NSSME - 1] / MPS2FPS);
+			if (NSSME > 0) TgtSpd = STS()->GetMissionData()->GetMECOVel();
 		}
 	}
 
@@ -1729,7 +1727,7 @@ void AscentDAP::SecondStageThrottle( double dt )
 			WriteCOMPOOL_IS( SCP_K_CMD, finecount ? K_CO_MAX : ReadCOMPOOL_IS( SCP_KMAX ) );
 
 			// update MECO targets
-			if (NSSME > 0) TgtSpd = STS()->GetMissionData()->GetMECOVel() - (SSMETailoffDV[NSSME - 1] / MPS2FPS);
+			if (NSSME > 0) TgtSpd = STS()->GetMissionData()->GetMECOVel();
 		}
 	}
 
@@ -1742,13 +1740,46 @@ void AscentDAP::SecondStageThrottle( double dt )
 	// low-level sensor arm
 	if ((STS()->GetMass() * KG2LBM * LBS2SL) < MASS_LOW_LEVEL) pSSME_Operations->SetLowLevelSensorArmFlag();
 
+	double speedAcceleration = thrustAcceleration;
+	if (NSSME > 0 && dt > 0.0 && std::isfinite( inertialVelocity ) && STS()->GetMass() > 0.0)
+	{
+		const double ratedThrust = NSSME * SSME_BLOCK_II_FPL_THRUST * 100.0 / SSME_MAX_POWER_LEVEL;
+		const double measuredPressure = 100.0 * STS()->CalcNetSSMEThrust() / ratedThrust;
+		const double cutoffPressure = NSSME == 3 ? ReadCOMPOOL_IS( SCP_KMIN ) : K_CO_MAX;
+		const double pressure = finecount && measuredPressure > 0.0 ? measuredPressure : cutoffPressure;
+		const double missionVelocity = STS()->GetMissionData()->GetMECOVel();
+		const double projectedMass = finecount ? STS()->GetMass() : STS()->GetMass() * exp( -(std::max)( 0.0, missionVelocity - inertialVelocity ) / SSME_ISP0 );
+		VECTOR3 position, velocity;
+		STS()->GetRelativePos( STS()->GetSurfaceRef(), position );
+		STS()->GetRelativeVel( STS()->GetSurfaceRef(), velocity );
+		const double radius = length( position );
+		const double gravityAlongVelocity = radius > 0.0 && length( velocity ) > 0.0 ? -3.986004418e14 / (radius * radius) * dotp( unit( position ), unit( velocity ) ) : 0.0;
+		const auto residual = mps::shutdown::Predict( ratedThrust, std::clamp( pressure, 0.0, SSME_MAX_POWER_LEVEL ), dt );
+		predictedTailoffDV = mps::shutdown::DeltaV( projectedMass, SSME_ISP0, residual, gravityAlongVelocity );
+		targetZeroThrustSpeed = missionVelocity;
+		speedAcceleration += gravityAlongVelocity;
+		if (finecount && radius > 0.0)
+		{
+			// Preserve the mission's insertion energy when the predicted zero-thrust
+			// radius differs from the planned radius. The target energy follows directly
+			// from the specified MECO altitude and inertial speed (vis-viva).
+			const double vr = dotp( position / radius, velocity );
+			const double zeroRadius = radius + vr * residual.durationSeconds;
+			const double plannedRadius = oapiGetSize( STS()->GetSurfaceRef() ) + STS()->GetMissionData()->GetMECOAlt();
+			const double energySpeedSq = missionVelocity * missionVelocity + 2.0 * 3.986004418e14 * (1.0 / zeroRadius - 1.0 / plannedRadius);
+			if (zeroRadius > 0.0 && plannedRadius > 0.0 && energySpeedSq > 0.0 && std::isfinite( energySpeedSq )) targetZeroThrustSpeed = sqrt( energySpeedSq );
+		}
+		TgtSpd = targetZeroThrustSpeed - predictedTailoffDV;
+	}
+
 	if (finecount)
 	{
 		// MPS Guidance Cutoff Task: cutoff decision is made on inertial velocity vs TgtSpd below.
 		// Keep the last PEG estimate intact; the fine-count display is derived separately from current VGO.
 
 		// check for MECO
-		if (std::isfinite( inertialVelocity ) && std::isfinite( TgtSpd ) && (inertialVelocity >= TgtSpd) && (pSBTC_SOP->GetManThrottle() == false))
+		// Choose the nearest available discrete cutoff epoch rather than always overshooting the threshold.
+		if (std::isfinite( inertialVelocity ) && std::isfinite( TgtSpd ) && (inertialVelocity + 0.5 * dt * (std::max)( 0.0, speedAcceleration ) >= TgtSpd) && (pSBTC_SOP->GetManThrottle() == false))
 		{
 			//reached target speed
 			WriteCOMPOOL_IS(SCP_MECO_CMD, 1);
@@ -2110,7 +2141,7 @@ namespace ascentplot
 	 * Computed ONLY from fixed nominal initial conditions and SSV propulsion models (configured SRM tables + SSME model constants):
 	 * - stage 1: 3D point-mass integration with SRM thrust/propellant curves, mission throttle/separation I-loads, air drag and the SSV stage-1 pitch table with
 	 *   linear end extrapolation (same as SSV listerp) and a bounded pitch rate;
-	 * - stage 2: smooth closed-loop altitude/PD pitch guidance along the target orbit plane to the mission MECO velocity target, with g limiting,
+	 * - stage 2: independent PEG instance driven by the nominal inertial state and thrust increments, with g limiting,
 	 *   with a terminal-constraint shooting method on two smooth pitch-bias parameters to meet mission altitude and flight-path angle.
 	 * This is an approximate planning profile rather than the historical mission's I-loaded trajectory. The actual vehicle state is never read.
 	 */
@@ -2164,16 +2195,19 @@ namespace ascentplot
 			return ys[idx] + ((ys[idx + 1] - ys[idx]) * (x - xs[idx]) / (xs[idx + 1] - xs[idx]));
 		};
 
+		double lastSteeringDeviation = std::numeric_limits<double>::infinity();
 		auto runPass = [&]( double targetAlt, double pitchBias, double terminalBias, std::vector<RefSample>& out, double& tSepOut )
 		{
 			out.clear();
+			lastSteeringDeviation = std::numeric_limits<double>::infinity();
+			double steeringDeviation = 0.0, steeringDuration = 0.0;
 			const double lat0 = p.launchLatitudeDeg / rad2deg;
 			// Same nominal Earth-relative launch-heading calculation as ascent guidance.
 			double azN = PI05;
 			if (fabs( cos( inc ) ) <= fabs( cos( lat0 ) ))
 			{
 				const double azInertial = asin( cos( inc ) / cos( lat0 ) );
-				const double vHorizontal = (p.targetVelMps - 90.0 / mps2fps) * cos( p.targetFpaRad );
+				const double vHorizontal = p.targetVelMps * cos( p.targetFpaRad );
 				azN = atan2( vHorizontal * sin( azInertial ) - 464.581 * cos( lat0 ), vHorizontal * cos( azInertial ) );
 				if (inc * rad2deg > 65.0) azN = PI - azN;
 			}
@@ -2199,6 +2233,8 @@ namespace ascentplot
 
 			double t = 0.0;
 			double sampleClock = 0.0;
+			bool inertialHold = false;
+			VECTOR3 lastThrustDirection = unit( R );
 			auto pushSample = [&]( double pitchDeg )
 			{
 				const double rMag = length( R );
@@ -2211,6 +2247,10 @@ namespace ascentplot
 				s.altFt = (rMag - earthR) * mps2fps;
 				s.pitchDeg = pitchDeg;
 				s.metSeconds = t;
+				s.inertialHold = inertialHold;
+				s.thrustDirection[0] = lastThrustDirection.x;
+				s.thrustDirection[1] = lastThrustDirection.y;
+				s.thrustDirection[2] = lastThrustDirection.z;
 				s.fpaDeg = atan2( dotp( V, up ), vhMag( V, up ) ) * rad2deg;
 				if (std::isfinite( s.airspeedRelFps ) && std::isfinite( s.vhiRelFps ) && std::isfinite( s.altFt ) && std::isfinite( s.pitchDeg ) && std::isfinite( s.fpaDeg ))
 					out.push_back( s );
@@ -2247,6 +2287,7 @@ namespace ascentplot
 				th += std::clamp( 0.48 * (thTgt - th), -rateLimit, rateLimit ) * step;
 				const double thRad = th / rad2deg;
 				const VECTOR3 uDir = unit( (up * sin( thRad )) + (uAz * cos( thRad )) );
+				lastThrustDirection = uDir;
 
 				const double h = rMag - earthR;
 				// Orbiter scales thrust with ambient pressure via the vacuum/sea-level Isp ratio.
@@ -2290,45 +2331,125 @@ namespace ascentplot
 			const VECTOR3 east0 = unit( crossp( zAxis, up0 ) );
 			const VECTOR3 north0 = crossp( up0, east0 );
 			const VECTOR3 uAzLaunch = (north0 * cos( azN )) + (east0 * sin( azN ));
-			const VECTOR3 IY = unit( crossp( R, uAzLaunch ) );
+			// PEG IY is the negative orbit normal (VD tangent = IX cross IY),
+			// in the same right-handed equatorial frame as the independent state.
+			dps::AscentGuidance nominalPeg;
+			const VECTOR3 plannedPlane = _V( p.plannedInsertionPlane[0], p.plannedInsertionPlane[1], p.plannedInsertionPlane[2] );
+			const VECTOR3 IY = length( plannedPlane ) > 0.9 ? unit( plannedPlane ) : nominalPeg.CalculateEFIYVector( inc, lat0, 0.0, inc < 65.0 / rad2deg, 300.0 );
+			nominalPeg.Init( 0.0, earthR + targetAlt, p.targetVelMps, p.targetFpaRad, IY );
+			VECTOR3 steering = unit( crossp( up0, IY ) );
+			VECTOR3 intervalDv = _V( 0.0, 0.0, 0.0 );
+			double nextGuidance = t;
+			double heldPitch = th;
 			const double vSpan = (std::max)( 500.0, vHTgt - vhSep );
 
 			double lastT = t;
-			const double thFF0 = 24.0, kp = 0.6, kd = 0.05, st2Rate = 0.8;
+			const double st2Rate = 0.8;
+			bool fineCount = false, cutoff = false;
+			double cutoffTime = 0.0, cutoffPressure = 0.0;
+			constexpr double dtS = 0.025;
+			constexpr int subN = 20;
+			const double ratedThrust = 3.0 * ftSsme100N;
+			auto remainingDeltaV = [&]( double pressure )
+			{
+				const double radius = length( R );
+				const double gravityAlongVelocity = -mu / (radius * radius) * dotp( unit( R ), unit( V ) );
+				return mps::shutdown::DeltaV( M, vexSsme, mps::shutdown::Predict( ratedThrust, pressure, dtS ), gravityAlongVelocity );
+			};
 			while (t < (tSepOut + 850.0))
 			{
 				const double rMag = length( R );
 				const VECTOR3 up = R / rMag;
-				const double h = rMag - earthR;
-				VECTOR3 uH = unit( crossp( IY, up ) );
+				VECTOR3 uH = unit( crossp( up, IY ) );
 				if (dot3( uH, uAzLaunch ) < 0.0) uH = uH * -1.0;
-				const double vRad = dot3( V, up );
 				const double vH = dot3( V, uH );
 				const double f = std::clamp( (vH - vhSep) / vSpan, 0.0, 1.0 );
-				const double thFF = fpaDeg + ((thFF0 - fpaDeg) * (0.5 * (1.0 + cos( PI * f ))));
-				const double hErr = targetAlt - h;
-				double thDes = thFF + (pitchBias * (1.0 - f)) + (terminalBias * f * f) + (kp * (hErr / 1000.0)) - (kd * vRad);
+				if (!inertialHold && t >= nextGuidance && (nextGuidance == tSepOut || nominalPeg.GetTimeRemaining() > dps::PEG_STOP_TIME))
+				{
+					const int oms = t >= tSepOut + 10.0 && t < tSepOut + 10.0 + p.omsAssistSeconds ? 2 : 0;
+					VECTOR3 candidate;
+					nominalPeg.Cycle( R, V, t, static_cast<int>( throttle ), 3, oms, M, intervalDv, candidate );
+					intervalDv = _V( 0.0, 0.0, 0.0 );
+					nextGuidance += dps::ASCENT_MAJOR_CYCLE;
+					if (std::isfinite( length( candidate ) ) && length( candidate ) > 0.9)
+					{
+						steering = candidate;
+						heldPitch = asin( std::clamp( dot3( steering, up ), -1.0, 1.0 ) ) * rad2deg;
+					}
+				}
+				const double projectedCutoffMass = M * exp( -(std::max)( 0.0, p.targetVelMps - length( V ) ) / vexSsme );
+				const double gravityAlongVelocity = -mu / (rMag * rMag) * dotp( up, unit( V ) );
+				const double predictedCommandV = p.targetVelMps - mps::shutdown::DeltaV( projectedCutoffMass, vexSsme,
+					mps::shutdown::Predict( ratedThrust, p.minThrottle, dtS ), gravityAlongVelocity );
+				if (!fineCount && (predictedCommandV - length( V )) / (ratedThrust * throttle * 0.01 / M) <= dps::PEG_STOP_TIME)
+					fineCount = true;
+				// The flight DAP commands zero body rates once PEG stops or fine count begins.
+				// The local horizon rotates during that inertial attitude hold.
+				if (fineCount || (nextGuidance > tSepOut && nominalPeg.GetTimeRemaining() <= dps::PEG_STOP_TIME)) inertialHold = true;
+				double thDes = heldPitch + pitchBias * (1.0 - f) + terminalBias * f * f;
 				thDes = std::clamp( thDes, -8.0, 75.0 );
-				const double dTh = std::clamp( thDes - th, -st2Rate * 0.5, st2Rate * 0.5 );
+				// Constrain the engineering profile to an ascending, altitude-limited flight path.
+				// Radial acceleration = thrust*sin(pitch) + Vhorizontal^2/r - mu/r^2.
+				// Apply this constraint to the steering command, not the integrated state.
+				const double vRad = dot3( V, up );
+				const double radialNatural = vhMag( V, up ) * vhMag( V, up ) / rMag - mu / (rMag * rMag);
+				const double thrustAcc = (std::min)( 3.0 * ftSsme100N * p.maxThrottle * 0.01 / M, p.accelLimit / mps2fps );
+				const double attitudeResponse = 2.0 * dps::ASCENT_MAJOR_CYCLE;
+				// With the first-order attitude response below, a radial-velocity constraint
+				// with four times that time constant is critically damped.
+				const double response = 4.0 * attitudeResponse;
+				const double brake = (std::max)( 0.1, -radialNatural + thrustAcc * sin( 8.0 / rad2deg ) );
+				const double remainingAltitude = (std::max)( 0.0, targetAlt - (rMag - earthR) );
+				const double finalRadial = (std::max)( 0.0, p.targetVelMps * sin( p.targetFpaRad ) );
+				const double allowedRadial = sqrt( 2.0 * brake * remainingAltitude ) + finalRadial * f * f * f * f;
+				const double lowerPitch = asin( std::clamp( (-vRad / response - radialNatural) / thrustAcc, -1.0, 1.0 ) ) * rad2deg;
+				const double upperPitch = asin( std::clamp( ((allowedRadial - vRad) / response - radialNatural) / thrustAcc, -1.0, 1.0 ) ) * rad2deg;
+				thDes = std::clamp( (std::max)( thDes, lowerPitch ), -8.0, (std::max)( -8.0, (std::min)( 75.0, upperPitch ) ) );
+				const double dTh = inertialHold ? 0.0 : std::clamp( (thDes - th) * 0.5 / attitudeResponse, -st2Rate * 0.5, st2Rate * 0.5 );
 
-				const int subN = 20;
-				const double dtS = 0.5 / subN;
 				for (int k = 0; k < subN; k++)
 				{
 					th += dTh / subN;
 					const double rNow = length( R );
 					const VECTOR3 upNow = R / rNow;
-					VECTOR3 uHc = crossp( IY, upNow );
-					if (dot3( uHc, uAzLaunch ) < 0.0) uHc = uHc * -1.0;
+					VECTOR3 uHc = steering - upNow * dot3( steering, upNow );
+					if (length( uHc ) < 1.0e-8 || dot3( uHc, uAzLaunch ) < 0.0) uHc = crossp( upNow, IY );
 					const VECTOR3 uT = unit( uHc );
 					const double thR = th / rad2deg;
-					const VECTOR3 uDir = unit( (upNow * sin( thR )) + (uT * cos( thR )) );
-					const double fOms = (t >= tSepOut + 10.0 && t < tSepOut + 10.0 + p.omsAssistSeconds) ? 2.0 * OMS_THRUST : 0.0;
+					const bool stagingHold = t < tSepOut + 4.0;
+					const VECTOR3 uDir = (inertialHold || stagingHold) ? lastThrustDirection : unit( (upNow * sin( thR )) + (uT * cos( thR )) );
+					lastThrustDirection = uDir;
+					if (inertialHold || stagingHold) th = asin( std::clamp( dot3( uDir, upNow ), -1.0, 1.0 ) ) * rad2deg;
+					else
+					{
+						// Objective: minimize actual directional deviation from the independent PEG command.
+						steeringDeviation += (1.0 - std::clamp( dot3( uDir, steering ), -1.0, 1.0 )) * dtS;
+						steeringDuration += dtS;
+					}
+					if (!cutoff && fineCount && length( V ) >= p.targetVelMps - remainingDeltaV( throttle ))
+					{
+						cutoff = true;
+						cutoffTime = t;
+						cutoffPressure = throttle;
+					}
+					const double fOms = (!cutoff && t >= tSepOut + 10.0 && t < tSepOut + 10.0 + p.omsAssistSeconds) ? 2.0 * OMS_THRUST : 0.0;
 					const double gLimitThrottle = 100.0 * (M * p.accelLimit / mps2fps - fOms) / (3.0 * ftSsme100N);
-					throttle = std::clamp( gLimitThrottle, static_cast<double>( p.minThrottle ), static_cast<double>( p.maxThrottle ) );
+					if (cutoff)
+					{
+						const double elapsed = t - cutoffTime - mps::shutdown::CommandIntervals * dtS;
+						throttle = elapsed < 0.0 ? cutoffPressure : mps::shutdown::Pressure( mps::shutdown::InitialTime( cutoffPressure ) + elapsed );
+						if (throttle <= 0.0) break;
+					}
+					else
+					{
+						const double requestedThrottle = fineCount ? p.minThrottle : std::clamp( gLimitThrottle, static_cast<double>( p.minThrottle ), static_cast<double>( p.maxThrottle ) );
+						throttle += std::clamp( requestedThrottle - throttle, -10.0 * dtS, 10.0 * dtS );
+					}
 					const double fSsmeTotal = (throttle * 0.01) * 3.0 * ftSsme100N;
 					const double mdotSsme = fSsmeTotal / vexSsme;
-					const VECTOR3 aTot = (uDir * ((fSsmeTotal + fOms) / M)) - (upNow * (mu / (rNow * rNow)));
+					const VECTOR3 thrustAcc = uDir * ((fSsmeTotal + fOms) / M);
+					const VECTOR3 aTot = thrustAcc - (upNow * (mu / (rNow * rNow)));
+					intervalDv = intervalDv + thrustAcc * dtS;
 					V = V + aTot * dtS;
 					R = R + V * dtS;
 					M -= (mdotSsme + fOms / OMS_ISP0) * dtS;
@@ -2340,17 +2461,53 @@ namespace ascentplot
 						lastT = t;
 						pushSample( th );
 					}
-					if ((length( V ) >= p.targetVelMps) && (t > (tSepOut + 30.0))) break;
 				}
-				if ((length( V ) >= p.targetVelMps) && (t > (tSepOut + 30.0))) break;
+				if (cutoff && throttle <= 0.0) break;
 			}
-			if (length( V ) < p.targetVelMps) { out.clear(); return; }
+			if (!cutoff || throttle > 0.0 || fabs( length( V ) - p.targetVelMps ) >= 5.0) { out.clear(); return; }
 			if ((t - lastT) > 1.0e-6) pushSample( th );
 			if (diagnostics && !out.empty()) ++diagnostics->cutoffTrials;
+			if (steeringDuration > 0.0) lastSteeringDeviation = steeringDeviation / steeringDuration;
 		};
 
 		const double hM = p.targetAltM;
 		std::vector<RefSample> out;
+		std::vector<RefSample> bestFeasible;
+		double bestScore = std::numeric_limits<double>::infinity();
+		double bestEarly = 0.0, bestTerminal = 0.0;
+		auto rememberFeasible = [&]( const std::vector<RefSample>& trial, double earlyBias, double terminalBias )
+		{
+			if (trial.empty()) return;
+			const double altitudeError = fabs( trial.back().altFt / mps2fps - hM ) / 1000.0;
+			const double angleError = fabs( trial.back().fpaDeg - fpaDeg ) / 0.05;
+			if (altitudeError >= 1.0 || angleError >= 1.0) return;
+			// These are planning-profile constraints, evaluated on the integrated state.
+			// Do not accept a branch that doubles back on either chart or oscillates during steering.
+			unsigned reversals = 0;
+			for (size_t i = 1; i < trial.size(); ++i)
+			{
+				if (trial[i].altFt < trial[i - 1].altFt - 25.0 || trial[i].airspeedRelFps < trial[i - 1].airspeedRelFps - 0.5 || trial[i].vhiRelFps < trial[i - 1].vhiRelFps - 0.5) return;
+				if (i < 2 || trial[i].inertialHold) continue;
+				const double before = trial[i - 1].pitchDeg - trial[i - 2].pitchDeg;
+				const double after = trial[i].pitchDeg - trial[i - 1].pitchDeg;
+				if ((before > 0.03 && after < -0.03) || (before < -0.03 && after > 0.03))
+					if (++reversals > 3) return;
+			}
+			const double score = lastSteeringDeviation;
+			if (score < bestScore)
+			{
+				bestScore = score;
+				bestFeasible = trial;
+				bestEarly = earlyBias;
+				bestTerminal = terminalBias;
+				if (diagnostics)
+				{
+					diagnostics->selectedEarlyBiasDeg = earlyBias;
+					diagnostics->selectedTerminalBiasDeg = terminalBias;
+					diagnostics->selectedMeanSteeringDeviation = score;
+				}
+			}
+		};
 		double tSep = 0.0, b0 = 0.0, b1 = 0.0, f0 = 0.0, f1 = 0.0, late = 0.0;
 		int validSeeds = 0;
 		// Find feasible initial trajectories. Fuel exhaustion is never a zero residual.
@@ -2358,6 +2515,7 @@ namespace ascentplot
 		{
 			std::vector<RefSample> trial;
 			runPass( hM, bias, 0.0, trial, tSep );
+			rememberFeasible( trial, bias, 0.0 );
 			if (trial.empty()) continue;
 			b0 = b1; f0 = f1;
 			b1 = bias; f1 = trial.back().altFt / mps2fps - hM;
@@ -2371,7 +2529,10 @@ namespace ascentplot
 			b2 = std::clamp( b2, -25.0, 25.0 );
 			std::vector<RefSample> trial;
 			runPass( hM, b2, 0.0, trial, tSep );
+			rememberFeasible( trial, b2, 0.0 );
 			if (trial.empty()) break;
+			// An unbracketed secant step must not discard a better feasible seed.
+			if (fabs( trial.back().altFt / mps2fps - hM ) >= fabs( f1 ) && f0 * f1 > 0.0) break;
 			b0 = b1; f0 = f1;
 			b1 = b2;
 			f1 = trial.back().altFt / mps2fps - hM;
@@ -2395,6 +2556,7 @@ namespace ascentplot
 				{
 					std::vector<RefSample> trial;
 					runPass( hM, early, terminal, trial, tSep );
+					rememberFeasible( trial, early, terminal );
 					if (trial.empty() || (!out.empty() && length( residual( trial ) ) >= length( residual( out ) ))) continue;
 					b1 = early;
 					late = terminal;
@@ -2436,6 +2598,7 @@ namespace ascentplot
 				const double nextLate = std::clamp( late + lateStep * fraction, -25.0, 25.0 );
 				std::vector<RefSample> trial;
 				runPass( hM, nextEarly, nextLate, trial, tSep );
+				rememberFeasible( trial, nextEarly, nextLate );
 				if (trial.empty() || !(length( residual( trial ) ) < length( error ))) continue;
 				b1 = nextEarly;
 				late = nextLate;
@@ -2445,7 +2608,21 @@ namespace ascentplot
 			}
 			if (!improved) break;
 		}
-		if (out.empty() || fabs( out.back().altFt / mps2fps - hM ) >= 1000.0 || fabs( out.back().fpaDeg - fpaDeg ) >= 0.05) return {};
-		return out;
+		// A terminal shooting root can be valid but needlessly depart from PEG.
+		// Check the small-bias neighbourhood before returning that solution.
+		if (!bestFeasible.empty() && (bestEarly != 0.0 || bestTerminal != 0.0))
+		{
+			for (double early : {-8.0, -4.0, 0.0, 4.0, 8.0})
+			{
+				for (double terminal : {-8.0, -4.0, 0.0, 4.0, 8.0})
+				{
+					if ((early == bestEarly && terminal == bestTerminal) || (early == 0.0 && terminal == 0.0)) continue;
+					std::vector<RefSample> trial;
+					runPass( hM, early, terminal, trial, tSep );
+					rememberFeasible( trial, early, terminal );
+				}
+			}
+		}
+		return bestFeasible;
 	}
 }
